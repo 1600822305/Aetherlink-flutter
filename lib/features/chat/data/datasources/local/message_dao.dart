@@ -2,6 +2,8 @@ import 'package:drift/drift.dart';
 
 import 'package:aetherlink_flutter/core/database/app_database.dart';
 import 'package:aetherlink_flutter/features/chat/data/datasources/local/messages_table.dart';
+import 'package:aetherlink_flutter/features/chat/data/message_tree_normalizer.dart';
+import 'package:aetherlink_flutter/features/chat/domain/message_tree_integrity.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_role.dart';
 
@@ -12,6 +14,9 @@ part 'message_dao.g.dart';
 @DriftAccessor(tables: [MessageRows])
 class MessageDao extends DatabaseAccessor<AppDatabase> with _$MessageDaoMixin {
   MessageDao(super.db);
+
+  Future<MessageTreeIntegrityResult> ensureTopicMessageTree(String topicId) =>
+      normalizeTopicMessageTree(attachedDatabase, topicId);
 
   Future<List<Message>> getAll() async {
     final rows = await select(messageRows).get();
@@ -53,9 +58,8 @@ class MessageDao extends DatabaseAccessor<AppDatabase> with _$MessageDaoMixin {
   /// read paths.
   Future<Message?> getRootByTopicId(String topicId) async {
     final row =
-        await (select(messageRows)..where(
-              (t) => t.topicId.equals(topicId) & t.role.equals('root'),
-            ))
+        await (select(messageRows)
+              ..where((t) => t.topicId.equals(topicId) & t.role.equals('root')))
             .getSingleOrNull();
     return row?.data;
   }
@@ -63,11 +67,9 @@ class MessageDao extends DatabaseAccessor<AppDatabase> with _$MessageDaoMixin {
   /// All virtual-root rows of a topic (normally 0 or 1). Used by the repair
   /// migration, which must tolerate — and de-duplicate — a stray second root.
   Future<List<Message>> getRootsByTopicId(String topicId) async {
-    final rows =
-        await (select(messageRows)..where(
-              (t) => t.topicId.equals(topicId) & t.role.equals('root'),
-            ))
-            .get();
+    final rows = await (select(
+      messageRows,
+    )..where((t) => t.topicId.equals(topicId) & t.role.equals('root'))).get();
     return rows.map((row) => row.data).toList();
   }
 

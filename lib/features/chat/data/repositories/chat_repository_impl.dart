@@ -71,27 +71,15 @@ class ChatRepositoryImpl implements ChatRepository {
 
   @override
   Future<List<Message>> getBranchMessages(String topicId) async {
-    final content = await _db.messageDao.getByTopicId(topicId);
-    if (content.isEmpty) return content;
-    final topic = await _db.topicDao.getById(topicId);
-    final root = await _db.messageDao.getRootByTopicId(topicId);
-    final ordered = orderBranchMessages(
-      content,
-      rootId: root?.id,
-      activeNodeId: topic?.activeNodeId,
-    );
-    // A non-empty projection is the authoritative active path: it *intentionally*
-    // excludes off-path branches (forks created via 从此处分叉, or the unselected
-    // members of a multi-model group), so we trust it even when it's shorter than
-    // the full content — that's what makes branch switching actually hide the
-    // other branch. Only fall back to a chronological sort when projection is
-    // impossible (missing root/active node, a cycle, or the active node can't
-    // reach the root, e.g. legacy/restored flat data) so a broken tree never
-    // silently loses messages.
-    if (ordered.isEmpty) {
-      return content..sort(compareMessagesChronologically);
+    final tree = await _db.messageDao.ensureTopicMessageTree(topicId);
+    if (tree.isUnresolved) {
+      return tree.messages..sort(compareMessagesChronologically);
     }
-    return ordered;
+    return orderBranchMessages(
+      tree.messages,
+      rootId: tree.root?.id,
+      activeNodeId: tree.topic?.activeNodeId,
+    );
   }
 
   @override
@@ -100,30 +88,46 @@ class ChatRepositoryImpl implements ChatRepository {
 
   @override
   Future<void> saveMessage(Message message) async {
-    // The virtual root is written verbatim; updates (a loaded message re-saved
-    // via copyWith) already carry their parentId. Only a brand-new content
-    // message (no parentId yet) is attached to the tree here — one choke point
-    // covering every chat_controller create site (send / combo / resend).
-    if (message.role == MessageRole.root || message.parentId != null) {
-      await _db.messageDao.upsert(message);
-      return;
-    }
-    final topic = await _db.topicDao.getById(message.topicId);
-    // No owning topic row (test fixtures / orphan saves) → store verbatim; the
-    // tree is only maintained for real topics (runtime always creates the topic
-    // before its messages via _ensureTopic).
-    if (topic == null) {
-      await _db.messageDao.upsert(message);
-      return;
-    }
     await _db.transaction(() async {
-      final rootId = await _ensureRootMessage(topic);
+      var existing = await _db.messageDao.getById(message.id);
+      if (existing != null) {
+        if (existing.role != MessageRole.root && existing.parentId == null) {
+          await _db.messageDao.ensureTopicMessageTree(existing.topicId);
+          existing = (await _db.messageDao.getById(message.id))!;
+        }
+        // 流式/combo 终态可能持有修复前快照，结构以事务内最新行作为准绳。
+        await _db.messageDao.upsert(
+          message.copyWith(
+            topicId: existing.topicId,
+            role: existing.role,
+            parentId: existing.parentId,
+            siblingsGroupId: existing.siblingsGroupId,
+          ),
+        );
+        return;
+      }
+      if (message.role == MessageRole.root) {
+        await _db.messageDao.upsert(message);
+        return;
+      }
+      final tree = await _db.messageDao.ensureTopicMessageTree(message.topicId);
+      final topic = tree.topic;
+      if (topic == null) {
+        await _db.messageDao.upsert(message);
+        return;
+      }
+      if (tree.isUnresolved) {
+        await _db.messageDao.upsert(message.copyWith(parentId: null));
+        return;
+      }
+      final rootId = tree.root?.id ?? await _ensureRootMessage(topic);
       final activeLeaf = topic.activeNodeId ?? rootId;
-      // An assistant reply hangs off the user message it answers (askId); a new
-      // user message hangs off the current active leaf.
-      final parentId = message.askId ?? activeLeaf;
+      final parentId = message.parentId ?? message.askId ?? activeLeaf;
+      if (parentId != rootId && !tree.messages.any((m) => m.id == parentId)) {
+        await _db.messageDao.upsert(message.copyWith(parentId: null));
+        return;
+      }
       await _db.messageDao.upsert(message.copyWith(parentId: parentId));
-      // Advance the active leaf when this message extends the active path.
       if (parentId == activeLeaf) {
         await _db.topicDao.upsert(topic.copyWith(activeNodeId: message.id));
       }
@@ -180,7 +184,9 @@ class ChatRepositoryImpl implements ChatRepository {
         toRemove.add(message);
         // Reparent direct children onto the deleted node's parent.
         for (final child in childrenByParent[id] ?? const <Message>[]) {
-          await _db.messageDao.upsert(child.copyWith(parentId: message.parentId));
+          await _db.messageDao.upsert(
+            child.copyWith(parentId: message.parentId),
+          );
         }
       }
 

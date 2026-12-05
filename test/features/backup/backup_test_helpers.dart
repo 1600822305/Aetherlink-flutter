@@ -24,12 +24,13 @@ Future<File> writeZipBackup(
   Directory dir, {
   Map<String, List<Map<String, dynamic>>> data = const {},
   Set<String> omit = const {},
+  int schemaVersion = 12,
 }) async {
   final manifest = {
     'version': 1,
     'appVersion': '0.0.0',
     'platform': 'test',
-    'schemaVersion': 12,
+    'schemaVersion': schemaVersion,
     'createdAt': DateTime.now().toIso8601String(),
     'deviceInfo': '',
     'checksum': '',

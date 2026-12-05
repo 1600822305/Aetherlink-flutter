@@ -52,7 +52,8 @@ Map<String, TreePlacement> buildMessageTree(List<Message> messages) {
   final orphanedGroupParent = <String, String?>{};
 
   String? previousMessageId;
-  String? lastNonGroupMessageId; // selected/last reply, for linking next user msg
+  String?
+  lastNonGroupMessageId; // selected/last reply, for linking next user msg
   String? lastGroupFallbackId; // last group member when no foldSelected
   var groupHasFoldSelected = false;
 
@@ -134,11 +135,8 @@ String? findActiveNodeId(List<Message> messages) {
 /// sibling group it **inlines the whole group** (chronologically), so
 /// multi-model replies all show. Off-path branches are excluded.
 ///
-/// Returns an empty list when it cannot produce a faithful projection (missing
-/// root/active node, a cycle, or the active node not reaching the root). Callers
-/// treat that — and any projection that doesn't cover every content message — as
-/// a signal to fall back to a plain chronological sort, so no message is ever
-/// dropped from the display.
+/// 无根、无活动节点、环或活动节点不可达根时返回空列表。
+/// 调用方必须先校验整棵树；合法投影会排除其他分支，不能用投影数量判断损坏。
 List<Message> orderBranchMessages(
   List<Message> content, {
   required String? rootId,

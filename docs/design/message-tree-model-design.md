@@ -266,12 +266,12 @@ v6→v7），不是跨库导入，所以更简单：没有 Dexie/Redux 双源、
 1. **对数校验要排除虚拟根**：v7 后每话题多一行 `role=root` 的消息。导入器若按「消息
    裸行数」做对数校验，老备份（无虚拟根）恢复进 v7 库会数不上、**误报「丢数据」**。
    校验应**只数内容消息（排除 `role=root`）**，或按领域计数而非裸行数。
-2. **恢复路径要重建树**：把 v7 之前的老备份恢复进 v7 库时，消息没有
-   `parentId/role/siblingsGroupId`、话题没有 `activeNodeId`，会违反 CHECK/FK。恢复需
-   **复用 §5 的 `buildMessageTree` 回填 + 建虚拟根**（与 onUpgrade 同一套逻辑），不能
-   直接裸写。另外恢复当前以 `messageIds` 作顺序来源（`backup_service.dart` 写
-   `topicJson['messageIds']`），本任务降级 `messageIds` 后，恢复顺序应改由树/`createdAt`
-   决定。
+2. **恢复路径按话题规范化树**：恢复事务在原始记录写入后，对实际写入的话题及消息
+   所属话题调用 `MessageDao.ensureTopicMessageTree`，不依赖备份版本号。纯旧扁平数据
+   复用 `buildMessageTree` 建树；完整树保留真实分支及有效活动选择；明确的“旧历史＋
+   新子树”仅重建旧集合并重接新树入口。时间交错、缺父、环等无法安全判断的结构保留
+   原样，结果显示“历史结构待修复 N 个话题”，读取按时间展示全部内容。补根和结构修复
+   不计入源记录导入数量。仅恢复话题保留本地活动选择；merge 同话题异 ID 根映射到本地根。
 
 **落地顺序（已定）**：备份导入器重构不动 schema、风险低且已在做，**先合**；本任务
 随后 rebase，并承接上述集成改动（导入器换实现的成本归本任务）。两边切忌同时盲改
@@ -387,8 +387,13 @@ Cherry 没有独立 `versions`，编辑/重生成都是「兄弟」。我们当�
 - **树构建**：`lib/features/chat/domain/message_tree_builder.dart` — `buildMessageTree` /
   `findActiveNodeId` / `validateTree` / `orderBranchMessages`（活动路径 + 兄弟摞平）。
 - **回填**：`lib/features/chat/data/message_tree_backfill.dart`，由 `app_database` v7→v8 调用。
-- **读写挂树**：`ChatRepositoryImpl.saveMessage` 中心化挂树 + 懒建根；`getBranchMessages`
-  做显示投影并**按时间回退**（投影不全则退化为时间排序，绝不丢消息）。
+- **完整性与规范化**：`message_tree_integrity.dart` 纯 Dart 分析返回
+  `valid/repaired/unresolved`；`message_tree_normalizer.dart` 在事务内加载一致快照、
+  验证候选并仅持久化变化行，不复用会重建全话题的迁移修复函数。
+- **读写挂树**：`ChatRepositoryImpl.saveMessage` 以主键区分新增与更新；新增前规范化，
+  更新保留数据库中的父节点与分组，避免流式/combo 旧快照撤销修复。健康更新不扫描话题。
+  `getBranchMessages` 打开即修复可识别存量，完整树按活动分支投影，未解决结构按时间回退。
+  无需 schema 升级或全库扫描，不改消息正文、块、版本、ID 和时间。
 - **分支/删除后端**：`setActiveNode`/`getChildren`/`getRootMessageId`/`clearTopicMessages`、
   树感知 `deleteMessage({cascade})`；`ChatController.switchToBranch`。
 - **根过滤**：`MessageDao.getByTopicId` 默认过滤 `role=root`（结构根不进任何展示/逻辑）。
@@ -446,11 +451,10 @@ Cherry 没有独立 `versions`，编辑/重生成都是「兄弟」。我们当�
      组的创建者；`siblingsGroupId` 取话题内 `max+1` 保证组内唯一。
 
 7. **PR-5 分支 UI 已落地（分支切换器 + 从此处分叉 + 另存为新话题）。** 关键实现点：
-   - **getBranchMessages 回退条件改动（重要）**：原来「投影长度 ≠ 全部内容 → 退化为时间
-     排序」会让**任何叉路**都退化（off-path 分支永远摞平显示），导致分支切换不生效。改为
-     「投影**非空**即采信」——非空投影是权威活动路径，**有意**排除 off-path 分支（叉路 +
-     多模型未选成员）；仅当投影**为空**（无根/无活动节点/有环/活动节点不达根，即损坏或老
-     扁平数据）才退化时间排序。既保证分支能真正隐藏另一支，又保留「损坏树不丢消息」。
+   - **getBranchMessages 回退条件（重要）**：不按投影数量判断损坏，因为合法叉路本来
+     就不出现在活动路径中；也不再仅凭非空投影采信，因为它可能掩盖游离的旧历史。
+     当前先校验/规范化整棵树，合法树才投影，`unresolved` 回退时间排序。有效中间活动
+     节点保留，避免“从此处分叉”的选择被自动推进到叶子。
    - **分支检测**：`ChatMessageView.branchSiblingIds` —— 在 `build()`/`_load` 里算：某显示
      消息的父节点若有多个 `siblingsGroupId==0` 的常规分支子节点，则记下这些兄弟 id（按时间
      序）。多模型组（gid>0）不参与（由对比控件负责），属有意 scoping。

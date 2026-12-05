@@ -283,7 +283,7 @@ class BackupController extends _$BackupController {
     try {
       final result = await _service.restoreFromFile(File(filePath), mode: mode);
       final locals = await _service.listLocalBackups();
-      final msg = result.failed > 0
+      final msg = result.failed > 0 || result.hasWarnings
           ? '恢复完成（${result.summary}）'
           : '数据恢复成功（${result.succeeded} 条记录）';
       state = state.copyWith(
@@ -326,7 +326,7 @@ class BackupController extends _$BackupController {
         onProgress: onProgress,
       );
       final locals = await _service.listLocalBackups();
-      final msg = result.failed > 0
+      final msg = result.failed > 0 || result.hasWarnings
           ? '恢复完成（${result.summary}）'
           : '数据恢复成功（${result.succeeded} 条记录）';
       state = state.copyWith(
@@ -431,7 +431,7 @@ class BackupController extends _$BackupController {
         } catch (_) {}
       }
       final locals = await _service.listLocalBackups();
-      final msg = result.failed > 0
+      final msg = result.failed > 0 || result.hasWarnings
           ? '从 WebDAV 恢复完成（${result.summary}）'
           : '从 WebDAV 恢复成功（${result.succeeded} 条记录）';
       state = state.copyWith(
@@ -552,7 +552,7 @@ class BackupController extends _$BackupController {
       );
       final result = await _service.restoreFromFile(file, mode: mode);
       final locals = await _service.listLocalBackups();
-      final msg = result.failed > 0
+      final msg = result.failed > 0 || result.hasWarnings
           ? '从 S3 恢复完成（${result.summary}）'
           : '从 S3 恢复成功（${result.succeeded} 条记录）';
       state = state.copyWith(
@@ -771,8 +771,7 @@ class BackupController extends _$BackupController {
       final locals = await _service.listLocalBackups();
       state = state.copyWith(
         status: BackupStatus.success,
-        message:
-            '导入成功: ${result.conversations} 个对话, ${result.messages} 条消息',
+        message: '导入成功: ${result.conversations} 个对话, ${result.messages} 条消息',
         localBackups: locals,
       );
     } catch (e) {

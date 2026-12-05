@@ -377,7 +377,10 @@ class BackupService {
     final hasAppInfo = root['appInfo'] is Map;
     final hasModelConfig = root['modelConfig'] is Map;
     final hasUserSettings = root['userSettings'] is Map;
-    if (!hasTopics && !hasAssistants && !hasAppInfo && !hasModelConfig &&
+    if (!hasTopics &&
+        !hasAssistants &&
+        !hasAppInfo &&
+        !hasModelConfig &&
         !hasUserSettings) {
       throw const FormatException('不是有效的 AetherLink Web 备份文件');
     }
@@ -391,8 +394,10 @@ class BackupService {
     final root = jsonDecode(content) as Map<String, dynamic>;
     final flat = _flattenWebBackup(root);
     final importableMemories = flat.memories
-        .where((m) =>
-            m['isDeleted'] != true && (m['id'] ?? '').toString().isNotEmpty)
+        .where(
+          (m) =>
+              m['isDeleted'] != true && (m['id'] ?? '').toString().isNotEmpty,
+        )
         .length;
 
     return BackupScan(
@@ -421,14 +426,18 @@ class BackupService {
     final seen = <String>{};
     for (final entry in _unsupportedWebKeys.entries) {
       final value = root[entry.key];
-      final count = value is List ? value.length : (value is Map ? value.length : 0);
+      final count = value is List
+          ? value.length
+          : (value is Map ? value.length : 0);
       if (count <= 0 || seen.contains(entry.value)) continue;
       seen.add(entry.value);
-      result.add(UnsupportedCategory(
-        name: entry.value,
-        count: count,
-        reason: 'Flutter 暂无对应存储，导入时会忽略',
-      ));
+      result.add(
+        UnsupportedCategory(
+          name: entry.value,
+          count: count,
+          reason: 'Flutter 暂无对应存储，导入时会忽略',
+        ),
+      );
     }
     return result;
   }
@@ -476,8 +485,9 @@ class BackupService {
               blockJson['messageId'] = msgId;
 
               // Normalize status.
-              blockJson['status'] =
-                  _normalizeStatus(blockJson['status']?.toString());
+              blockJson['status'] = _normalizeStatus(
+                blockJson['status']?.toString(),
+              );
 
               // Ensure createdAt is present.
               blockJson['createdAt'] ??=
@@ -495,7 +505,9 @@ class BackupService {
 
         // Build flat message (blocks = list of IDs only).
         final msgJson = Map<String, dynamic>.from(rawMsg);
-        msgJson.remove('messages'); // remove any nested messages (shouldn't exist but be safe)
+        msgJson.remove(
+          'messages',
+        ); // remove any nested messages (shouldn't exist but be safe)
         msgJson['blocks'] = blockIds;
         msgJson['topicId'] = topicId;
 
@@ -509,8 +521,7 @@ class BackupService {
         msgJson['createdAt'] ??= DateTime.now().toIso8601String();
 
         // Ensure assistantId is present.
-        msgJson['assistantId'] ??=
-            rawTopic['assistantId'] ?? 'default';
+        msgJson['assistantId'] ??= rawTopic['assistantId'] ?? 'default';
 
         // Handle versions — flatten block objects inside versions.
         if (msgJson['versions'] is List) {
@@ -526,8 +537,9 @@ class BackupService {
                   if (vbId.isNotEmpty) {
                     final vbJson = Map<String, dynamic>.from(vb);
                     vbJson['messageId'] = msgId;
-                    vbJson['status'] =
-                        _normalizeStatus(vbJson['status']?.toString());
+                    vbJson['status'] = _normalizeStatus(
+                      vbJson['status']?.toString(),
+                    );
                     vbJson['createdAt'] ??= DateTime.now().toIso8601String();
                     blocksJson.add(vbJson);
                     vBlockIds.add(vbId);
@@ -714,17 +726,34 @@ class BackupService {
 
   /// Accepted ModelType enum wire values (see `shared/domain/model_type.dart`).
   static const _knownModelTypes = <String>{
-    'chat', 'vision', 'audio', 'embedding', 'tool', 'reasoning',
-    'image_gen', 'video_gen', 'function_calling', 'web_search',
-    'rerank', 'code_gen', 'translation', 'transcription',
+    'chat',
+    'vision',
+    'audio',
+    'embedding',
+    'tool',
+    'reasoning',
+    'image_gen',
+    'video_gen',
+    'function_calling',
+    'web_search',
+    'rerank',
+    'code_gen',
+    'translation',
+    'transcription',
   };
 
   /// Accepted TopToolbarComponent enum names (see
   /// `shared/domain/top_toolbar_settings.dart`).
   static const _knownToolbarComponents = <String>{
-    'menuButton', 'topicName', 'newTopicButton', 'clearButton',
-    'searchButton', 'modelSelector', 'settingsButton',
-    'condenseButton', 'miniMapButton',
+    'menuButton',
+    'topicName',
+    'newTopicButton',
+    'clearButton',
+    'searchButton',
+    'modelSelector',
+    'settingsButton',
+    'condenseButton',
+    'miniMapButton',
   };
 
   /// Normalizes a Web ModelProvider JSON to match Flutter's ModelProvider shape.
@@ -839,7 +868,8 @@ class BackupService {
         providersJson.add(provider);
       }
 
-      final existing = (provider['models'] as List).cast<Map<String, dynamic>>();
+      final existing = (provider['models'] as List)
+          .cast<Map<String, dynamic>>();
       final alreadyPresent = existing.any(
         (e) => e['id']?.toString() == modelId,
       );
@@ -977,8 +1007,7 @@ class BackupService {
     // --- chatInterfaceSettings (compound JSON blob) ---
     final chatIfJson = <String, dynamic>{};
     if (settings['multiModelDisplayStyle'] != null) {
-      chatIfJson['multiModelDisplayStyle'] =
-          settings['multiModelDisplayStyle'];
+      chatIfJson['multiModelDisplayStyle'] = settings['multiModelDisplayStyle'];
     }
     if (settings['showToolDetails'] != null) {
       chatIfJson['showToolDetails'] = settings['showToolDetails'];
@@ -987,8 +1016,7 @@ class BackupService {
       chatIfJson['showCitationDetails'] = settings['showCitationDetails'];
     }
     if (settings['showSystemPromptBubble'] != null) {
-      chatIfJson['showSystemPromptBubble'] =
-          settings['showSystemPromptBubble'];
+      chatIfJson['showSystemPromptBubble'] = settings['showSystemPromptBubble'];
     }
     if (settings['chatBackground'] is Map) {
       chatIfJson['background'] = settings['chatBackground'];
@@ -1263,8 +1291,9 @@ class BackupService {
     final timestamp = root['timestamp'];
     String createdAt;
     if (timestamp is int) {
-      createdAt =
-          DateTime.fromMillisecondsSinceEpoch(timestamp).toUtc().toIso8601String();
+      createdAt = DateTime.fromMillisecondsSinceEpoch(
+        timestamp,
+      ).toUtc().toIso8601String();
     } else {
       createdAt = DateTime.now().toUtc().toIso8601String();
     }
@@ -1384,9 +1413,9 @@ class BackupService {
 
       // 世界书：一本书一行，条目已在 blob 里；sortOrder / groupName 是独立列，
       // 一并导出以保留用户排序与分组。
-      final worldBookRows = await (db.select(db.worldBookRows)
-            ..orderBy([(t) => OrderingTerm(expression: t.sortOrder)]))
-          .get();
+      final worldBookRows = await (db.select(
+        db.worldBookRows,
+      )..orderBy([(t) => OrderingTerm(expression: t.sortOrder)])).get();
       final worldBooksJson = <Map<String, dynamic>>[
         for (final row in worldBookRows)
           {
@@ -1572,17 +1601,31 @@ class BackupService {
         (selection?.includes(c) ?? true) && _hasRecords(data, c);
 
     final stats = <BackupCategory, CategoryStat>{};
+    var unresolvedTopics = 0;
 
     await db.transaction(() async {
+      final affectedTopics = <String>{};
+      final localActiveNodes = <String, String?>{};
+      if (mode == RestoreMode.overwrite &&
+          selected(BackupCategory.topics) &&
+          !selected(BackupCategory.messages)) {
+        for (final topic in await db.topicDao.getAll()) {
+          localActiveNodes[topic.id] = topic.activeNodeId;
+        }
+      }
+      final rootAliases =
+          mode == RestoreMode.merge && selected(BackupCategory.messages)
+          ? await _incomingRootAliases(data.messages)
+          : <(String, String), String>{};
       if (mode == RestoreMode.overwrite) {
         // Clear only the tables for the categories being restored. Child tables
         // first to respect referential order.
         if (selected(BackupCategory.settings)) {
           // 排除导出的键备份里本来就没有，清表时必须保留，否则覆盖后永久丢失（恢复前的
           // 自动备份同样不含它们）。
-          await (db.delete(db.appSettingRows)
-                ..where((t) => t.key.isNotIn(_excludedSettingKeys)))
-              .go();
+          await (db.delete(
+            db.appSettingRows,
+          )..where((t) => t.key.isNotIn(_excludedSettingKeys))).go();
         }
         if (selected(BackupCategory.messageBlocks)) {
           await db.delete(db.messageBlockRows).go();
@@ -1623,7 +1666,16 @@ class BackupService {
           data.topics,
           mode,
           exists: (id) async => await db.topicDao.getById(id) != null,
-          insert: _rawInsertTopic,
+          insert: (json) async {
+            final id = json['id'];
+            final restored = await _rawInsertTopic(
+              localActiveNodes.containsKey(id)
+                  ? {...json, 'activeNodeId': localActiveNodes[id]}
+                  : json,
+            );
+            if (restored) affectedTopics.add(id as String);
+            return restored;
+          },
           onProgress: onProgress,
         );
       }
@@ -1633,7 +1685,17 @@ class BackupService {
           data.messages,
           mode,
           exists: (id) async => await db.messageDao.getById(id) != null,
-          insert: _rawInsertMessage,
+          skipWhen: (json) =>
+              json['role'] == 'root' &&
+              rootAliases.containsKey((json['topicId'], json['id'])),
+          insert: (json) async {
+            final parent = rootAliases[(json['topicId'], json['parentId'])];
+            final restored = await _rawInsertMessage(
+              parent == null ? json : {...json, 'parentId': parent},
+            );
+            if (restored) affectedTopics.add(json['topicId'] as String);
+            return restored;
+          },
           onProgress: onProgress,
         );
       }
@@ -1686,8 +1748,10 @@ class BackupService {
           exists: (key) async => await db.appSettingDao.getValue(key) != null,
           insert: (json) async {
             try {
-              await db.appSettingDao
-                  .setValue(json['key'] as String, json['value'] as String? ?? '');
+              await db.appSettingDao.setValue(
+                json['key'] as String,
+                json['value'] as String? ?? '',
+              );
               return true;
             } catch (_) {
               return false;
@@ -1713,8 +1777,7 @@ class BackupService {
           BackupCategory.knowledge,
           data.knowledge,
           mode,
-          exists: (id) async =>
-              await db.knowledgeDao.getBase(id) != null,
+          exists: (id) async => await db.knowledgeDao.getBase(id) != null,
           insert: _rawInsertKnowledgeBase,
           onProgress: onProgress,
         );
@@ -1730,6 +1793,10 @@ class BackupService {
           insert: _rawInsertWorldBook,
           onProgress: onProgress,
         );
+      }
+      for (final topicId in affectedTopics) {
+        final tree = await db.messageDao.ensureTopicMessageTree(topicId);
+        if (tree.isUnresolved) unresolvedTopics++;
       }
     });
 
@@ -1747,22 +1814,52 @@ class BackupService {
       skipped: skipped,
       failed: failed,
       byCategory: stats,
+      unresolvedTopics: unresolvedTopics,
     );
   }
 
-  static bool _hasRecords(_RawBackupData data, BackupCategory c) =>
-      switch (c) {
-        BackupCategory.topics => data.topics.isNotEmpty,
-        BackupCategory.messages => data.messages.isNotEmpty,
-        BackupCategory.messageBlocks => data.messageBlocks.isNotEmpty,
-        BackupCategory.assistants => data.assistants.isNotEmpty,
-        BackupCategory.providers => data.providers.isNotEmpty,
-        BackupCategory.groups => data.groups.isNotEmpty,
-        BackupCategory.settings => data.settings.isNotEmpty,
-        BackupCategory.memories => data.memories.isNotEmpty,
-        BackupCategory.knowledge => data.knowledge.isNotEmpty,
-        BackupCategory.worldBooks => data.worldBooks.isNotEmpty,
-      };
+  Future<Map<(String, String), String>> _incomingRootAliases(
+    List<Map<String, dynamic>> records,
+  ) async {
+    final incoming = <String, List<Message>>{};
+    for (final json in records) {
+      if (json['role'] != 'root') continue;
+      Message root;
+      try {
+        root = Message.fromJson(json);
+      } catch (_) {
+        continue;
+      }
+      (incoming[root.topicId] ??= []).add(root);
+    }
+    final aliases = <(String, String), String>{};
+    for (final entry in incoming.entries) {
+      if (entry.value.length != 1) continue;
+      final root = entry.value.single;
+      if (root.parentId != null) continue;
+      if (await db.messageDao.getById(root.id) != null) continue;
+      final local = await db.messageDao.getRootsByTopicId(entry.key);
+      if (local.length == 1 &&
+          local.single.parentId == null &&
+          local.single.id != root.id) {
+        aliases[(entry.key, root.id)] = local.single.id;
+      }
+    }
+    return aliases;
+  }
+
+  static bool _hasRecords(_RawBackupData data, BackupCategory c) => switch (c) {
+    BackupCategory.topics => data.topics.isNotEmpty,
+    BackupCategory.messages => data.messages.isNotEmpty,
+    BackupCategory.messageBlocks => data.messageBlocks.isNotEmpty,
+    BackupCategory.assistants => data.assistants.isNotEmpty,
+    BackupCategory.providers => data.providers.isNotEmpty,
+    BackupCategory.groups => data.groups.isNotEmpty,
+    BackupCategory.settings => data.settings.isNotEmpty,
+    BackupCategory.memories => data.memories.isNotEmpty,
+    BackupCategory.knowledge => data.knowledge.isNotEmpty,
+    BackupCategory.worldBooks => data.worldBooks.isNotEmpty,
+  };
 
   /// Writes one category's records with conflict handling, reconciliation
   /// counting and streamed progress.
@@ -1819,23 +1916,25 @@ class BackupService {
 
   // Raw insert helpers. Returns true on success, false on failure.
   Future<bool> _rawInsertTopic(Map<String, dynamic> json) async {
+    final Topic topic;
     try {
-      final topic = Topic.fromJson(json);
-      await db.topicDao.upsert(topic);
-      return true;
+      topic = Topic.fromJson(json);
     } catch (_) {
       return false;
     }
+    await db.topicDao.upsert(topic);
+    return true;
   }
 
   Future<bool> _rawInsertMessage(Map<String, dynamic> json) async {
+    final Message message;
     try {
-      final message = Message.fromJson(json);
-      await db.messageDao.upsert(message);
-      return true;
+      message = Message.fromJson(json);
     } catch (_) {
       return false;
     }
+    await db.messageDao.upsert(message);
+    return true;
   }
 
   Future<bool> _rawInsertMessageBlock(Map<String, dynamic> json) async {
@@ -1933,18 +2032,23 @@ class BackupService {
       final book = WorldBook.fromJson(json);
       if (book.id.isEmpty) return false;
       final group = json['groupName'];
-      await db.into(db.worldBookRows).insertOnConflictUpdate(
-        WorldBookRowsCompanion.insert(
-          id: book.id,
-          sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
-          groupName: Value(
-            group is String && group.trim().isNotEmpty ? group.trim() : null,
-          ),
-          data: book,
-          updatedAt: (json['updatedAt'] as num?)?.toInt() ??
-              DateTime.now().millisecondsSinceEpoch,
-        ),
-      );
+      await db
+          .into(db.worldBookRows)
+          .insertOnConflictUpdate(
+            WorldBookRowsCompanion.insert(
+              id: book.id,
+              sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
+              groupName: Value(
+                group is String && group.trim().isNotEmpty
+                    ? group.trim()
+                    : null,
+              ),
+              data: book,
+              updatedAt:
+                  (json['updatedAt'] as num?)?.toInt() ??
+                  DateTime.now().millisecondsSinceEpoch,
+            ),
+          );
       return true;
     } catch (_) {
       return false;
@@ -1972,27 +2076,29 @@ class BackupService {
           ? KnowledgeScope.fromJson(scopeJson)
           : const KnowledgeScope();
 
-      await db.into(db.knowledgeBaseRows).insertOnConflictUpdate(
-        KnowledgeBaseRowsCompanion.insert(
-          id: id,
-          name: name,
-          embeddingModelKey: Value(json['embeddingModelKey'] as String?),
-          dimensions: Value((json['dimensions'] as num?)?.toInt()),
-          chunkSize: Value(chunkSize),
-          chunkOverlap: Value(chunkOverlap),
-          chunkStrategy: Value(chunkStrategy.name),
-          chunkSeparator: Value(chunkSeparator),
-          searchMode: Value((json['searchMode'] ?? 'keyword').toString()),
-          threshold: Value((json['threshold'] as num?)?.toDouble()),
-          topK: Value((json['topK'] as num?)?.toInt() ?? 5),
-          scope: scope,
-          status: Value((json['status'] ?? 'idle').toString()),
-          createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
-          fileProcessorId: Value(json['fileProcessorId'] as String?),
-          groupName: Value(json['groupName'] as String?),
-          rerankModelKey: Value(json['rerankModelKey'] as String?),
-        ),
-      );
+      await db
+          .into(db.knowledgeBaseRows)
+          .insertOnConflictUpdate(
+            KnowledgeBaseRowsCompanion.insert(
+              id: id,
+              name: name,
+              embeddingModelKey: Value(json['embeddingModelKey'] as String?),
+              dimensions: Value((json['dimensions'] as num?)?.toInt()),
+              chunkSize: Value(chunkSize),
+              chunkOverlap: Value(chunkOverlap),
+              chunkStrategy: Value(chunkStrategy.name),
+              chunkSeparator: Value(chunkSeparator),
+              searchMode: Value((json['searchMode'] ?? 'keyword').toString()),
+              threshold: Value((json['threshold'] as num?)?.toDouble()),
+              topK: Value((json['topK'] as num?)?.toInt() ?? 5),
+              scope: scope,
+              status: Value((json['status'] ?? 'idle').toString()),
+              createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+              fileProcessorId: Value(json['fileProcessorId'] as String?),
+              groupName: Value(json['groupName'] as String?),
+              rerankModelKey: Value(json['rerankModelKey'] as String?),
+            ),
+          );
 
       final items = json['items'];
       if (items is! List) return true;
@@ -2002,35 +2108,39 @@ class BackupService {
         final content = raw['content'] as String?;
         final deletedAt = (raw['deletedAt'] as num?)?.toInt();
         if (itemId.isEmpty) continue;
-        await db.into(db.knowledgeItemRows).insertOnConflictUpdate(
-          KnowledgeItemRowsCompanion.insert(
-            id: itemId,
-            baseId: id,
-            type: (raw['type'] ?? 'note').toString(),
-            source: (raw['source'] ?? '').toString(),
-            conceptId: (raw['conceptId'] ?? itemId).toString(),
-            title: Value(raw['title'] as String?),
-            status: Value((raw['status'] ?? 'idle').toString()),
-            error: Value(raw['error'] as String?),
-            sourceFingerprint: Value(raw['sourceFingerprint'] as String?),
-            createdAt: (raw['createdAt'] as num?)?.toInt() ?? 0,
-            deletedAt: Value(deletedAt),
-          ),
-        );
+        await db
+            .into(db.knowledgeItemRows)
+            .insertOnConflictUpdate(
+              KnowledgeItemRowsCompanion.insert(
+                id: itemId,
+                baseId: id,
+                type: (raw['type'] ?? 'note').toString(),
+                source: (raw['source'] ?? '').toString(),
+                conceptId: (raw['conceptId'] ?? itemId).toString(),
+                title: Value(raw['title'] as String?),
+                status: Value((raw['status'] ?? 'idle').toString()),
+                error: Value(raw['error'] as String?),
+                sourceFingerprint: Value(raw['sourceFingerprint'] as String?),
+                createdAt: (raw['createdAt'] as num?)?.toInt() ?? 0,
+                deletedAt: Value(deletedAt),
+              ),
+            );
         if (content == null) continue;
         final contentHash = (raw['contentHash'] ?? '').toString();
-        await db.into(db.knowledgeContentRows).insertOnConflictUpdate(
-          KnowledgeContentRowsCompanion.insert(
-            itemId: itemId,
-            content: content,
-            contentHash: contentHash,
-          ),
-        );
+        await db
+            .into(db.knowledgeContentRows)
+            .insertOnConflictUpdate(
+              KnowledgeContentRowsCompanion.insert(
+                itemId: itemId,
+                content: content,
+                contentHash: contentHash,
+              ),
+            );
         // 派生切块：先清后建，保证 merge 模式下重复恢复也幂等；回收站条目
         // 不建切块（与软删除语义一致，恢复时再重建）。
-        await (db.delete(db.kbChunkRows)
-              ..where((t) => t.itemId.equals(itemId)))
-            .go();
+        await (db.delete(
+          db.kbChunkRows,
+        )..where((t) => t.itemId.equals(itemId))).go();
         if (deletedAt != null) continue;
         for (final chunk in chunkText(
           content,
@@ -2039,18 +2149,20 @@ class BackupService {
           strategy: chunkStrategy,
           separator: chunkSeparator,
         )) {
-          await db.into(db.kbChunkRows).insert(
-            KbChunkRowsCompanion.insert(
-              chunkId: '$itemId#${chunk.unitIndex}',
-              baseId: id,
-              itemId: itemId,
-              unitIndex: chunk.unitIndex,
-              charStart: chunk.charStart,
-              charEnd: chunk.charEnd,
-              content: chunk.text,
-              contentHash: contentHash,
-            ),
-          );
+          await db
+              .into(db.kbChunkRows)
+              .insert(
+                KbChunkRowsCompanion.insert(
+                  chunkId: '$itemId#${chunk.unitIndex}',
+                  baseId: id,
+                  itemId: itemId,
+                  unitIndex: chunk.unitIndex,
+                  charStart: chunk.charStart,
+                  charEnd: chunk.charEnd,
+                  content: chunk.text,
+                  contentHash: contentHash,
+                ),
+              );
         }
       }
       return true;
@@ -2128,6 +2240,9 @@ class RestoreResult {
   final int succeeded;
   final int skipped;
   final int failed;
+  final int unresolvedTopics;
+
+  bool get hasWarnings => unresolvedTopics > 0;
 
   /// Per-category reconciliation stats (源/目标/跳过/失败). Empty for callers
   /// that don't request a selective restore.
@@ -2138,6 +2253,7 @@ class RestoreResult {
     this.skipped = 0,
     this.failed = 0,
     this.byCategory = const {},
+    this.unresolvedTopics = 0,
   });
 
   int get total => succeeded + skipped + failed;
@@ -2151,6 +2267,7 @@ class RestoreResult {
     if (succeeded > 0) parts.add('成功 $succeeded');
     if (skipped > 0) parts.add('跳过 $skipped');
     if (failed > 0) parts.add('失败 $failed');
+    if (hasWarnings) parts.add('历史结构待修复 $unresolvedTopics 个话题');
     return parts.join('，');
   }
 }
