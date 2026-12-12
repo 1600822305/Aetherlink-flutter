@@ -14,6 +14,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace_backend.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace_session_protocol.dart';
 
+part 'workspace_session_execution.dart';
 part 'workspace_session_pool.g.dart';
 
 /// 会话空闲多久后自动释放进程（无任务 N 分钟后自动释放）。
@@ -39,9 +40,6 @@ const int kSessionBufferLimit = 200 * 1024;
 /// 尾部像交互提示双条件同时满足才提前返回，避免把慢命令误判。
 const Duration kInteractiveSilenceThreshold = Duration(seconds: 10);
 
-/// 静默检测的轮询周期。
-const Duration kInteractiveCheckInterval = Duration(seconds: 2);
-
 /// 中断（Ctrl-C）后等 shell 回到提示符的上限：期间会话保持 busy，
 /// 避免下一条命令被仍在收尾的旧进程（如 npm install）当 stdin 吃掉。
 const Duration kInterruptSettleTimeout = Duration(seconds: 2);
@@ -57,8 +55,10 @@ String workspaceConfigKey({
 }) => '$backendType|${connectionId ?? ''}|$root|${scope ?? ''}|$isolatedHome';
 
 /// 会话创建者：AI 工具建的会话 vs 用户在工作台 / 终端页手动新建的会话。
-/// AI 不指定 session 时只复用自己的会话，不会闯进用户的会话。
+/// 创建者与当前命令的执行者可能不同。
 enum SessionOwner { ai, user }
+
+enum SessionRecovery { none, confirming, unknown }
 
 /// Thrown by session operations with a user-facing message.
 class WorkspaceSessionException implements Exception {
@@ -87,7 +87,7 @@ class WorkspaceSessionExecResult {
   final int? exitCode;
   final bool timedOut;
 
-  /// 用户点了中断：已向会话发 Ctrl-C（SIGINT），会话本身仍存活。
+  /// 提交前取消，或运行中已请求中断。会话能否复用由 busy 决定。
   final bool canceled;
 
   /// 命令疑似在等交互输入（自动检测或用户手动标记）：命令未结束、
@@ -105,17 +105,6 @@ class WorkspaceSessionExecResult {
   final String? stderr;
 }
 
-/// exec 被用户中断（Ctrl-C 已发出）时的内部信号，用于跳出等哨兵的 await。
-class _SessionExecCanceled implements Exception {
-  const _SessionExecCanceled();
-}
-
-/// exec 被判定为在等交互输入（自动检测 / 用户手动标记）时的内部信号：
-/// 提前把已有输出还给调用方，命令继续在前台跑。
-class _SessionExecWaitingInput implements Exception {
-  const _SessionExecWaitingInput();
-}
-
 /// 池内一个长驻 shell 会话。
 class PooledWorkspaceSession {
   PooledWorkspaceSession._({
@@ -125,7 +114,9 @@ class PooledWorkspaceSession {
     required this.workspaceId,
     required WorkspaceShellSession shell,
     this.owner = SessionOwner.ai,
-  }) : _shell = shell,
+    required void Function() onClosed,
+  }) : _onClosed = onClosed,
+       _shell = shell,
        createdAt = DateTime.now(),
        lastUsedAt = DateTime.now() {
     // cast 到 List<int>：Utf8Decoder 的 StreamTransformer 反化是
@@ -134,8 +125,17 @@ class PooledWorkspaceSession {
     _outputSub = shell.output
         .cast<List<int>>()
         .transform(const Utf8Decoder(allowMalformed: true))
-        .listen(_append);
-    shell.done.whenComplete(() => _alive = false);
+        .listen(
+          _append,
+          onDone: _onOutputDone,
+          onError: (Object error) => _onOutputDone(),
+        );
+    unawaited(
+      shell.done.then<void>(
+        (_) => _onShellDone(),
+        onError: (Object error) => _onShellDone(),
+      ),
+    );
   }
 
   final String id;
@@ -204,8 +204,13 @@ class PooledWorkspaceSession {
   /// 显示流：已滤掉哨兵行，供终端页联动 / 回看缓冲。
   final StreamController<String> _chunks = StreamController<String>.broadcast();
 
-  /// 原始流：含哨兵行，供 exec 扫哨兵判定命令结束。
-  final StreamController<String> _raw = StreamController<String>.broadcast();
+  _SessionExecution? _execution;
+  int _executionSequence = 0;
+  final recovery = ValueNotifier(SessionRecovery.none);
+  bool get isRecoveryUnknown => recovery.value == SessionRecovery.unknown;
+  bool _keepAliveExpired = false;
+  bool get needsKeepAlive => alive && busy && !_keepAliveExpired;
+
   bool _alive = true;
 
   /// busy 变化可监听（终端页的 AI 会话状态条据此实时刷新）。
@@ -225,7 +230,7 @@ class PooledWorkspaceSession {
 
   /// 当前（前台 / 后台）正在跑的 AI 命令原文；空闲时为 null。焦点 tab 据此
   /// 把「执行中、结果里还没有 sessionId」的工具调用对到会话上看实况。
-  String? currentCommand;
+  String? get currentCommand => _execution?.command;
 
   /// 回看缓冲开头在全量输出流中的偏移（截断丢弃的部分），
   /// 用于增量游标：cursor = _streamBase + 缓冲长度，单调递增。
@@ -238,7 +243,7 @@ class PooledWorkspaceSession {
   bool _hasPendingUserLine = false;
   DateTime _lastUserInputAt = DateTime.fromMillisecondsSinceEpoch(0);
 
-  /// 用户正在提示符下键入（半行未回车）：此时 AI 命令会与半行拼接，exec 拒绝执行。
+  /// 用户在提示符下键入了半行，尚未回车。
   bool get isUserTyping =>
       _hasPendingUserLine &&
       DateTime.now().difference(_lastUserInputAt) < kUserTypingHold;
@@ -246,27 +251,7 @@ class PooledWorkspaceSession {
   int _columns = kDefaultSessionColumns;
   int _rows = kDefaultSessionRows;
 
-  /// 当前 exec 的「标记为等交互」触发器；无 exec 在等时为 null。
-  void Function()? _flagWaitingInput;
-
-  /// 当前 exec 的「会话被关闭」触发器：会话 close 时让正在等哨兵的
-  /// exec（含超时后的后台等待）立即出错返回，不永久悬挂。
-  void Function()? _failPendingExec;
-
-  /// 当前 exec 的「已发 Ctrl-C」触发器：交互式 shell 收到 SIGINT 会放弃
-  /// 整个命令列表，哨兵不会再打印；不在此收尾的话会话会永久 busy，
-  /// 后续命令全部被拒。
-  void Function()? _cancelPendingExec;
-
-  /// 手动标记当前前台命令在等交互输入（自动检测漏网时的用户兜底）：
-  /// 正在等哨兵的 exec 立即带已有输出提前返回（waitingInput = true），
-  /// 命令继续在会话里跑。没有正在等的 exec 时返回 false。
-  bool markWaitingInput() {
-    final flag = _flagWaitingInput;
-    if (flag == null) return false;
-    flag();
-    return true;
-  }
+  bool markWaitingInput() => _execution?.markWaitingInput() ?? false;
 
   /// 实时输出流（PTY 合并流，含 ANSI 序列，已滤掉哨兵行），供终端页联动渲染。
   Stream<String> get chunks => _chunks.stream;
@@ -297,17 +282,23 @@ class PooledWorkspaceSession {
       throw const WorkspaceSessionException('会话已结束');
     }
     lastUsedAt = DateTime.now();
-    _shell.write(const [0x03]);
-    _cancelPendingExec?.call();
+    if (_execution?.isInterrupting == true) return;
+    try {
+      _shell.write(const [0x03]);
+      _execution?.interrupt();
+    } catch (_) {
+      _onOutputDone();
+      throw const WorkspaceSessionException('无法发送中断，终端连接已失效');
+    }
   }
 
   /// 显示过滤扣住尾巴（疑似哨兵前缀 / 回显屏蔽期）时的限时放行定时器。
   Timer? _displayFlushTimer;
 
   void _append(String chunk) {
-    if (!_raw.isClosed) _raw.add(chunk);
     _emitVisible(_displayFilter.feed(chunk));
     _scheduleDisplayFlush();
+    _execution?.add(chunk);
   }
 
   void _scheduleDisplayFlush() {
@@ -362,9 +353,44 @@ class PooledWorkspaceSession {
     void Function(String chunk)? onOutput,
     bool background = false,
     bool splitStderr = false,
+    bool Function()? isCanceled,
   }) async {
+    _SessionExecution? submitted;
+    var cancelRequested = false;
+    if (cancelSignal != null) {
+      unawaited(
+        cancelSignal.then((_) {
+          cancelRequested = true;
+          final execution = submitted;
+          if (execution != null &&
+              identical(_execution, execution) &&
+              execution.isWaitingForResult &&
+              _alive) {
+            try {
+              interrupt();
+            } on WorkspaceSessionException {
+              // 通道失效会统一收尾，并通知仍在等待结果的调用方。
+            }
+          }
+        }),
+      );
+      // 兼容只有 Future 的调用方，先消费在连接期间已完成的取消信号。
+      await Future<void>.value();
+    }
+    if (cancelRequested || isCanceled?.call() == true) {
+      return const WorkspaceSessionExecResult(
+        output: '',
+        exitCode: null,
+        canceled: true,
+      );
+    }
     if (!_alive) {
       throw const WorkspaceSessionException('会话已结束，请新建会话');
+    }
+    if (isRecoveryUnknown) {
+      throw const WorkspaceSessionException(
+        '中断后未能确认终端已恢复，本条命令没有执行。请查看输出或关闭并重建会话。',
+      );
     }
     if (busy) {
       throw WorkspaceSessionException(
@@ -374,216 +400,54 @@ class PooledWorkspaceSession {
         '之后再重新执行本条命令。长任务请用 background=true。',
       );
     }
-    _busy = true;
+    final execution = _SessionExecution(
+      this,
+      command,
+      onOutput,
+      ++_executionSequence,
+    );
+    _execution = submitted = execution;
     lastUsedAt = DateTime.now();
     lastExitCode = null;
-    currentCommand = command;
-    final nonce = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
-    final collected = StringBuffer();
-    final done = Completer<SentinelMatch>();
-    // 哨兵总在输出末尾：先在「上一块尾部 + 新块」的小窗口里做廉价预检，
-    // 命中才对全量输出跑 matchSentinel，避免长输出下逐块全量重扫（O(n²)）。
-    var windowTail = '';
-    var settled = false;
-    var canceled = false;
-    var releaseInFinally = true;
-    var lastChunkAt = DateTime.now();
-    final startedAt = DateTime.now();
-    var altScreen = false;
-    var fullScreen = false;
-    _flagWaitingInput = () {
-      if (settled || done.isCompleted) return;
-      done.completeError(const _SessionExecWaitingInput());
-    };
-    _failPendingExec = () {
-      if (done.isCompleted) return;
-      done.completeError(const WorkspaceSessionException('会话已关闭，命令结果不可得'));
-    };
-    _cancelPendingExec = () {
-      if (done.isCompleted) return;
-      canceled = true;
-      done.completeError(const _SessionExecCanceled());
-    };
-    // 自动判定：输出静默超阈 + 尾部像交互提示 → 不等满超时，提前把
-    // 控制权和已有输出还给调用方（模型可立刻写 stdin 回答）。
-    final silenceTimer = Timer.periodic(kInteractiveCheckInterval, (_) {
-      if (settled || done.isCompleted) return;
-      if (altScreen &&
-          DateTime.now().difference(startedAt) >=
-              kInteractiveSilenceThreshold) {
-        fullScreen = true;
-        _flagWaitingInput?.call();
-        return;
-      }
-      if (DateTime.now().difference(lastChunkAt) <
-          kInteractiveSilenceThreshold) {
-        return;
-      }
-      final text = collected.toString();
-      final tail = text.length <= 800
-          ? text
-          : text.substring(text.length - 800);
-      if (looksLikeInteractivePrompt(stripSessionEcho(tail, command, nonce))) {
-        _flagWaitingInput?.call();
-      }
-    });
-    if (cancelSignal != null) {
-      unawaited(
-        cancelSignal.then((_) {
-          if (settled) return;
-          // Ctrl-C 中断前台命令；shell 回到提示符后哨兵行不会再来，
-          // 直接以当前已收集的输出收尾。
-          _shell.write(utf8.encode('\x03'));
-          _cancelPendingExec?.call();
-        }),
-      );
-    }
-    unawaited(
-      done.future.then((m) => lastExitCode = m.exitCode, onError: (_) {}),
-    );
-    final sub = _raw.stream.listen((chunk) {
-      collected.write(chunk);
-      lastChunkAt = DateTime.now();
-      // 超时 / 等交互提前返回后监听仍在（等哨兵释放 busy），但工具结果
-      // 已返回，不再向已完成的工具卡片回调实时输出。
-      if (!settled) onOutput?.call(chunk);
-      final window = windowTail + chunk;
-      windowTail = window.length <= 96
-          ? window
-          : window.substring(window.length - 96);
-      final toggle = lastAlternateScreenToggle(window);
-      if (toggle != null) altScreen = toggle;
-      if (!window.contains('__AETHER_DONE_$nonce')) return;
-      final match = matchSentinel(
-        collected.toString(),
-        nonce,
-        command: command,
-      );
-      if (match != null && !done.isCompleted) done.complete(match);
-    });
-    var released = false;
-    void releaseNow() {
-      if (released) return;
-      released = true;
-      currentCommand = null;
-      _busy = false;
-      lastUsedAt = DateTime.now();
-      _failPendingExec = null;
-      _cancelPendingExec = null;
-      sub.cancel();
-    }
-
-    // 被中断时先等 shell 回到提示符（探针哨兵回来或超时）再释放 busy。
-    void release() {
-      if (canceled && _alive) {
-        unawaited(_settleAfterInterrupt().whenComplete(releaseNow));
-      } else {
-        releaseNow();
-      }
-    }
-
+    _hasPendingUserLine = false;
     try {
-      _hasPendingUserLine = false;
-      // Ctrl-E 先移到行尾再 Ctrl-U：Ctrl-U 只删光标前内容，用户把光标
-      // 移到行中留下的半行尾巴会拼进命令。
+      // Ctrl-U 只清光标之前的内容，先移到行尾。
       _shell.write(const [0x05, 0x15]);
-      // 显示流里把 `{` / `> cmd` / `> }; printf` 回显替换成一行干净命令。
       _displayFilter.beginEcho(command);
       _shell.write(
         utf8.encode(
-          buildSentinelInput(command, nonce, splitStderr: splitStderr),
+          buildSentinelInput(
+            command,
+            execution.nonce,
+            splitStderr: splitStderr,
+          ),
         ),
       );
-      if (background) {
-        // 主动后台：不等哨兵，保持 busy，后台等哨兵回来才释放。
-        releaseInFinally = false;
-        unawaited(
-          done.future.then<void>((_) {}, onError: (_) {}).whenComplete(release),
-        );
-        return const WorkspaceSessionExecResult(
-          output: '',
-          exitCode: null,
-          background: true,
-        );
-      }
-      final match = await done.future.timeout(timeout);
-      return WorkspaceSessionExecResult(
-        output: match.output,
-        exitCode: match.exitCode,
-        stderr: match.stderr,
-      );
-    } on TimeoutException {
-      // 命令还在前台跑：保持 busy，后台等哨兵回来才释放。否则池会把
-      // 前台被占用的会话当空闲复用，新命令被旧进程当 stdin 吃掉。
-      releaseInFinally = false;
-      unawaited(
-        done.future.then<void>((_) {}, onError: (_) {}).whenComplete(release),
-      );
-      return WorkspaceSessionExecResult(
-        output: stripSessionEcho(collected.toString(), command, nonce),
-        exitCode: null,
-        timedOut: true,
-        canceled: canceled,
-      );
-    } on _SessionExecCanceled {
-      releaseInFinally = false;
-      release();
-      return WorkspaceSessionExecResult(
-        output: stripSessionEcho(collected.toString(), command, nonce),
-        exitCode: null,
-        canceled: true,
-      );
-    } on _SessionExecWaitingInput {
-      // 命令还在前台等输入：与超时同样保持 busy，后台等哨兵回来才释放。
-      releaseInFinally = false;
-      unawaited(
-        done.future.then<void>((_) {}, onError: (_) {}).whenComplete(release),
-      );
-      return WorkspaceSessionExecResult(
-        output: stripSessionEcho(collected.toString(), command, nonce),
-        exitCode: null,
-        waitingInput: true,
-        fullScreen: fullScreen,
-      );
-    } finally {
-      settled = true;
-      silenceTimer.cancel();
-      _flagWaitingInput = null;
-      if (releaseInFinally) {
-        _failPendingExec = null;
-        _cancelPendingExec = null;
-        currentCommand = null;
-        _busy = false;
-        lastUsedAt = DateTime.now();
-        await sub.cancel();
-      }
+      execution.start(timeout, background);
+      _busy = true;
+    } catch (error, stack) {
+      execution._reply.completeError(error, stack);
+      _onOutputDone();
     }
+    return execution._reply.future;
   }
 
-  /// 中断后的收尾：写一条空命令探针哨兵，等它带真实退出码回来（说明 shell
-  /// 已回到提示符、旧进程已退出），最多等 [kInterruptSettleTimeout]。
-  /// 探针若被仍在跑的程序读走也无害：超时后照常释放。
-  Future<void> _settleAfterInterrupt() async {
-    if (!_alive || _raw.isClosed) return;
-    final nonce = 'p${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
-    // 回显里的哨兵是 `%s__` 原文，只认带数字退出码的真实哨兵。
-    final marker = RegExp('__AETHER_DONE_${nonce}_\\d+__');
-    final seen = Completer<void>();
-    var window = '';
-    final sub = _raw.stream.listen((chunk) {
-      window += chunk;
-      if (window.length > 512) window = window.substring(window.length - 512);
-      if (!seen.isCompleted && marker.hasMatch(window)) seen.complete();
-    });
-    try {
-      _displayFilter.beginEcho(':', show: false);
-      _shell.write(utf8.encode(buildSentinelInput(':', nonce)));
-      await seen.future.timeout(kInterruptSettleTimeout, onTimeout: () {});
-    } catch (_) {
-      // 会话已关闭等：直接释放。
-    } finally {
-      await sub.cancel();
-    }
+  void _finishExecution(_SessionExecution execution, {int? exitCode}) {
+    if (!identical(_execution, execution)) return;
+    _execution = null;
+    execution.dispose();
+    lastExitCode = exitCode;
+    lastUsedAt = DateTime.now();
+    _keepAliveExpired = false;
+    recovery.value = SessionRecovery.none;
+    _busy = false;
+  }
+
+  void _expireUnknown(_SessionExecution execution) {
+    if (!identical(_execution, execution)) return;
+    _keepAliveExpired = true;
+    WorkspaceSessionPoolManager.busyChanges.value++;
+    if (!hasViewers && !isUserTyping) _closeInBackground();
   }
 
   /// 往会话的运行中进程写 stdin（交互式程序输入，设计稿 §3.4）。
@@ -595,7 +459,7 @@ class PooledWorkspaceSession {
     }
     lastUsedAt = DateTime.now();
     _shell.write(utf8.encode(data));
-    if (data.contains('\x03')) _cancelPendingExec?.call();
+    if (data.contains('\x03')) _execution?.interrupt();
   }
 
   /// 用户在终端视图里的键入：同 [writeInput]，另外记录提示符下是否留有
@@ -617,19 +481,55 @@ class PooledWorkspaceSession {
     _shell.resize(columns, rows);
   }
 
-  Future<void> close() async {
+  Future<void>? _closing;
+  final void Function() _onClosed;
+
+  bool _shellExited = false;
+
+  void _onShellDone() {
+    _shellExited = true;
+    if (_closing != null) return;
+    // shell.done 可能早于异步输出流的最后几块。先让已排队的哨兵通过解码器。
+    _alive = false;
+    Timer.run(_onOutputDone);
+  }
+
+  void _onOutputDone() {
+    if (_closing != null) return;
+    // 输出通道失效时底层进程可能仍存活。正常退出由 shell.done 确认。
+    _closeInBackground();
+  }
+
+  void _closeInBackground() {
+    unawaited(
+      close().catchError((Object error) {
+        debugPrint('终端关闭失败：$error');
+      }),
+    );
+  }
+
+  Future<void> close() {
+    final existing = _closing;
+    if (existing != null) return existing;
+    final closed = Completer<void>();
+    _closing = closed.future;
     _alive = false;
     _displayFlushTimer?.cancel();
-    _displayFlushTimer = null;
-    // 让正在等哨兵的 exec（含超时后的后台等待）立即出错返回，
-    // 避免调用方永久悬挂 / 监听器泄漏。
-    _failPendingExec?.call();
-    _failPendingExec = null;
-    await _outputSub?.cancel();
-    _outputSub = null;
-    if (!_chunks.isClosed) await _chunks.close();
-    if (!_raw.isClosed) await _raw.close();
-    await _shell.close();
+    _onClosed();
+    final execution = _execution;
+    if (execution != null) _finishExecution(execution);
+    closed.complete(_disposeResources());
+    return closed.future;
+  }
+
+  Future<void> _disposeResources() async {
+    try {
+      await _outputSub?.cancel();
+    } finally {
+      _outputSub = null;
+      unawaited(_chunks.close());
+      if (!_shellExited) await _shell.close();
+    }
   }
 }
 
@@ -674,15 +574,20 @@ class WorkspaceSessionPool {
 
   final Map<String, PooledWorkspaceSession> _sessions = {};
   Timer? _reaper;
+  int _generation = 0;
 
   List<PooledWorkspaceSession> list() {
-    _prune();
     return _sessions.values.toList();
   }
 
   PooledWorkspaceSession? find(String id) {
-    _prune();
     return _sessions[id];
+  }
+
+  void _checkCanceled(bool Function()? isCanceled) {
+    if (isCanceled?.call() == true) {
+      throw const WorkspaceSessionException('提交前已取消，命令未执行');
+    }
   }
 
   /// [greeting] 非空时在环境注入后写入（内置终端的 PS1 + 横幅，与用户
@@ -693,18 +598,29 @@ class WorkspaceSessionPool {
     Map<String, String> environment = const {},
     String? greeting,
     SessionOwner owner = SessionOwner.ai,
+    bool Function()? isCanceled,
   }) async {
-    _prune();
+    _checkCanceled(isCanceled);
+    final generation = _generation;
     final shell = await _backend.startShell(
       columns: kDefaultSessionColumns,
       rows: kDefaultSessionRows,
       workingDirectory: workingDirectory,
     );
-    if (environment.isNotEmpty) {
-      shell.write(utf8.encode(buildSessionEnvSetup(environment)));
-    }
-    if (greeting != null && greeting.isNotEmpty) {
-      shell.write(utf8.encode(greeting));
+    try {
+      _checkCanceled(isCanceled);
+      if (generation != _generation) {
+        throw const WorkspaceSessionException('连接期间会话池已关闭，命令未执行');
+      }
+      if (environment.isNotEmpty) {
+        shell.write(utf8.encode(buildSessionEnvSetup(environment)));
+      }
+      if (greeting != null && greeting.isNotEmpty) {
+        shell.write(utf8.encode(greeting));
+      }
+    } catch (_) {
+      await shell.close();
+      rethrow;
     }
     final id = _nextId();
     final session = PooledWorkspaceSession._(
@@ -713,6 +629,7 @@ class WorkspaceSessionPool {
       workspaceLabel: workspaceLabel,
       workspaceId: workspaceId,
       shell: shell,
+      onClosed: () => _remove(id),
       owner: owner,
     );
     _sessions[id] = session;
@@ -729,8 +646,9 @@ class WorkspaceSessionPool {
     String? workingDirectory,
     Map<String, String> environment = const {},
     String? greeting,
+    bool Function()? isCanceled,
   }) async {
-    _prune();
+    _checkCanceled(isCanceled);
     for (final session in _sessions.values) {
       if (session.alive && !isBackgroundSessionName(session.name)) {
         return session;
@@ -740,33 +658,29 @@ class WorkspaceSessionPool {
       workingDirectory: workingDirectory,
       environment: environment,
       greeting: greeting,
+      isCanceled: isCanceled,
     );
   }
 
-  Future<bool> close(String id) async {
-    final session = _sessions.remove(id);
-    if (session == null) return false;
-    await session.close();
+  void _remove(String id) {
+    if (_sessions.remove(id) == null) return;
     if (_sessions.isEmpty) _stopReaper();
     _onChanged?.call();
+  }
+
+  Future<bool> close(String id) async {
+    final session = _sessions[id];
+    if (session == null) return false;
+    await session.close();
     return true;
   }
 
   Future<void> closeAll() async {
+    _generation++;
     final sessions = _sessions.values.toList();
     _sessions.clear();
     _stopReaper();
-    for (final session in sessions) {
-      await session.close();
-    }
-  }
-
-  /// 剔除已退出的会话。
-  void _prune() {
-    final before = _sessions.length;
-    _sessions.removeWhere((_, s) => !s.alive);
-    if (_sessions.isEmpty) _stopReaper();
-    if (_sessions.length != before) _onChanged?.call();
+    await Future.wait(sessions.map((s) => s.close()));
   }
 
   void _ensureReaper() {
@@ -775,16 +689,15 @@ class WorkspaceSessionPool {
       final expired = _sessions.values
           .where(
             (s) =>
-                !s.busy &&
+                (!s.busy || s._keepAliveExpired) &&
                 !s.hasViewers &&
                 now.difference(s.lastUsedAt) > kSessionIdleTimeout,
           )
           .map((s) => s.id)
           .toList();
       for (final id in expired) {
-        close(id);
+        _sessions[id]?._closeInBackground();
       }
-      _prune();
     });
   }
 
@@ -907,7 +820,7 @@ class WorkspaceSessionPoolManager extends ChangeNotifier {
   /// 跨池按 ID 关会话；找不到返回 false。
   Future<bool> close(String id) async {
     for (final pool in _pools.values) {
-      if (await pool.close(id)) return true;
+      if (pool.find(id) != null) return pool.close(id);
     }
     return false;
   }

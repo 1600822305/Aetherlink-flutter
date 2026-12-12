@@ -56,7 +56,7 @@ class TerminalKeepAlive {
     if (_userSessions.isNotEmpty) return true;
     final pool = _pool;
     if (pool == null) return false;
-    return pool.allSessions().any((s) => s.alive && s.busy);
+    return pool.allSessions().any((s) => s.needsKeepAlive);
   }
 
   @visibleForTesting

@@ -1472,6 +1472,7 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
               call.name,
               args,
               cancelSignal: interrupted.future,
+              isCanceled: () => interrupted.isCompleted,
               onOutput: route is TerminalToolRoute
                   ? (chunk) {
                       final buffer = _liveOutput.putIfAbsent(

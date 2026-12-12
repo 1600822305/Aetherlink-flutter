@@ -12,6 +12,8 @@
 // 工具经聊天层 HITL 审批（见 terminalToolNeedsConfirmation），并统一过命令
 // 黑名单（设计文档 §3.2）。
 
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/features/terminal/application/terminal_engine_manager.dart';
@@ -143,8 +145,19 @@ Future<McpToolResult> runTerminalTool(
   String toolName,
   Map<String, Object?> args, {
   Future<void>? cancelSignal,
+  bool Function()? isCanceled,
   void Function(String chunk)? onOutput,
 }) async {
+  var signaled = false;
+  if (cancelSignal != null) {
+    unawaited(
+      cancelSignal.then((_) {
+        signaled = true;
+      }),
+    );
+  }
+  bool canceled() => signaled || isCanceled?.call() == true;
+  if (canceled()) return fileEditorError('提交前已取消，命令未执行');
   try {
     switch (toolName) {
       case 'terminal_execute':
@@ -152,20 +165,41 @@ Future<McpToolResult> runTerminalTool(
           ref,
           args,
           cancelSignal: cancelSignal,
+          canceled: canceled,
           onOutput: onOutput,
         );
       case 'terminal_session':
-        switch (requireString(args, 'action')) {
+        final action = requireString(args, 'action');
+        switch (action) {
           case 'list':
             return await _sessionList(ref, args);
           case 'output':
             return await _sessionOutput(ref, args);
           case 'write':
-            return await _sessionWrite(ref, args);
           case 'interrupt':
-            return await _sessionInterrupt(ref, args);
           case 'close':
-            return await _sessionClose(ref, args);
+            final id = requireString(args, 'session_id');
+            final session = await _resolveSessionArg(ref, args, id);
+            if (canceled()) return fileEditorError('操作已取消');
+            if (session == null || !session.alive) {
+              return fileEditorError(
+                '没有找到会话 $id（可用 terminal_session action=list 查看）',
+              );
+            }
+            if (action == 'close') {
+              await session.close();
+              return fileEditorOk({
+                'sessionId': session.id,
+                'workspace': session.workspaceLabel,
+                'closed': true,
+              });
+            }
+            if (session.recovery.value != SessionRecovery.none) {
+              return fileEditorError('尚未确认中断结果，请查看输出或关闭并重建会话。');
+            }
+            return action == 'write'
+                ? _sessionWrite(session, args)
+                : _sessionInterrupt(session);
         }
         return fileEditorError(
           '未知的 action: ${args['action']}'
@@ -301,6 +335,7 @@ Future<McpToolResult> _execute(
   Ref ref,
   Map<String, Object?> args, {
   Future<void>? cancelSignal,
+  required bool Function() canceled,
   void Function(String chunk)? onOutput,
 }) async {
   final command = requireString(args, 'command');
@@ -327,15 +362,17 @@ Future<McpToolResult> _execute(
         '并重新进入所需目录。',
       );
     }
-    session = found ?? await _createNamedSession(ref, args, sessionRef);
+    session =
+        found ?? await _createNamedSession(ref, args, sessionRef, canceled);
   } else if (args['background'] == true) {
     // 后台长任务：独立会话，跑完前不占用共用终端（之后可用返回的
     // sessionId 查看输出 / 中断 / 关闭）。
     final name =
         '$kBackgroundSessionPrefix${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
-    session = await _createNamedSession(ref, args, name);
+    session = await _createNamedSession(ref, args, name, canceled);
   } else {
     final target = await _resolveTarget(ref, args);
+    if (canceled()) return fileEditorError('提交前已取消，命令未执行');
     session = await manager
         .poolFor(
           target.backend,
@@ -344,6 +381,7 @@ Future<McpToolResult> _execute(
           configKey: target.configKey,
         )
         .acquireDefault(
+          isCanceled: canceled,
           workingDirectory: target.defaultCwd,
           environment: target.environment,
           greeting: target.greeting,
@@ -365,6 +403,7 @@ Future<McpToolResult> _execute(
     effective,
     timeout: Duration(milliseconds: timeoutMs),
     cancelSignal: cancelSignal,
+    isCanceled: canceled,
     onOutput: onOutput,
     background: background,
     splitStderr: splitStderr,
@@ -411,7 +450,7 @@ Future<McpToolResult> _execute(
           'action=interrupt，不响应再 action=close。它结束前新命令会被拒绝'
           '（不会另开终端）；长任务下次请用 background=true。'
     else if (result.canceled)
-      'hint': '命令被用户中断（已向会话发 Ctrl-C），会话仍可继续使用。',
+      'hint': '命令已取消或已请求中断。请查询会话状态，确认终端恢复后再提交命令。',
     'stdout': _clipExecOutput(result.output),
     // PTY 是合并流：split_stderr=true 时才有真实分流的 stderr，
     // 否则 stderr 已混在 stdout 里。
@@ -470,8 +509,11 @@ Future<PooledWorkspaceSession> _createNamedSession(
   Ref ref,
   Map<String, Object?> args,
   String name,
+  bool Function() isCanceled,
 ) async {
+  if (isCanceled()) throw const WorkspaceSessionException('提交前已取消，命令未执行');
   final target = await _resolveTarget(ref, args);
+  if (isCanceled()) throw const WorkspaceSessionException('提交前已取消，命令未执行');
   return ref
       .read(workspaceSessionPoolManagerProvider)
       .poolFor(
@@ -481,6 +523,7 @@ Future<PooledWorkspaceSession> _createNamedSession(
         configKey: target.configKey,
       )
       .create(
+        isCanceled: isCanceled,
         name: name,
         workingDirectory: optionalString(args, 'cwd') ?? target.defaultCwd,
         environment: target.environment,
@@ -507,6 +550,7 @@ Future<McpToolResult> _sessionList(Ref ref, Map<String, Object?> args) async {
           'workspace': s.workspaceLabel,
           if (s.workspaceId != null) 'workspaceId': s.workspaceId,
           'busy': s.busy,
+          if (s.isRecoveryUnknown) 'recoveryUnknown': true,
           if (s.lastExitCode != null) 'lastExitCode': s.lastExitCode,
           'createdAt': s.createdAt.toIso8601String(),
           'lastUsedAt': s.lastUsedAt.toIso8601String(),
@@ -554,6 +598,7 @@ Future<McpToolResult> _sessionOutput(Ref ref, Map<String, Object?> args) async {
     'sessionId': session.id,
     'workspace': session.workspaceLabel,
     'busy': session.busy,
+    if (session.isRecoveryUnknown) 'recoveryUnknown': true,
     if (session.lastExitCode != null) 'lastExitCode': session.lastExitCode,
     'cursor': cursor,
     'output': output,
@@ -580,14 +625,10 @@ const Map<String, String> _kWriteKeySequences = {
 
 /// 往长驻会话的运行中进程写 stdin（交互式程序输入，设计稿 §3.4）。
 /// 传 input 写文本；传 keys 发特殊按键序列（两者可同时传，先 input 后 keys）。
-Future<McpToolResult> _sessionWrite(Ref ref, Map<String, Object?> args) async {
-  final sessionId = requireString(args, 'session_id');
-  final session = await _resolveSessionArg(ref, args, sessionId);
-  if (session == null) {
-    return fileEditorError(
-      '没有找到会话 $sessionId（可用 terminal_session action=list 查看）',
-    );
-  }
+McpToolResult _sessionWrite(
+  PooledWorkspaceSession session,
+  Map<String, Object?> args,
+) {
   final input = optionalString(args, 'input');
   final rawKeys = args['keys'];
   final keys = rawKeys is List ? rawKeys.map((k) => '$k').toList() : null;
@@ -628,17 +669,7 @@ Future<McpToolResult> _sessionWrite(Ref ref, Map<String, Object?> args) async {
 
 /// 向会话发 Ctrl-C 中断当前前台命令（会话保活）：命令跑飞 / 等交互
 /// 答错时 AI 的自救手段，避免会话永久 busy。
-Future<McpToolResult> _sessionInterrupt(
-  Ref ref,
-  Map<String, Object?> args,
-) async {
-  final sessionId = requireString(args, 'session_id');
-  final session = await _resolveSessionArg(ref, args, sessionId);
-  if (session == null) {
-    return fileEditorError(
-      '没有找到会话 $sessionId（可用 terminal_session action=list 查看）',
-    );
-  }
+McpToolResult _sessionInterrupt(PooledWorkspaceSession session) {
   session.interrupt();
   return fileEditorOk({
     'sessionId': session.id,
@@ -647,23 +678,5 @@ Future<McpToolResult> _sessionInterrupt(
     'hint':
         '已向会话发 Ctrl-C；可用 terminal_session action=output 确认命令'
         '已退出。若程序不响应 SIGINT，可用 action=close 直接关掉会话。',
-  });
-}
-
-/// 关闭会话（终止其 shell 进程）：释放池位，避免跑飞的命令把会话池
-/// 占满后 AI 无法再执行任何命令。
-Future<McpToolResult> _sessionClose(Ref ref, Map<String, Object?> args) async {
-  final sessionId = requireString(args, 'session_id');
-  final session = await _resolveSessionArg(ref, args, sessionId);
-  if (session == null) {
-    return fileEditorError(
-      '没有找到会话 $sessionId（可用 terminal_session action=list 查看）',
-    );
-  }
-  await ref.read(workspaceSessionPoolManagerProvider).close(session.id);
-  return fileEditorOk({
-    'sessionId': session.id,
-    'workspace': session.workspaceLabel,
-    'closed': true,
   });
 }

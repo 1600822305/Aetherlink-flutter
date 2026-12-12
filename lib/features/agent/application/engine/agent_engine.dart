@@ -368,7 +368,7 @@ class AgentEngine {
                   // 超时不只回一句「超时 ✗」：附上已流出的部分输出
                   // （头尾摘录），模型能看到跑到哪、决定下一步。
                   final partial = tools.partialOutput(call);
-                  final base = '工具执行超过 ${timeout.inSeconds}s 未返回，已中断。';
+                  final base = '工具执行超过 ${timeout.inSeconds}s 未返回，已请求中断。';
                   return AgentToolResult(
                     ok: false,
                     summary: '超时 ✗',

@@ -1513,6 +1513,7 @@ void main() {
         .whereType<ToolCallEvent>()
         .firstWhere((e) => e.state == AgentToolCallState.failure);
     expect(timedOut.resultSummary, contains('超时'));
+    expect(timedOut.resultDetail, contains('已请求中断'));
     expect(
       timedOut.resultDetail,
       contains('step 3/10'),
