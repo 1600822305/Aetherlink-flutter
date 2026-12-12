@@ -446,6 +446,11 @@ class _SidebarHostState extends State<SidebarHost>
         .clamp(kSidebarWidthMin, _maxWidth)
         .toDouble();
 
+    final drawerBoundary = RepaintBoundary(child: widget.drawer);
+    final narrowChildBoundary = _isDocked
+        ? null
+        : RepaintBoundary(child: widget.child);
+
     return AnimatedBuilder(
       animation: _ac,
       builder: (context, _) {
@@ -464,15 +469,25 @@ class _SidebarHostState extends State<SidebarHost>
               if (!didPop) _handleBackButton();
             },
             child: _isDocked
-                ? _buildDockedLayout(context, w, t)
-                : _buildDrawerLayout(w, t),
+                ? _buildDockedLayout(context, w, t, drawerBoundary)
+                : _buildDrawerLayout(
+                    w,
+                    t,
+                    drawerBoundary,
+                    narrowChildBoundary!,
+                  ),
           ),
         );
       },
     );
   }
 
-  Widget _buildDockedLayout(BuildContext context, double w, double t) {
+  Widget _buildDockedLayout(
+    BuildContext context,
+    double w,
+    double t,
+    Widget drawer,
+  ) {
     final theme = Theme.of(context);
     final visibleWidth = w * t;
     final showDivider = t > 0;
@@ -500,7 +515,7 @@ class _SidebarHostState extends State<SidebarHost>
                       child: MediaQuery.removePadding(
                         context: context,
                         removeRight: true,
-                        child: widget.drawer,
+                        child: drawer,
                       ),
                     ),
                   ),
@@ -542,7 +557,7 @@ class _SidebarHostState extends State<SidebarHost>
     );
   }
 
-  Widget _buildDrawerLayout(double w, double t) {
+  Widget _buildDrawerLayout(double w, double t, Widget drawer, Widget content) {
     final pushed = widget.pushContent;
 
     return Stack(
@@ -555,9 +570,9 @@ class _SidebarHostState extends State<SidebarHost>
                   onHorizontalDragStart: _onDragStart,
                   onHorizontalDragUpdate: _onDragUpdate,
                   onHorizontalDragEnd: _onDragEnd,
-                  child: widget.child,
+                  child: content,
                 )
-              : widget.child,
+              : content,
         ),
         Positioned.fill(
           child: IgnorePointer(
@@ -599,7 +614,7 @@ class _SidebarHostState extends State<SidebarHost>
               onHorizontalDragStart: _onDragStart,
               onHorizontalDragUpdate: _onDragUpdate,
               onHorizontalDragEnd: _onDragEnd,
-              child: widget.drawer,
+              child: drawer,
             ),
           ),
         ),

@@ -66,6 +66,9 @@ class _TopicTabState extends ConsumerState<TopicTab> {
         (ref.watch(assistantsProvider).asData?.value ?? const <Assistant>[])
             .length >
         1;
+    final canExportNotion = ref.watch(
+      notionSettingsProvider.select((s) => s.isConfigured),
+    );
 
     final query = _query.trim().toLowerCase();
     final searching = query.isNotEmpty;
@@ -80,9 +83,11 @@ class _TopicTabState extends ConsumerState<TopicTab> {
     final byId = <String, Topic>{for (final t in topics) t.id: t};
 
     Widget item(Topic t) => _TopicItem(
+      key: ValueKey(t.id),
       topic: t,
       selected: selectedTopicId == t.id,
       canMove: multipleAssistants,
+      canExportNotion: canExportNotion,
       onSelect: () => _selectTopic(t.id),
     );
 
@@ -141,15 +146,19 @@ class _TopicTabState extends ConsumerState<TopicTab> {
           child: current == null
               ? SidebarEmptyHint(text: '请先在「助手」标签选择一个助手', color: textSecondary)
               : searching
-              ? ListView(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  children: [
-                    if (filtered.isEmpty)
-                      SidebarEmptyHint(text: '没有找到话题', color: textSecondary)
-                    else
-                      for (final t in filtered) item(t),
-                  ],
-                )
+              ? filtered.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: SidebarEmptyHint(
+                          text: '没有找到话题',
+                          color: textSecondary,
+                        ),
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        itemCount: filtered.length,
+                        itemBuilder: (_, i) => item(filtered[i]),
+                      )
               // Same as the assistant tab: a non-scrolling column where only
               // the ungrouped list box scrolls internally and the "共 N 个"
               // count is glued directly below it (1:1 with the web).
@@ -185,9 +194,11 @@ class _TopicTabState extends ConsumerState<TopicTab> {
                                     for (final id in g.items)
                                       if (byId[id] != null)
                                         _TopicItem(
+                                          key: ValueKey('${g.id}:$id'),
                                           topic: byId[id]!,
                                           selected: selectedTopicId == id,
                                           canMove: multipleAssistants,
+                                          canExportNotion: canExportNotion,
                                           onSelect: () => _selectTopic(id),
                                           groupId: g.id,
                                         ),
@@ -200,9 +211,9 @@ class _TopicTabState extends ConsumerState<TopicTab> {
                         SidebarEmptyHint(text: '暂无未分组话题', color: textSecondary)
                       else
                         Expanded(
-                          child: SidebarListFrame(
-                            scrollable: true,
-                            children: [for (final t in ungrouped) item(t)],
+                          child: SidebarListFrame.builder(
+                            itemCount: ungrouped.length,
+                            itemBuilder: (_, i) => item(ungrouped[i]),
                           ),
                         ),
                       SidebarCountFooter(
@@ -231,9 +242,11 @@ enum _TopicMenu {
 
 class _TopicItem extends ConsumerWidget {
   const _TopicItem({
+    super.key,
     required this.topic,
     required this.selected,
     required this.canMove,
+    required this.canExportNotion,
     required this.onSelect,
     this.groupId,
   });
@@ -241,6 +254,7 @@ class _TopicItem extends ConsumerWidget {
   final Topic topic;
   final bool selected;
   final bool canMove;
+  final bool canExportNotion;
   final VoidCallback onSelect;
   final String? groupId;
 
@@ -459,11 +473,7 @@ class _TopicItem extends ConsumerWidget {
                                 LucideIcons.arrowRight,
                                 '移动到...',
                               ),
-                            if (ref.watch(
-                              notionSettingsProvider.select(
-                                (s) => s.isConfigured,
-                              ),
-                            ))
+                            if (canExportNotion)
                               const SidebarSheetAction(
                                 _TopicMenu.exportNotion,
                                 LucideIcons.databaseZap,

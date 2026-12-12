@@ -149,26 +149,49 @@ class _NoScrollbarBehavior extends ScrollBehavior {
 class SidebarListFrame extends StatelessWidget {
   const SidebarListFrame({
     super.key,
-    required this.children,
+    required List<Widget> this.children,
     this.scrollable = false,
-  });
+  }) : itemCount = null,
+       itemBuilder = null;
 
-  final List<Widget> children;
+  /// Virtualized scrollable variant backed by [ListView.builder] for long lists.
+  const SidebarListFrame.builder({
+    super.key,
+    required int this.itemCount,
+    required IndexedWidgetBuilder this.itemBuilder,
+  }) : children = null,
+       scrollable = true;
+
+  final List<Widget>? children;
   final bool scrollable;
+  final int? itemCount;
+  final IndexedWidgetBuilder? itemBuilder;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    Widget content = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: children,
-    );
-    if (scrollable) {
+    final Widget content;
+    if (itemBuilder != null) {
       content = ScrollConfiguration(
         behavior: const _NoScrollbarBehavior(),
-        child: SingleChildScrollView(child: content),
+        child: ListView.builder(
+          padding: EdgeInsets.zero,
+          itemCount: itemCount!,
+          itemBuilder: itemBuilder!,
+        ),
       );
+    } else {
+      Widget column = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: children!,
+      );
+      content = scrollable
+          ? ScrollConfiguration(
+              behavior: const _NoScrollbarBehavior(),
+              child: SingleChildScrollView(child: column),
+            )
+          : column;
     }
     return Container(
       margin: const EdgeInsets.only(bottom: 8),

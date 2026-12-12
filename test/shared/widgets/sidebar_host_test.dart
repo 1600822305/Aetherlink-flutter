@@ -176,16 +176,25 @@ void main() {
       StatefulBuilder(
         builder: (context, setState) => buildHarness(
           width: width,
-          onWidthPreview: (w) => setState(() => width = w),
-          onWidthCommit: (w) => committed = w,
+          onWidthCommit: (w) => setState(() {
+            width = w;
+            committed = w;
+          }),
         ),
       ),
     );
 
-    // Drag the divider at x = 350 to the right by 100px.
+    // Drag the divider at x = 350 to the right by 100px; width updates locally
+    // during drag and commits once on release.
     final gesture = await tester.startGesture(const Offset(350, 400));
     await gesture.moveBy(const Offset(100, 0));
     await tester.pump();
+    expect(committed, isNull);
+    expect(
+      tester.getRect(find.byKey(const ValueKey('main-scaffold'))).left,
+      closeTo(451, 1),
+    );
+
     await gesture.up();
     await tester.pump();
 

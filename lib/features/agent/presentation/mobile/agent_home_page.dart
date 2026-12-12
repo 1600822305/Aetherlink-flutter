@@ -233,7 +233,6 @@ class AgentHomePage extends ConsumerWidget {
       pushContent: sidebarLayout.pushContent,
       dockedCollapsed: sidebarLayout.collapsedOnWide,
       onDockedCollapsedChanged: (v) => setAppSidebarCollapsedOnWide(ref, v),
-      onWidthPreview: (w) => previewAppSidebarWidth(ref, w),
       onWidthCommit: (w) => commitAppSidebarWidth(ref, w),
       onOpened: Haptics.instance.onSidebar,
       drawer: const AgentSidebar(),

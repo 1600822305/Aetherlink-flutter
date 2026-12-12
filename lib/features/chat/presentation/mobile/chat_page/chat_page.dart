@@ -101,7 +101,6 @@ class ChatPage extends ConsumerWidget {
         dockedCollapsed: sidebarCollapsedOnWide,
         onDockedCollapsedChanged:
             sidebarSettingsController.setSidebarCollapsedOnWide,
-        onWidthPreview: sidebarSettingsController.previewSidebarWidth,
         onWidthCommit: sidebarSettingsController.setSidebarWidth,
         handleBackExit: true,
         drawer: const ChatSidebar(),

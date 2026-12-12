@@ -21,12 +21,6 @@ class AgentProfileTab extends ConsumerWidget {
     final theme = Theme.of(context);
     final profiles = ref.watch(agentProfilesProvider);
     final selectedId = ref.watch(selectedAgentProfileIdProvider);
-    final tasks = ref.watch(agentTasksProvider);
-    final counts = <String, int>{};
-    for (final t in tasks) {
-      if (t.isSubtask) continue;
-      counts[t.profileId] = (counts[t.profileId] ?? 0) + 1;
-    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -54,7 +48,6 @@ class AgentProfileTab extends ConsumerWidget {
                   key: ValueKey(p.id),
                   profile: p,
                   selected: p.id == selectedId,
-                  topicCount: counts[p.id] ?? 0,
                   onSelect: () {
                     ref
                         .read(selectedAgentProfileIdProvider.notifier)
@@ -99,13 +92,11 @@ class _ProfileItem extends ConsumerWidget {
     super.key,
     required this.profile,
     required this.selected,
-    required this.topicCount,
     required this.onSelect,
   });
 
   final AgentProfile profile;
   final bool selected;
-  final int topicCount;
   final VoidCallback onSelect;
 
   Future<void> _onMenu(
@@ -152,6 +143,15 @@ class _ProfileItem extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final topicCount = ref.watch(
+      agentTasksProvider.select((tasks) {
+        var n = 0;
+        for (final t in tasks) {
+          if (!t.isSubtask && t.profileId == profile.id) n++;
+        }
+        return n;
+      }),
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Material(

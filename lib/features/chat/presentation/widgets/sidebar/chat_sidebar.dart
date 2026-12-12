@@ -88,21 +88,6 @@ class _ChatSidebarState extends ConsumerState<ChatSidebar>
     });
     final settingsIndex = tabCount - 1;
     final showTranslate = tabController.index != settingsIndex;
-    // 设置 tab 的「侧边栏宽度」对话框驱动这里；按当前屏宽 clamp 到安全范围
-    // (`getSafeMaxSidebarWidth`)，对话框拖动时实时预览。
-    final rawWidth = ref.watch(
-      sidebarSettingsControllerProvider.select((s) => s.sidebarWidth),
-    );
-    final maxWidth = safeMaxSidebarWidth(MediaQuery.sizeOf(context).width);
-    final drawerWidth = rawWidth.clamp(kSidebarWidthMin, maxWidth);
-    // 推开模式下聊天页紧贴抽屉右边缘，圆角会露出深色遮罩（黑缺口），故改直角；
-    // 覆盖模式保留原版 `0 16px 16px 0` 圆角。
-    final pushed = ref.watch(
-      sidebarSettingsControllerProvider.select(
-        (s) => s.sidebarDisplayMode == SidebarDisplayMode.push,
-      ),
-    );
-
     final isDocked = SidebarScope.watch(context)?.isDocked ?? false;
     final body = SafeArea(
       top: isDocked,
@@ -134,11 +119,22 @@ class _ChatSidebarState extends ConsumerState<ChatSidebar>
     );
 
     if (isDocked) {
-      return Material(
-        color: theme.colorScheme.surface,
-        child: SizedBox(width: drawerWidth, child: body),
-      );
+      return Material(color: theme.colorScheme.surface, child: body);
     }
+
+    // 窄屏抽屉：设置 tab 的「侧边栏宽度」对话框驱动这里；按当前屏宽 clamp 到安全范围。
+    final rawWidth = ref.watch(
+      sidebarSettingsControllerProvider.select((s) => s.sidebarWidth),
+    );
+    final maxWidth = safeMaxSidebarWidth(MediaQuery.sizeOf(context).width);
+    final drawerWidth = rawWidth.clamp(kSidebarWidthMin, maxWidth);
+    // 推开模式下聊天页紧贴抽屉右边缘，圆角会露出深色遮罩（黑缺口），故改直角；
+    // 覆盖模式保留原版 `0 16px 16px 0` 圆角。
+    final pushed = ref.watch(
+      sidebarSettingsControllerProvider.select(
+        (s) => s.sidebarDisplayMode == SidebarDisplayMode.push,
+      ),
+    );
 
     return Drawer(
       width: drawerWidth,

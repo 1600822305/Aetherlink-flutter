@@ -28,10 +28,18 @@ class AgentSettingsTab extends ConsumerWidget {
     final s = ref.watch(agentUiSettingsControllerProvider);
     final c = ref.read(agentUiSettingsControllerProvider.notifier);
     final taskId = ref.watch(selectedAgentTaskIdProvider);
-    final task = ref
-        .watch(agentTasksProvider)
-        .where((t) => t.id == taskId)
-        .firstOrNull;
+    final (
+      bool hasTask,
+      AgentSessionMode? taskMode,
+      AgentTaskStatus? taskStatus,
+      int taskContextTokens,
+    ) = taskId == null
+        ? (false, null, null, 0)
+        : ref.watch(
+            agentTaskProvider(taskId).select(
+              (t) => (t != null, t?.mode, t?.status, t?.contextTokens ?? 0),
+            ),
+          );
 
     return ListView(
       padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -58,29 +66,35 @@ class AgentSettingsTab extends ConsumerWidget {
         ],
         _Group(
           title: '执行设置',
-          subtitle: task != null
-              ? '当前话题模式: ${_modeLabel(task.mode)}'
+          subtitle: hasTask
+              ? '当前话题模式: ${_modeLabel(taskMode!)}'
               : '新话题模式: ${_modeLabel(s.defaultMode)}',
           children: [
             _SelectRow<AgentSessionMode>(
-              title: task != null ? '当前话题模式' : '新话题模式',
+              title: hasTask ? '当前话题模式' : '新话题模式',
               description:
                   'Code=执行 / Auto=工作区内免审 / Ask=只问答 / Plan=只读规划；'
                   '与输入框模式 chip 同步',
-              value: task?.mode ?? s.defaultMode,
+              value: taskMode ?? s.defaultMode,
               options: [
                 for (final m in AgentSessionMode.values) (m, _modeLabel(m)),
               ],
               onChanged: (mode) {
-                if (task == null || task.status == AgentTaskStatus.draft) {
+                if (!hasTask || taskStatus == AgentTaskStatus.draft) {
                   c.setDefaultMode(mode);
                 }
-                if (task != null) {
-                  ref
-                      .read(agentTasksProvider.notifier)
-                      .apply(
-                        task.copyWith(mode: mode, updatedAt: DateTime.now()),
-                      );
+                if (taskId != null) {
+                  final latest = ref.read(agentTaskProvider(taskId));
+                  if (latest != null) {
+                    ref
+                        .read(agentTasksProvider.notifier)
+                        .apply(
+                          latest.copyWith(
+                            mode: mode,
+                            updatedAt: DateTime.now(),
+                          ),
+                        );
+                  }
                 }
               },
             ),
@@ -91,7 +105,7 @@ class AgentSettingsTab extends ConsumerWidget {
           title: '上下文',
           subtitle:
               '上限 ${_formatK(s.contextLimit)}'
-              '${task != null && task.contextTokens > 0 ? ' · 当前已用 ${_formatK(task.contextTokens)}' : ''}',
+              '${hasTask && taskContextTokens > 0 ? ' · 当前已用 ${_formatK(taskContextTokens)}' : ''}',
           children: [
             _SelectRow<int>(
               title: '会话上下文长度',
@@ -107,11 +121,11 @@ class AgentSettingsTab extends ConsumerWidget {
               ],
               onChanged: c.setContextLimit,
             ),
-            if (task != null)
+            if (hasTask)
               _StaticRow(
                 title: '当前话题已用 / 剩余',
-                value: task.contextTokens > 0
-                    ? '${_formatK(task.contextTokens)} / 剩 ${_formatK((s.contextLimit - task.contextTokens).clamp(0, s.contextLimit))}'
+                value: taskContextTokens > 0
+                    ? '${_formatK(taskContextTokens)} / 剩 ${_formatK((s.contextLimit - taskContextTokens).clamp(0, s.contextLimit))}'
                     : '暂无数据（运行一轮后更新）',
               ),
             // 「立即压缩」入口移至输入栏「＋」菜单（压缩设置页仍保留一份）。

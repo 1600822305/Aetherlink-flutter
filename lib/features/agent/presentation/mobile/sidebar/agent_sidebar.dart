@@ -63,11 +63,6 @@ class _AgentSidebarState extends ConsumerState<AgentSidebar>
       }
     });
 
-    final sidebarLayout = ref.watch(sidebarLayoutStateProvider);
-    final maxWidth = safeMaxSidebarWidth(MediaQuery.sizeOf(context).width);
-    final drawerWidth = sidebarLayout.width
-        .clamp(kSidebarWidthMin, maxWidth)
-        .toDouble();
     final isDocked = SidebarScope.watch(context)?.isDocked ?? false;
 
     final body = SafeArea(
@@ -96,11 +91,14 @@ class _AgentSidebarState extends ConsumerState<AgentSidebar>
     );
 
     if (isDocked) {
-      return Material(
-        color: theme.colorScheme.surface,
-        child: SizedBox(width: drawerWidth, child: body),
-      );
+      return Material(color: theme.colorScheme.surface, child: body);
     }
+
+    final sidebarLayout = ref.watch(sidebarLayoutStateProvider);
+    final maxWidth = safeMaxSidebarWidth(MediaQuery.sizeOf(context).width);
+    final drawerWidth = sidebarLayout.width
+        .clamp(kSidebarWidthMin, maxWidth)
+        .toDouble();
 
     return Drawer(
       width: drawerWidth,

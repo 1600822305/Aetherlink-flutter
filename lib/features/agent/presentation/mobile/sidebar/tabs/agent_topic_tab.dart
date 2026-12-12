@@ -156,19 +156,12 @@ class _AgentTopicTabState extends ConsumerState<AgentTopicTab> {
             onChanged: (v) => setState(() => _query = v),
           ),
         Expanded(
-          child: ListView(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            children: [
-              for (final t in visible)
-                _TaskCard(
-                  key: ValueKey(t.id),
-                  task: t,
-                  selected: t.id == selectedTaskId,
-                  onTap: () => _openTask(t.id),
-                ),
-              if (visible.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 32),
+          child: visible.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 32,
+                  ),
                   child: Text(
                     searching ? '没有找到话题' : '还没有话题，点右上角 + 新建',
                     textAlign: TextAlign.center,
@@ -176,9 +169,20 @@ class _AgentTopicTabState extends ConsumerState<AgentTopicTab> {
                       color: cs.onSurface.withValues(alpha: 0.5),
                     ),
                   ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  itemCount: visible.length,
+                  itemBuilder: (_, i) {
+                    final t = visible[i];
+                    return _TaskCard(
+                      key: ValueKey(t.id),
+                      task: t,
+                      selected: t.id == selectedTaskId,
+                      onTap: () => _openTask(t.id),
+                    );
+                  },
                 ),
-            ],
-          ),
         ),
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
