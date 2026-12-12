@@ -68,6 +68,7 @@ class ChatToolExecutor {
     String exposedName,
     Map<String, Object?> args, {
     Future<void>? cancelSignal,
+    bool Function()? isCanceled,
     void Function(String chunk)? onOutput,
   }) async {
     switch (route) {
@@ -134,6 +135,7 @@ class ChatToolExecutor {
           route.toolName,
           args,
           cancelSignal: cancelSignal,
+          isCanceled: isCanceled,
           onOutput: onOutput,
         );
       case PptxToolRoute():

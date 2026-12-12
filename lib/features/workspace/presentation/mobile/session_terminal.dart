@@ -68,8 +68,7 @@ class TerminalSelectionPageLock extends StatefulWidget {
       _TerminalSelectionPageLockState();
 }
 
-class _TerminalSelectionPageLockState
-    extends State<TerminalSelectionPageLock> {
+class _TerminalSelectionPageLockState extends State<TerminalSelectionPageLock> {
   final Set<int> _pointers = {};
   PageSwipeLock? _lock;
   bool _holding = false;
@@ -223,54 +222,64 @@ class AiSessionStatusBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: session.busyListenable,
-      builder: (context, busy, _) => Container(
-        height: 30,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        color: busy ? const Color(0xFF3A2E12) : const Color(0xFF16281B),
-        child: Row(
-          children: [
-            Icon(
-              busy ? LucideIcons.loader : LucideIcons.check,
-              size: 13,
-              color: busy ? Colors.amberAccent : Colors.greenAccent,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                busy ? 'AI 命令执行中 · 此刻键入会打进该命令的 stdin' : '会话空闲 · 可直接键入接管',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: busy ? Colors.amberAccent : Colors.white60,
-                ),
+    return ListenableBuilder(
+      listenable: Listenable.merge([session.busyListenable, session.recovery]),
+      builder: (context, _) =>
+          _status(context, session.busy, session.recovery.value),
+    );
+  }
+
+  Widget _status(BuildContext context, bool busy, SessionRecovery recovery) {
+    return Container(
+      height: 30,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      color: busy ? const Color(0xFF3A2E12) : const Color(0xFF16281B),
+      child: Row(
+        children: [
+          Icon(
+            busy ? LucideIcons.loader : LucideIcons.check,
+            size: 13,
+            color: busy ? Colors.amberAccent : Colors.greenAccent,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              switch (recovery) {
+                SessionRecovery.confirming => '已请求中断 · 正在确认终端状态',
+                SessionRecovery.unknown => '终端状态未知 · 请查看输出或关闭并重建会话',
+                SessionRecovery.none =>
+                  busy ? 'AI 命令执行中 · 此刻键入会打进该命令的 stdin' : '会话空闲 · 可直接键入接管',
+              },
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                color: busy ? Colors.amberAccent : Colors.white60,
               ),
             ),
-            if (busy)
-              GestureDetector(
-                onTap: () {
-                  try {
-                    session.interrupt();
-                  } on WorkspaceSessionException catch (e) {
-                    AppToast.info(context, e.message);
-                  }
-                },
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 4),
-                  child: Text(
-                    '中断',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Colors.redAccent,
-                      fontWeight: FontWeight.w600,
-                    ),
+          ),
+          if (busy && recovery == SessionRecovery.none)
+            GestureDetector(
+              onTap: () {
+                try {
+                  session.interrupt();
+                } on WorkspaceSessionException catch (e) {
+                  AppToast.info(context, e.message);
+                }
+              },
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  '中断',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Colors.redAccent,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }
@@ -349,11 +358,7 @@ class SessionChip extends StatelessWidget {
         if (onClose != null)
           const PopupMenuItem(
             value: 'close',
-            child: _MenuRow(
-              icon: LucideIcons.x,
-              label: '关闭会话',
-              danger: true,
-            ),
+            child: _MenuRow(icon: LucideIcons.x, label: '关闭会话', danger: true),
           ),
       ],
     );
@@ -390,9 +395,7 @@ class SessionChip extends StatelessWidget {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('关闭会话'),
-        content: Text(
-          '会话「${session.name}」正有命令在跑，关闭会终止它并释放池位。确定关闭？',
-        ),
+        content: Text('会话「${session.name}」正有命令在跑，关闭会终止它并释放池位。确定关闭？'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -410,7 +413,11 @@ class SessionChip extends StatelessWidget {
 }
 
 class _MenuRow extends StatelessWidget {
-  const _MenuRow({required this.icon, required this.label, this.danger = false});
+  const _MenuRow({
+    required this.icon,
+    required this.label,
+    this.danger = false,
+  });
 
   final IconData icon;
   final String label;
