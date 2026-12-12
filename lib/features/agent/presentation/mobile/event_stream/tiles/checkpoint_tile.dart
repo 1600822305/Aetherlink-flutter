@@ -2,11 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import 'package:aetherlink_flutter/app/di/agent_checkpoint_access.dart'
-    show kMaxCheckpointRefsPerTask;
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_task_runner.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_tool_detail.dart';
+import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart'
+    show kMaxCheckpointRefsPerTask;
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 
@@ -178,7 +178,10 @@ class _CheckpointTileState extends ConsumerState<CheckpointTile> {
                 ? SizedBox(
                     width: 10,
                     height: 10,
-                    child: CircularProgressIndicator(strokeWidth: 1.5, color: muted),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.5,
+                      color: muted,
+                    ),
                   )
                 : Icon(
                     isSafety ? LucideIcons.lifeBuoy : LucideIcons.flag,
@@ -343,7 +346,11 @@ class _StateChip extends StatelessWidget {
       ),
       child: Text(
         text,
-        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: color,
+        ),
       ),
     );
   }
@@ -403,8 +410,7 @@ class _RollbackPreviewSheetState extends State<_RollbackPreviewSheet> {
     final consequence = switch (_mode) {
       AgentRollbackMode.filesAndMessages =>
         '之后的 ${widget.messages} 条消息会被删除，文件还原到这个检查点。',
-      AgentRollbackMode.filesOnly =>
-        '对话保留；会自动告诉智能体"文件已还原"，避免它以为之前的修改还在。',
+      AgentRollbackMode.filesOnly => '对话保留；会自动告诉智能体"文件已还原"，避免它以为之前的修改还在。',
       AgentRollbackMode.messagesOnly =>
         '只删除之后的 ${widget.messages} 条消息，文件保持现状；会提醒智能体先重新读取文件。',
     };
@@ -430,7 +436,10 @@ class _RollbackPreviewSheetState extends State<_RollbackPreviewSheet> {
                       ),
                     ),
                   ),
-                  Text(_hhmm(widget.at), style: theme.textTheme.bodySmall?.copyWith(color: muted)),
+                  Text(
+                    _hhmm(widget.at),
+                    style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                  ),
                 ],
               ),
               if (widget.label.isNotEmpty)
@@ -498,7 +507,8 @@ class _RollbackPreviewSheetState extends State<_RollbackPreviewSheet> {
                       itemBuilder: (context, i) => _FileRow(
                         file: files[i],
                         loadDiff: widget.loadDiff,
-                        showRepo: files.map((f) => f.repoRoot).toSet().length > 1,
+                        showRepo:
+                            files.map((f) => f.repoRoot).toSet().length > 1,
                       ),
                     ),
                   ),
@@ -506,7 +516,10 @@ class _RollbackPreviewSheetState extends State<_RollbackPreviewSheet> {
               const SizedBox(height: 8),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   color: cs.onSurface.withValues(alpha: 0.04),
                   borderRadius: BorderRadius.circular(10),
@@ -536,9 +549,10 @@ class _RollbackPreviewSheetState extends State<_RollbackPreviewSheet> {
                     child: FilledButton(
                       onPressed: () => Navigator.of(context).pop(_mode),
                       child: Text(switch ((touchFiles, touchMessages)) {
-                        (true, true) => files.isEmpty
-                            ? '回滚对话与文件'
-                            : '回滚对话与 ${files.length} 个文件',
+                        (true, true) =>
+                          files.isEmpty
+                              ? '回滚对话与文件'
+                              : '回滚对话与 ${files.length} 个文件',
                         (true, false) =>
                           files.isEmpty ? '回滚文件' : '回滚 ${files.length} 个文件',
                         _ => '回滚对话',

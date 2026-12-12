@@ -20,7 +20,7 @@ enum GitFileStatus { modified, added, deleted, renamed, untracked, conflicted }
 /// matching [WorkspaceEntry.path] on exec-capable backends.
 class GitStatusSnapshot {
   GitStatusSnapshot({required this.repoRoot, required this.files})
-      : _changedDirs = _ancestorDirsOf(files.keys);
+    : _changedDirs = _ancestorDirsOf(files.keys);
 
   final String repoRoot;
   final Map<String, GitFileStatus> files;
@@ -56,7 +56,7 @@ class GitStatusSnapshot {
 /// 下每个子仓库各自一份 [GitStatusSnapshot]。
 class GitStatusOverview {
   GitStatusOverview({required List<GitStatusSnapshot> repos})
-      : repos = _sortedByRootLength(repos);
+    : repos = _sortedByRootLength(repos);
 
   static List<GitStatusSnapshot> _sortedByRootLength(
     List<GitStatusSnapshot> repos,
@@ -83,14 +83,130 @@ class GitStatusOverview {
   bool dirHasChanges(String dirPath) =>
       repos.any((repo) => repo.dirHasChanges(dirPath));
 
-  int get totalChanges =>
-      repos.fold(0, (sum, repo) => sum + repo.files.length);
+  int get totalChanges => repos.fold(0, (sum, repo) => sum + repo.files.length);
 }
 
 /// Caps for the downward `.git` scan: don't crawl huge trees, don't run
 /// `git status` over an unbounded repo list.
 const int kGitDiscoverMaxDepth = 4;
-const int kGitDiscoverMaxRepos = 12;
+const int kGitDiscoverMaxRepos = 32;
+
+/// Result of discovering git repositories under a workspace root.
+class GitRepoDiscoveryResult {
+  const GitRepoDiscoveryResult({
+    required this.roots,
+    this.truncated = false,
+    this.physicalRoot,
+  });
+
+  /// Discovered absolute git repository roots (sorted).
+  final List<String> roots;
+
+  /// True when more than the configured max repos were present and the list
+  /// was cut off.
+  final bool truncated;
+
+  /// `pwd -P` physical path of the workspace root when resolvable (used to
+  /// normalize symlinked workspace roots against `git rev-parse` output).
+  final String? physicalRoot;
+}
+
+/// Builds a single POSIX `/bin/sh` command that resolves physical root and
+/// discovers git repositories (upward `rev-parse` first, otherwise bounded
+/// downward `find` with true `-prune` and `-mindepth 1`).
+String buildDiscoverGitReposCommand(
+  String root, {
+  int maxDepth = kGitDiscoverMaxDepth,
+  int maxRepos = kGitDiscoverMaxRepos,
+}) {
+  final quoted = shellQuoteArg(root);
+  final limit = maxRepos + 1;
+  return 'printf \'REAL:%s\\n\' "\$(cd $quoted 2>/dev/null && pwd -P)"; '
+      'if top=\$(git rev-parse --show-toplevel 2>/dev/null); then '
+      'printf \'TOP:%s\\n\' "\$top"; '
+      'else '
+      'find $quoted -mindepth 1 -maxdepth $maxDepth '
+      '\\( -name .git -o -name node_modules -o -name build -o -name .dart_tool '
+      '-o -name .gradle -o -name target -o -name Pods -o -name .venv '
+      '-o -name dist -o -name \'.Trash*\' \\) '
+      '-prune -name .git -print 2>/dev/null | head -n $limit; '
+      'fi';
+}
+
+/// Parses [buildDiscoverGitReposCommand] stdout into a [GitRepoDiscoveryResult].
+GitRepoDiscoveryResult parseDiscoverGitReposOutput(
+  String stdout, {
+  int maxRepos = kGitDiscoverMaxRepos,
+}) {
+  String? physicalRoot;
+  final roots = <String>[];
+  for (final rawLine in stdout.split('\n')) {
+    final line = rawLine.trim();
+    if (line.isEmpty) continue;
+    if (line.startsWith('REAL:')) {
+      final p = line.substring('REAL:'.length).trim();
+      if (p.startsWith('/')) physicalRoot = p;
+      continue;
+    }
+    if (line.startsWith('TOP:')) {
+      final top = line.substring('TOP:'.length).trim();
+      if (top.startsWith('/')) {
+        return GitRepoDiscoveryResult(
+          roots: [top],
+          truncated: false,
+          physicalRoot: physicalRoot,
+        );
+      }
+      continue;
+    }
+    if (line.endsWith('/.git')) {
+      roots.add(line.substring(0, line.length - '/.git'.length));
+    } else if (line.startsWith('/')) {
+      return GitRepoDiscoveryResult(
+        roots: [line],
+        truncated: false,
+        physicalRoot: physicalRoot,
+      );
+    }
+  }
+  final truncated = roots.length > maxRepos;
+  final bounded = truncated ? roots.sublist(0, maxRepos) : roots;
+  bounded.sort();
+  return GitRepoDiscoveryResult(
+    roots: bounded,
+    truncated: truncated,
+    physicalRoot: physicalRoot,
+  );
+}
+
+/// Finds the git repos a workspace [root] relates to, with truncation and
+/// physical-root metadata.
+Future<GitRepoDiscoveryResult> discoverGitReposDetailed(
+  WorkspaceBackend backend,
+  String root, {
+  int maxDepth = kGitDiscoverMaxDepth,
+  int maxRepos = kGitDiscoverMaxRepos,
+  Future<void>? cancelSignal,
+}) async {
+  if (!backend.capabilities.canExec) {
+    return const GitRepoDiscoveryResult(roots: []);
+  }
+  try {
+    final result = await backend.exec(
+      buildDiscoverGitReposCommand(
+        root,
+        maxDepth: maxDepth,
+        maxRepos: maxRepos,
+      ),
+      workingDirectory: root,
+      timeout: const Duration(seconds: 20),
+      cancelSignal: cancelSignal,
+    );
+    return parseDiscoverGitReposOutput(result.stdout, maxRepos: maxRepos);
+  } catch (_) {
+    return const GitRepoDiscoveryResult(roots: []);
+  }
+}
 
 /// Finds the git repos a workspace [root] relates to, on an exec backend:
 /// upward `rev-parse` first (root inside a repo → single repo); otherwise a
@@ -99,37 +215,7 @@ const int kGitDiscoverMaxRepos = 12;
 Future<List<String>> discoverGitRepos(
   WorkspaceBackend backend,
   String root,
-) async {
-  if (!backend.capabilities.canExec) return const [];
-  try {
-    // 向上 rev-parse 与向下扫描合成一次 exec：每次 exec 在 SSH 是一次
-    // 往返、在 PRoot 是一次进程启动，合并后发现成本减半。`.git` 可能
-    // 是目录（普通仓）或文件（worktree/submodule），所以不加 -type；
-    // node_modules 与回收站目录直接剪枝。
-    final result = await backend.exec(
-      'git rev-parse --show-toplevel 2>/dev/null || '
-      'find ${shellQuoteArg(root)} -maxdepth $kGitDiscoverMaxDepth '
-      "! -path '*/node_modules/*' ! -path '*/.Trash*' -name .git "
-      '2>/dev/null | head -n $kGitDiscoverMaxRepos',
-      workingDirectory: root,
-      timeout: const Duration(seconds: 20),
-    );
-    final roots = <String>[];
-    for (final line in result.stdout.split('\n')) {
-      final path = line.trim();
-      if (path.isEmpty) continue;
-      if (path.endsWith('/.git')) {
-        roots.add(path.substring(0, path.length - '/.git'.length));
-      } else if (path.startsWith('/')) {
-        return [path]; // rev-parse 命中：工作区在某个仓库内
-      }
-    }
-    roots.sort();
-    return roots;
-  } catch (_) {
-    return const [];
-  }
-}
+) async => (await discoverGitReposDetailed(backend, root)).roots;
 
 /// One `printf`-delimited `git status` pass over every repo in [roots] in a
 /// single exec (\x01 starts a repo record, \x02 separates root from its
@@ -140,8 +226,10 @@ String buildBatchStatusCommand(List<String> roots) {
   for (final r in roots) {
     buf
       ..write("printf '\\001%s\\002' ${shellQuoteArg(r)}; ")
-      ..write('git -C ${shellQuoteArg(r)} -c core.quotepath=off '
-          'status --porcelain=v1 -z 2>/dev/null; ');
+      ..write(
+        'git -C ${shellQuoteArg(r)} -c core.quotepath=off '
+        'status --porcelain=v1 -z 2>/dev/null; ',
+      );
   }
   return buf.toString();
 }
@@ -154,10 +242,12 @@ List<GitStatusSnapshot> parseBatchStatusOutput(String out) {
     if (sep <= 0) continue;
     final repoRoot = chunk.substring(0, sep);
     final porcelain = chunk.substring(sep + 1);
-    snapshots.add(GitStatusSnapshot(
-      repoRoot: repoRoot,
-      files: parseGitPorcelainZ(repoRoot, porcelain),
-    ));
+    snapshots.add(
+      GitStatusSnapshot(
+        repoRoot: repoRoot,
+        files: parseGitPorcelainZ(repoRoot, porcelain),
+      ),
+    );
   }
   return snapshots;
 }
@@ -190,7 +280,10 @@ String shellQuoteArg(String s) => "'${s.replaceAll("'", "'\\''")}'";
 GitFileStatus? _statusFromXY(String x, String y) {
   if (x == '?' && y == '?') return GitFileStatus.untracked;
   if (x == '!' && y == '!') return null; // ignored
-  if (x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D')) {
+  if (x == 'U' ||
+      y == 'U' ||
+      (x == 'A' && y == 'A') ||
+      (x == 'D' && y == 'D')) {
     return GitFileStatus.conflicted;
   }
   if (x == 'R' || y == 'R' || x == 'C') return GitFileStatus.renamed;
@@ -208,8 +301,8 @@ GitFileStatus? _statusFromXY(String x, String y) {
 /// manual refresh / debounced change events).
 final gitStatusProvider =
     NotifierProvider<GitStatusNotifier, GitStatusOverview?>(
-  GitStatusNotifier.new,
-);
+      GitStatusNotifier.new,
+    );
 
 class GitStatusNotifier extends Notifier<GitStatusOverview?> {
   bool _refreshing = false;
@@ -253,9 +346,7 @@ class GitStatusNotifier extends Notifier<GitStatusOverview?> {
     }
     final backend = ref.read(workspacePreviewBackendProvider);
     final workspace = ref.read(currentWorkspaceProvider);
-    if (backend == null ||
-        workspace == null ||
-        !backend.capabilities.canExec) {
+    if (backend == null || workspace == null || !backend.capabilities.canExec) {
       state = null;
       return;
     }
@@ -272,9 +363,7 @@ class GitStatusNotifier extends Notifier<GitStatusOverview?> {
         timeout: const Duration(seconds: 20),
       );
       final snapshots = parseBatchStatusOutput(result.stdout);
-      state = snapshots.isEmpty
-          ? null
-          : GitStatusOverview(repos: snapshots);
+      state = snapshots.isEmpty ? null : GitStatusOverview(repos: snapshots);
     } catch (_) {
       state = null;
     } finally {

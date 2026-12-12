@@ -1,0 +1,60 @@
+import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
+
+/// 智能体检查点后端抽象（domain 层，零框架依赖）。
+abstract class AgentCheckpointBackend {
+  /// 为指定任务的工作区拍一次批量快照（返回各仓库 root → commit）。
+  Future<AgentCheckpointResult> createCheckpoint({
+    required String taskId,
+    required String? workspaceId,
+    Map<String, String> previous = const {},
+    Future<void>? cancelSignal,
+  });
+
+  /// 回滚预览：不修改工作区与 `.git/objects/`，返回检查点 vs 当前状态的差异清单。
+  Future<CheckpointPreviewResult> previewRollback({
+    required String? workspaceId,
+    required Map<String, String> commits,
+    Map<String, List<String>> skippedFiles = const {},
+    Future<void>? cancelSignal,
+  });
+
+  /// 加载单个文件「检查点 vs 当前工作区」的文本 diff。
+  Future<String> loadFileDiff({
+    required String? workspaceId,
+    required Map<String, String> commits,
+    required RollbackFileChange file,
+    Future<void>? cancelSignal,
+  });
+
+  /// 执行回滚：第 1 步校验全部目标提交并拍安全快照；第 2 步仅还原有差异仓库。
+  /// 若第 2 步部分失败，抛出 [CheckpointRollbackPartialFailure] 并附带已落盘的
+  /// `safetyCommits`，供服务层落为恢复锚点。
+  Future<AgentRollbackResult> rollback({
+    required String taskId,
+    required String? workspaceId,
+    required Map<String, String> commits,
+    Map<String, String> latestCommits = const {},
+    Map<String, List<String>> skippedFiles = const {},
+    Future<void>? cancelSignal,
+  });
+
+  /// 对话截断后清理僵尸 ref：保留 [keepCommitsByRepo] 中仍在存活检查点里引用的
+  /// commit 对应的 ref，其余删除。
+  Future<void> pruneUnreferencedRefs({
+    required String taskId,
+    required String? workspaceId,
+    required Map<String, Set<String>> keepCommitsByRepo,
+    Future<void>? cancelSignal,
+  });
+
+  /// 批量清理同工作区下多个任务的全部检查点 ref 与影子索引（删任务/删档案联动）。
+  Future<void> cleanupTasks({
+    required String? workspaceId,
+    required List<String> taskIds,
+    Iterable<String> knownRepoRoots = const [],
+    Future<void>? cancelSignal,
+  });
+
+  /// 作废仓库发现缓存（[workspaceId] 为 null 时清空全部）。
+  void invalidateCache([String? workspaceId]);
+}

@@ -262,29 +262,46 @@ class AgentTasks extends _$AgentTasks {
         if (!_removed.contains(task.id)) task,
     ];
     await releasing;
+    final cleanupItems =
+        <
+          ({
+            String taskId,
+            String? workspaceId,
+            Iterable<String> knownRepoRoots,
+          })
+        >[];
     for (final t in removedTasks) {
-      await _deleteOverflowFilesOf(t.id);
-      await cleanupAgentCheckpointRefs(
-        ref,
-        t.id,
-        t.workspaceId.isEmpty ? null : t.workspaceId,
-      );
+      final knownRoots = await _deleteOverflowFilesAndCollectRepos(t.id);
+      cleanupItems.add((
+        taskId: t.id,
+        workspaceId: t.workspaceId.isEmpty ? null : t.workspaceId,
+        knownRepoRoots: knownRoots,
+      ));
       if (profileId == null) await ref.read(agentDaoProvider).deleteTask(t.id);
     }
     if (profileId != null) {
       await ref.read(agentDaoProvider).deleteTasksByProfile(profileId);
     }
+    await cleanupAgentCheckpointTasks(ref, cleanupItems);
   }
 
-  Future<void> _deleteOverflowFilesOf(String taskId) async {
+  Future<Set<String>> _deleteOverflowFilesAndCollectRepos(String taskId) async {
+    final roots = <String>{};
     try {
       final events = await ref.read(agentDaoProvider).getEvents(taskId);
-      for (final e in events.whereType<ToolCallEvent>()) {
-        await deleteAgentOverflowFile(e.resultOverflowPath);
-        await deleteAgentOverflowFile(e.imagePath);
-        await deleteAgentOverflowFile(e.previewPath);
+      for (final e in events) {
+        if (e is ToolCallEvent) {
+          await deleteAgentOverflowFile(e.resultOverflowPath);
+          await deleteAgentOverflowFile(e.imagePath);
+          await deleteAgentOverflowFile(e.previewPath);
+        } else if (e is CheckpointEvent) {
+          for (final root in e.commits.keys) {
+            if (root.isNotEmpty) roots.add(root);
+          }
+        }
       }
     } catch (_) {}
+    return roots;
   }
 }
 

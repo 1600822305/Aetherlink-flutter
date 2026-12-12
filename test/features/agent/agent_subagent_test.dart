@@ -8,6 +8,7 @@ import 'package:aetherlink_flutter/features/agent/application/engine/agent_cance
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_engine.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_llm_client.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_subagent.dart';
+import 'package:aetherlink_flutter/features/agent/application/engine/agent_subagent_batch.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_tool_executor.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/approval_gate.dart';
 import 'package:aetherlink_flutter/features/agent/data/datasources/local/agent_converters.dart';
@@ -282,4 +283,92 @@ void main() {
       expect(e.resultSummary, contains('不可用'));
     }
   });
+
+  test('派发非只读子代理（bash）前必须等待 beforeMutatingTool 闸门完成', () async {
+    final store = InMemoryAgentEventStore();
+    final task = newTask();
+    final gate = Completer<void>();
+    var gateTriggered = false;
+    var launchedBeforeGateReleased = false;
+    var launched = false;
+
+    final launcher = _CallbackLauncher((call) async {
+      launched = true;
+      if (!gate.isCompleted) launchedBeforeGateReleased = true;
+      return const AgentToolResult(ok: true, summary: '完成');
+    });
+
+    final batchFuture = runSubagentBatch(
+      store: store,
+      budget: AgentBudget(),
+      launcher: launcher,
+      current: task,
+      batch: [
+        AgentToolCallRequest(
+          id: 'call-bash-1',
+          name: kToolSpawnSubagent,
+          argsJson: jsonEncode({'type': 'bash', 'prompt': '修改文件'}),
+          argSummary: 'bash 修改文件',
+        ),
+      ],
+      cancel: AgentCancellationToken(),
+      beforeMutatingTool: () {
+        gateTriggered = true;
+        return gate.future;
+      },
+    );
+
+    await Future<void>.delayed(Duration.zero);
+    expect(gateTriggered, isTrue);
+    expect(launched, isFalse);
+
+    gate.complete();
+    await batchFuture;
+    expect(launched, isTrue);
+    expect(launchedBeforeGateReleased, isFalse);
+  });
+
+  test('仅派发 explore 只读子代理时不触发 beforeMutatingTool 闸门', () async {
+    final store = InMemoryAgentEventStore();
+    final task = newTask();
+    var gateTriggered = false;
+
+    final launcher = _CallbackLauncher(
+      (_) async => const AgentToolResult(ok: true, summary: '调研完成'),
+    );
+
+    await runSubagentBatch(
+      store: store,
+      budget: AgentBudget(),
+      launcher: launcher,
+      current: task,
+      batch: [
+        AgentToolCallRequest(
+          id: 'call-explore-1',
+          name: kToolSpawnSubagent,
+          argsJson: jsonEncode({'type': 'explore', 'prompt': '只读搜索'}),
+          argSummary: 'explore 只读搜索',
+        ),
+      ],
+      cancel: AgentCancellationToken(),
+      beforeMutatingTool: () async {
+        gateTriggered = true;
+      },
+    );
+    expect(gateTriggered, isFalse);
+  });
+}
+
+class _CallbackLauncher implements AgentSubagentLauncher {
+  _CallbackLauncher(this._onLaunch);
+
+  final Future<AgentToolResult> Function(AgentToolCallRequest call) _onLaunch;
+
+  @override
+  Future<AgentToolResult> launch({
+    required AgentTask parent,
+    required AgentToolCallRequest call,
+    required String toolEventId,
+    required AgentCancellationToken cancel,
+  }) => _onLaunch(call);
 }

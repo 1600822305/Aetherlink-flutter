@@ -302,11 +302,7 @@ class AgentEngine {
         );
         onTurnStart?.call();
         final events = await store.getEvents(current.id);
-        final writer = StreamingEventWriter(
-          store,
-          current.id,
-          live: liveText,
-        );
+        final writer = StreamingEventWriter(store, current.id, live: liveText);
         // attempt_completion 的 result 参数边生成边显示（控制工具不走预建事件）。
         final finishStream = FinishResultStreamer(
           store,
@@ -627,6 +623,7 @@ class AgentEngine {
               current: current,
               batch: batch,
               cancel: cancel,
+              beforeMutatingTool: beforeMutatingTool,
             );
             if (cancel.stopRequested) break;
             continue;

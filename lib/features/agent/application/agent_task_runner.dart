@@ -2,12 +2,12 @@ import 'dart:async';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import 'package:aetherlink_flutter/app/di/agent_checkpoint_access.dart';
 import 'package:aetherlink_flutter/app/di/agent_data_access.dart';
 import 'package:aetherlink_flutter/app/di/agent_hooks_access.dart';
 import 'package:aetherlink_flutter/app/di/agent_runtime_access.dart';
 import 'package:aetherlink_flutter/app/di/agent_terminal_access.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_checkpoint_service.dart';
+import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_compaction_progress.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_compaction_settings.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_manual_compact_service.dart';
@@ -27,7 +27,7 @@ import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
 import 'package:aetherlink_flutter/shared/services/mobile_background.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_live_text.dart';
 
-export 'package:aetherlink_flutter/app/di/agent_checkpoint_access.dart'
+export 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart'
     show AgentRollbackResult, RollbackFileChange, RollbackFileKind;
 export 'package:aetherlink_flutter/features/agent/application/agent_checkpoint_service.dart'
     show AgentRollbackMode;
@@ -95,6 +95,8 @@ class AgentTaskRunner extends _$AgentTaskRunner {
       };
       _finishBackgroundTask(taskId);
     },
+    beforeMutatingTool: (parentTaskId) =>
+        _checkpoints.awaitPendingSnapshot(parentTaskId),
   );
 
   late final AgentManualCompactService _manualCompact =
@@ -457,7 +459,10 @@ class AgentTaskRunner extends _$AgentTaskRunner {
     );
   }
 
-  void forceStop(String taskId) => _tokens[taskId]?.requestCancel();
+  void forceStop(String taskId) {
+    _checkpoints.cancelTask(taskId);
+    _tokens[taskId]?.requestCancel();
+  }
 
   /// 只打断当前正在执行的工具（终端命令收到 Ctrl-C），循环本身继续，
   /// 模型拿到「被中断」的工具结果后自行决定下一步。焦点 tab 的「中断」。
