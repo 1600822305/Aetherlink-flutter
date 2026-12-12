@@ -70,8 +70,7 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
   bool _inScope(PooledWorkspaceSession session) =>
       mounted &&
       widget.active &&
-      session.alive &&
-      session.workspaceId == widget.task.workspaceId &&
+      session.belongsTo(widget.task.id, widget.task.workspaceId) &&
       ref.read(agentTaskProvider(widget.task.id))?.workspaceId ==
           session.workspaceId &&
       identical(
@@ -110,6 +109,7 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
       final session = await createAgentTerminalSession(
         ref,
         widget.task.workspaceId,
+        taskId: widget.task.id,
       );
       if (_inScope(session)) _selectSession(session.id);
     } on WorkspaceSessionException catch (e) {
@@ -186,7 +186,7 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
                     ),
                   ),
                   IconButton(
-                    tooltip: '新建会话',
+                    tooltip: '新建当前话题的共享终端',
                     icon: const Icon(
                       LucideIcons.plus,
                       size: 18,
@@ -259,7 +259,7 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
           Icon(LucideIcons.terminal, size: 40, color: muted),
           const SizedBox(height: 12),
           Text(
-            '暂无终端会话\n智能体在终端里跑命令时这里可实时围观',
+            '当前话题还没有终端\n新建后，你和 AI 可以共用这个终端',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodySmall?.copyWith(color: muted),
           ),

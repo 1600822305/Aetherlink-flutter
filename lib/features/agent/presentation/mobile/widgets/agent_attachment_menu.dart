@@ -9,6 +9,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:aetherlink_flutter/app/di/agent_attachment_access.dart';
 import 'package:aetherlink_flutter/app/di/agent_terminal_access.dart';
 import 'package:aetherlink_flutter/app/di/agent_workspace_access.dart';
+import 'package:aetherlink_flutter/features/agent/application/agent_task_selectors.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/settings/agent_compaction_settings_page.dart';
@@ -53,7 +54,8 @@ Future<List<AgentUserAttachment>> showAgentAttachmentMenu(
               label: '当前改动',
               action: 'diff',
             ),
-            const _MenuGridItem(
+            _MenuGridItem(
+              enabled: task != null && task.workspaceId.isNotEmpty,
               icon: LucideIcons.terminal,
               label: '终端输出',
               action: 'terminal',
@@ -87,7 +89,8 @@ Future<List<AgentUserAttachment>> showAgentAttachmentMenu(
       final attachment = await _diffAttachment(context, ref, workspaceId);
       return [if (attachment != null) attachment];
     case 'terminal':
-      final attachment = await _terminalAttachment(context, ref, workspaceId);
+      if (task == null || task.workspaceId != workspaceId) return const [];
+      final attachment = await _terminalAttachment(context, ref, task);
       return [if (attachment != null) attachment];
     case 'compact':
       if (task != null) await confirmAndCompactNow(context, ref, task);
@@ -271,12 +274,12 @@ Future<AgentUserAttachment?> _diffAttachment(
 Future<AgentUserAttachment?> _terminalAttachment(
   BuildContext context,
   WidgetRef ref,
-  String? workspaceId,
+  AgentTask task,
 ) async {
   final manager = ref.read(agentSessionPoolManagerProvider);
-  final sessions = agentAliveSessions(manager, workspaceId ?? '');
+  final sessions = agentAliveSessions(manager, task.workspaceId, task.id);
   if (sessions.isEmpty) {
-    if (context.mounted) AppToast.info(context, '当前工作区没有存活的终端会话');
+    if (context.mounted) AppToast.info(context, '当前话题没有可用的终端');
     return null;
   }
   final session = sessions.length == 1
@@ -299,7 +302,12 @@ Future<AgentUserAttachment?> _terminalAttachment(
             ),
           ),
         );
-  if (session == null) return null;
+  if (session == null ||
+      !context.mounted ||
+      ref.read(agentTaskProvider(task.id))?.workspaceId != task.workspaceId ||
+      !manager.taskSessions(task.id, task.workspaceId).contains(session)) {
+    return null;
+  }
   final snapshot = session.snapshot();
   if (snapshot.trim().isEmpty) {
     if (context.mounted) AppToast.info(context, '终端暂无输出');

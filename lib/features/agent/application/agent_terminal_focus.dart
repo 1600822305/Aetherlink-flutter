@@ -21,7 +21,7 @@ final agentTerminalSessionsProvider = Provider.autoDispose
         manager.removeListener(changed);
         manager.executionChanges.removeListener(changed);
       });
-      return agentAliveSessions(manager, workspaceId);
+      return agentAliveSessions(manager, workspaceId, taskId);
     });
 
 /// 点击时冻结会话与执行身份。用户在列表中主动选中的会话也要防止跳转途中换代。
@@ -43,6 +43,7 @@ class AgentTerminalTarget {
 
   bool matches(WidgetRef ref) =>
       isCurrent &&
+      session.taskId == taskId &&
       ref.read(agentTaskProvider(taskId))?.workspaceId == session.workspaceId &&
       identical(
         ref.read(agentSessionPoolManagerProvider).find(session.id),
@@ -111,8 +112,7 @@ AgentTerminalTarget? resolveTerminalTarget(
   if (id == null) return null;
   final session = manager.find(id);
   if (session == null ||
-      !session.alive ||
-      session.workspaceId != workspaceId ||
+      !session.belongsTo(taskId, workspaceId) ||
       session.busy) {
     return null;
   }

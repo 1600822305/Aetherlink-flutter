@@ -32,9 +32,6 @@ const int kMaxPooledSessions = 1 << 20;
 const int kDefaultSessionColumns = 120;
 const int kDefaultSessionRows = 40;
 
-/// 用户键入半行后多久仍视为占用会话；超过后视为遗留半行，由 Ctrl-U 兜底清掉。
-const Duration kUserTypingHold = Duration(seconds: 30);
-
 /// 单个会话保留的输出回看缓冲上限（字符）。
 const int kSessionBufferLimit = 200 * 1024;
 
@@ -59,6 +56,8 @@ String workspaceConfigKey({
 /// 会话创建者：AI 工具建的会话 vs 用户在工作台 / 终端页手动新建的会话。
 /// 创建者与当前命令的执行者可能不同。
 enum SessionOwner { ai, user }
+
+enum SessionPurpose { foreground, background, hook }
 
 enum SessionRecovery { none, confirming, unknown }
 
@@ -120,6 +119,8 @@ class PooledWorkspaceSession {
     required this.name,
     required this.workspaceLabel,
     required this.workspaceId,
+    required this.taskId,
+    required this.purpose,
     required WorkspaceShellSession shell,
     this.owner = SessionOwner.ai,
     required void Function() onClosed,
@@ -160,6 +161,14 @@ class PooledWorkspaceSession {
 
   /// 会话创建者（见 [SessionOwner]）。
   final SessionOwner owner;
+  final String? taskId;
+  final SessionPurpose purpose;
+
+  bool belongsTo(String? task, String? workspace) =>
+      alive &&
+      taskId == task &&
+      workspaceId == workspace &&
+      purpose != SessionPurpose.hook;
 
   final DateTime createdAt;
   DateTime lastUsedAt;
@@ -267,14 +276,45 @@ class PooledWorkspaceSession {
   /// 当前输出流游标；下次用 [outputSince] 传回可只取新增输出。
   int get outputCursor => _streamBase + _buffer.length;
 
-  /// 用户在提示符下键入了未回车的半行（不含 AI 命令运行期间写进 stdin 的输入）。
-  bool _hasPendingUserLine = false;
-  DateTime _lastUserInputAt = DateTime.fromMillisecondsSinceEpoch(0);
+  // 用户直接在 Shell 提示符输入后，无法仅凭回车或静默区分 REPL 和空闲 Shell。
+  final userInput = ValueNotifier(false);
+  bool get hasUserInput => userInput.value;
+  bool _pendingLine = false;
+  bool get isUserTyping => _pendingLine;
+  int _inputRevision = 0;
+  String get confirmationId =>
+      '${executionId ?? 'idle'}:$_executionSequence:$_inputRevision';
 
-  /// 用户在提示符下键入了半行，尚未回车。
-  bool get isUserTyping =>
-      _hasPendingUserLine &&
-      DateTime.now().difference(_lastUserInputAt) < kUserTypingHold;
+  bool confirmPrompt(String expected) {
+    if (!alive ||
+        busy ||
+        expected != confirmationId ||
+        !hasUserInput ||
+        isUserTyping) {
+      return false;
+    }
+    _inputRevision++;
+    userInput.value = false;
+    lastUsedAt = DateTime.now();
+    _onExecutionChanged?.call();
+    return true;
+  }
+
+  void checkToolAccess(ToolInvocation? caller) {
+    if (!_alive ||
+        taskId != caller?.taskId ||
+        (caller != null &&
+            (caller.workspaceId != workspaceId ||
+                caller.taskId.isEmpty ||
+                caller.eventId.isEmpty))) {
+      throw const WorkspaceSessionException('终端不属于当前会话或已关闭');
+    }
+    if (hasUserInput) {
+      throw const WorkspaceSessionException(
+        '用户正在使用此终端，未发送任何输入。请等待用户确认已回到 Shell 提示符，或另选会话。',
+      );
+    }
+  }
 
   int _columns = kDefaultSessionColumns;
   int _rows = kDefaultSessionRows;
@@ -427,6 +467,7 @@ class PooledWorkspaceSession {
     if (!_alive) {
       throw const WorkspaceSessionException('会话已结束，请新建会话');
     }
+    checkToolAccess(invocation);
     if (isRecoveryUnknown) {
       throw const WorkspaceSessionException(
         '中断后未能确认终端已恢复，本条命令没有执行。请查看输出或关闭并重建会话。',
@@ -440,9 +481,6 @@ class PooledWorkspaceSession {
         '之后再重新执行本条命令。长任务请用 background=true。',
       );
     }
-    if (invocation != null && invocation.workspaceId != workspaceId) {
-      throw const WorkspaceSessionException('任务工作区与终端会话不匹配，命令未执行');
-    }
     _emitVisible(_displayFilter.flush());
     final execution = _SessionExecution(
       this,
@@ -454,10 +492,7 @@ class PooledWorkspaceSession {
     _execution = submitted = execution;
     lastUsedAt = DateTime.now();
     lastExitCode = null;
-    _hasPendingUserLine = false;
     try {
-      // Ctrl-U 只清光标之前的内容，先移到行尾。
-      _shell.write(const [0x05, 0x15]);
       _displayFilter.beginEcho(command, splitStderr: splitStderr);
       _shell.write(
         utf8.encode(
@@ -492,7 +527,7 @@ class PooledWorkspaceSession {
     if (!identical(_execution, execution)) return;
     _keepAliveExpired = true;
     WorkspaceSessionPoolManager.busyChanges.value++;
-    if (!hasViewers && !isUserTyping) _closeInBackground();
+    if (!hasViewers && !hasUserInput) _closeInBackground();
   }
 
   /// 往会话的运行中进程写 stdin（交互式程序输入，设计稿 §3.4）。
@@ -507,14 +542,18 @@ class PooledWorkspaceSession {
     if (data.contains('\x03')) _execution?.interrupt();
   }
 
-  /// 用户在终端视图里的键入：同 [writeInput]，另外记录提示符下是否留有
-  /// 未回车的半行，供 [isUserTyping] 判定占用。
+  /// 同一终端允许人机交互。运行中回答直接交给该执行，空闲时保护用户的输入。
   void writeUserInput(String data) {
+    if (data.isEmpty) return;
     writeInput(data);
-    if (busy || data.isEmpty) return;
-    _lastUserInputAt = DateTime.now();
-    final lineEnd = data.lastIndexOf(RegExp('[\r\n\x03\x15]'));
-    _hasPendingUserLine = lineEnd < data.length - 1;
+    _inputRevision++;
+    if (busy) return;
+    final end = data.lastIndexOf(RegExp('[\r\n\x03\x15]'));
+    _pendingLine = end < data.length - 1;
+    if (!hasUserInput) {
+      userInput.value = true;
+      _onExecutionChanged?.call();
+    }
   }
 
   /// 同步 PTY 窗口尺寸（终端视图布局变化时调用）；尺寸未变或会话已结束时忽略。
@@ -524,6 +563,11 @@ class PooledWorkspaceSession {
     _columns = columns;
     _rows = rows;
     _shell.resize(columns, rows);
+  }
+
+  Future<void> closeAndWait() async {
+    await close();
+    await _shell.done;
   }
 
   Future<void>? _closing;
@@ -582,16 +626,21 @@ class PooledWorkspaceSession {
 /// 这样的独立会话里（Claude Code run_in_background 模型），不占用共用终端。
 const String kBackgroundSessionPrefix = 'bg-';
 
-bool isBackgroundSessionName(String name) =>
-    name.startsWith(kBackgroundSessionPrefix);
+/// 同一任务的并发调用共享连接，只有全部调用都已取消才放弃新 Shell。
+class _PendingSession {
+  final List<bool Function()?> waiters = [];
+  late final Future<PooledWorkspaceSession> future;
+  bool get abandoned => waiters.every((check) => check?.call() == true);
+}
 
-/// 单个后端的长驻会话池：新建 / 列出 / 关闭 / 复用默认会话，空闲超时自动回收。
+/// 同一工作区内按智能体会话分池。未绑定任务的普通聊天另用一池。
 class WorkspaceSessionPool {
   WorkspaceSessionPool(
     this._backend, {
     required String Function() nextId,
     this.workspaceLabel = '',
     this.workspaceId,
+    this.taskId,
     this.configKey,
     void Function()? onChanged,
     void Function()? onExecutionChanged,
@@ -617,12 +666,16 @@ class WorkspaceSessionPool {
   /// 池所属工作区的 ID（双作用域设计稿 §3.1）；裸后端默认池为 null。
   final String? workspaceId;
 
+  final String? taskId;
+
   /// 池对应的后端（管理器按后端类型批量关会话用，如清理内置终端）。
   WorkspaceBackend get backend => _backend;
 
   final Map<String, PooledWorkspaceSession> _sessions = {};
   Timer? _reaper;
   int _generation = 0;
+  bool _retired = false;
+  final Map<String?, _PendingSession> _creating = {};
 
   List<PooledWorkspaceSession> list() {
     return _sessions.values.toList();
@@ -646,9 +699,11 @@ class WorkspaceSessionPool {
     Map<String, String> environment = const {},
     String? greeting,
     SessionOwner owner = SessionOwner.ai,
+    SessionPurpose purpose = SessionPurpose.foreground,
     bool Function()? isCanceled,
   }) async {
     _checkCanceled(isCanceled);
+    if (_retired) throw const WorkspaceSessionException('终端池已失效');
     final generation = _generation;
     final shell = await _backend.startShell(
       columns: kDefaultSessionColumns,
@@ -676,6 +731,8 @@ class WorkspaceSessionPool {
       name: (name == null || name.trim().isEmpty) ? id : name.trim(),
       workspaceLabel: workspaceLabel,
       workspaceId: workspaceId,
+      taskId: taskId,
+      purpose: purpose,
       shell: shell,
       onClosed: () => _remove(id),
       onExecutionChanged: _onExecutionChanged,
@@ -687,11 +744,9 @@ class WorkspaceSessionPool {
     return session;
   }
 
-  /// 取默认长驻会话：人和 AI 共用同一个终端（OpenHands 模型）。返回最早
-  /// 的前台会话，不管它是否正忙、是谁开的、用户是否在键入——正忙时由
-  /// exec 拒绝并提示等待 / 回答 / 中断，绝不为此另开终端。后台任务会话
-  /// （[isBackgroundSessionName]）不参与。没有前台会话时才新建。
+  /// 前台终端按建立顺序复用，无论由人还是 AI 新建。指定名称时仅匹配该名称。
   Future<PooledWorkspaceSession> acquireDefault({
+    String? name,
     String? workingDirectory,
     Map<String, String> environment = const {},
     String? greeting,
@@ -699,16 +754,33 @@ class WorkspaceSessionPool {
   }) async {
     _checkCanceled(isCanceled);
     for (final session in _sessions.values) {
-      if (session.alive && !isBackgroundSessionName(session.name)) {
+      if (session.alive &&
+          session.purpose == SessionPurpose.foreground &&
+          (name == null || session.name == name)) {
         return session;
       }
     }
-    return create(
-      workingDirectory: workingDirectory,
-      environment: environment,
-      greeting: greeting,
-      isCanceled: isCanceled,
-    );
+    var pending = _creating[name];
+    if (pending == null) {
+      final created = _PendingSession();
+      _creating[name] = pending = created;
+      created.waiters.add(isCanceled);
+      created.future =
+          create(
+            name: name,
+            workingDirectory: workingDirectory,
+            environment: environment,
+            greeting: greeting,
+            isCanceled: () => created.abandoned,
+          ).whenComplete(() {
+            if (identical(_creating[name], created)) _creating.remove(name);
+          });
+    } else {
+      pending.waiters.add(isCanceled);
+    }
+    final session = await pending.future;
+    _checkCanceled(isCanceled);
+    return session;
   }
 
   void _remove(String id) {
@@ -724,12 +796,16 @@ class WorkspaceSessionPool {
     return true;
   }
 
-  Future<void> closeAll() async {
+  Future<void> closeAll({bool retire = false, bool waitForExit = false}) async {
+    if (retire) _retired = true;
     _generation++;
+    _creating.clear();
     final sessions = _sessions.values.toList();
     _sessions.clear();
     _stopReaper();
-    await Future.wait(sessions.map((s) => s.close()));
+    await Future.wait(
+      sessions.map((s) => waitForExit ? s.closeAndWait() : s.close()),
+    );
   }
 
   void _ensureReaper() {
@@ -740,6 +816,7 @@ class WorkspaceSessionPool {
             (s) =>
                 (!s.busy || s._keepAliveExpired) &&
                 !s.hasViewers &&
+                !s.hasUserInput &&
                 now.difference(s.lastUsedAt) > kSessionIdleTimeout,
           )
           .map((s) => s.id)
@@ -756,9 +833,7 @@ class WorkspaceSessionPool {
   }
 }
 
-/// 会话池管理器：每个工作区一个池（双作用域设计稿 §3.1：同一后端上的
-/// 不同工作区各自隔离；未锚定工作区的裸后端用后端自身做键），
-/// 会话 ID 全局唯一，查找 / 关闭可跨池按 ID 直达。
+/// 同一工作区共享后端连接，每个任务单独持有终端池。
 class WorkspaceSessionPoolManager extends ChangeNotifier {
   /// 任一会话 busy 变化时 +1（终端后台保持运行据此判断 AI 命令是否在跑）。
   static final ValueNotifier<int> busyChanges = ValueNotifier(0);
@@ -766,7 +841,85 @@ class WorkspaceSessionPoolManager extends ChangeNotifier {
   // 会话集合变化与执行变化分开，避免每次命令切换都刷新工作区管理页面。
   final ValueNotifier<int> executionChanges = ValueNotifier(0);
 
-  final Map<Object, WorkspaceSessionPool> _pools = {};
+  final Map<(Object, String?), WorkspaceSessionPool> _pools = {};
+  final Map<String, String?> _bindings = {};
+  final Set<String> _deleted = {};
+  final Map<String, int> _versions = {};
+  final Map<String, Future<void>> _closingTasks = {};
+
+  bool acceptsTask(String taskId, String workspaceId) =>
+      taskId.isNotEmpty &&
+      workspaceId.isNotEmpty &&
+      !_deleted.contains(taskId) &&
+      (!_bindings.containsKey(taskId) || _bindings[taskId] == workspaceId);
+
+  /// 在首个 await 前捕获，改绑后即使再次切回原工作区也不能接受迟到的提交。
+  bool Function() taskGuard(String taskId, String workspaceId) {
+    final version = _versions[taskId];
+    return () =>
+        version == _versions[taskId] && acceptsTask(taskId, workspaceId);
+  }
+
+  List<PooledWorkspaceSession> taskSessions(String taskId, String workspaceId) {
+    if (!acceptsTask(taskId, workspaceId)) return const [];
+    final pool = _pools[(workspaceId, taskId)];
+    return [
+      for (final s in pool?.list() ?? const <PooledWorkspaceSession>[])
+        if (s.belongsTo(taskId, workspaceId)) s,
+    ];
+  }
+
+  Future<void> releaseTask(
+    String taskId,
+    String workspaceId, {
+    required bool deleting,
+    Map<String, String> confirmedExecutions = const {},
+  }) async {
+    if (!deleting) {
+      if (_deleted.contains(taskId) ||
+          (_bindings.containsKey(taskId) && _bindings[taskId] != workspaceId)) {
+        throw const WorkspaceSessionException('会话已删除或工作区发生变化');
+      }
+      for (final session in taskSessions(taskId, workspaceId)) {
+        if ((session.busy || session.hasUserInput) &&
+            confirmedExecutions[session.id] != session.confirmationId) {
+          throw const WorkspaceSessionException('终端状态已变化，请重新确认改绑');
+        }
+      }
+    } else {
+      _deleted.add(taskId);
+    }
+    _bindings[taskId] = null;
+    _versions[taskId] = (_versions[taskId] ?? 0) + 1;
+    final keys = _pools.keys.where((key) => key.$2 == taskId).toList();
+    final closing = [
+      if (_closingTasks[taskId] case final previous?) previous,
+      for (final key in keys)
+        _pools.remove(key)!.closeAll(retire: true, waitForExit: true),
+    ];
+    notifyListeners();
+    if (closing.isEmpty) return;
+    final done = Future.wait(closing).then<void>((_) {});
+    _closingTasks[taskId] = done;
+    try {
+      await done.timeout(const Duration(seconds: 5));
+      if (identical(_closingTasks[taskId], done)) _closingTasks.remove(taskId);
+    } catch (e) {
+      if (deleting) {
+        _closingTasks.remove(taskId);
+        debugPrint('删除会话时无法确认终端已退出：$e');
+        return;
+      }
+      throw const WorkspaceSessionException('无法确认原终端已退出，已保留原工作区绑定');
+    }
+  }
+
+  void resumeTask(String taskId, String workspaceId) {
+    if (_deleted.contains(taskId)) return;
+    _bindings[taskId] = workspaceId;
+    notifyListeners();
+  }
+
   int _nextId = 1;
 
   /// 本次进程启动的标识，拼进会话 ID（`s1-k3f`）：App 重启后序号从 1
@@ -788,29 +941,41 @@ class WorkspaceSessionPoolManager extends ChangeNotifier {
     String workspaceLabel = '',
     String? workspaceId,
     String? configKey,
+    String? taskId,
   }) {
-    final key = workspaceId ?? backend;
+    if (taskId != null) {
+      if (workspaceId == null || !acceptsTask(taskId, workspaceId)) {
+        throw const WorkspaceSessionException('当前任务未绑定该工作区或已失效');
+      }
+      _bindings[taskId] = workspaceId;
+    }
+    final key = (workspaceId ?? backend, taskId);
+    final stale = _pools.entries
+        .where(
+          (entry) =>
+              entry.key.$1 == key.$1 &&
+              (!identical(entry.value.backend, backend) ||
+                  (configKey != null &&
+                      entry.value.configKey != null &&
+                      entry.value.configKey != configKey)),
+        )
+        .map((e) => e.key)
+        .toList();
+    for (final oldKey in stale) {
+      final old = _pools.remove(oldKey)!;
+      unawaited(old.closeAll(retire: true).whenComplete(notifyListeners));
+    }
     final existing = _pools[key];
     if (existing != null) {
-      final stale =
-          !identical(existing.backend, backend) ||
-          (configKey != null &&
-              existing.configKey != null &&
-              existing.configKey != configKey);
-      if (!stale) {
-        if (workspaceLabel.isNotEmpty) {
-          existing.workspaceLabel = workspaceLabel;
-        }
-        return existing;
-      }
-      _pools.remove(key);
-      unawaited(existing.closeAll().whenComplete(notifyListeners));
+      if (workspaceLabel.isNotEmpty) existing.workspaceLabel = workspaceLabel;
+      return existing;
     }
     final pool = WorkspaceSessionPool(
       backend,
       nextId: () => 's${_nextId++}-$_bootTag',
       workspaceLabel: workspaceLabel,
       workspaceId: workspaceId,
+      taskId: taskId,
       configKey: configKey,
       onChanged: notifyListeners,
       onExecutionChanged: () => executionChanges.value++,
@@ -822,9 +987,11 @@ class WorkspaceSessionPoolManager extends ChangeNotifier {
   /// 关掉工作区 [workspaceId] 的会话池（移除工作区时调用）：进程不再
   /// 残留到空闲回收，后台命令随之终止。
   Future<void> closeWorkspace(String workspaceId) async {
-    final pool = _pools.remove(workspaceId);
-    if (pool == null) return;
-    await pool.closeAll();
+    final keys = _pools.keys.where((key) => key.$1 == workspaceId).toList();
+    if (keys.isEmpty) return;
+    await Future.wait([
+      for (final key in keys) _pools.remove(key)!.closeAll(retire: true),
+    ]);
     notifyListeners();
   }
 
@@ -858,7 +1025,7 @@ class WorkspaceSessionPoolManager extends ChangeNotifier {
         invocation.eventId.isEmpty) {
       return null;
     }
-    final pool = _pools[invocation.workspaceId];
+    final pool = _pools[(invocation.workspaceId, invocation.taskId)];
     if (pool == null) return null;
     PooledWorkspaceSession? match;
     for (final session in pool._sessions.values) {

@@ -4,6 +4,7 @@ import 'package:aetherlink_flutter/app/di/agent_data_access.dart';
 import 'package:aetherlink_flutter/app/di/app_settings_access.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_builtin_profiles.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_seed_providers.dart';
+import 'package:aetherlink_flutter/features/agent/application/agent_task_providers.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_profile.dart';
 
 part 'agent_profile_providers.g.dart';
@@ -50,6 +51,7 @@ class AgentProfiles extends _$AgentProfiles {
       for (final p in state)
         if (p.id != profileId) p,
     ];
+    await ref.read(agentTasksProvider.notifier).removeByProfile(profileId);
     await ref.read(agentDaoProvider).deleteProfile(profileId);
   }
 }

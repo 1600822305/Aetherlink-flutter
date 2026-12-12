@@ -62,7 +62,7 @@ void main() {
     manager = WorkspaceSessionPoolManager();
     backend = FakeTerminalBackend();
     session = await manager
-        .poolFor(backend, workspaceId: 'w')
+        .poolFor(backend, workspaceId: 'w', taskId: 't')
         .create(name: 'named');
   });
   tearDown(() => manager.closeWorkspace('w'));
@@ -187,7 +187,9 @@ void main() {
 
   testWidgets('焦点页识别工具已返回的后台执行，中断只影响对应命令', (tester) async {
     await session.exec('make', invocation: invocation, background: true);
-    final other = await manager.poolFor(backend, workspaceId: 'w').create();
+    final other = await manager
+        .poolFor(backend, workspaceId: 'w', taskId: 't')
+        .create();
     final pending = other.exec(
       'make',
       invocation: (workspaceId: 'w', taskId: 't', eventId: 'other'),
@@ -235,7 +237,7 @@ void main() {
 
   testWidgets('工作台精确跳转并回答，隐藏或命令换代后旧视图没有输入权限', (tester) async {
     final selected = await manager
-        .poolFor(backend, workspaceId: 'w')
+        .poolFor(backend, workspaceId: 'w', taskId: 't')
         .create(name: 'named');
     final pending = selected.exec('make', invocation: invocation);
     selected.markWaitingInput();
@@ -284,7 +286,11 @@ void main() {
     ).firstMatch(shell.written.toString())![1];
     shell.emit('\r\n__AETHER_DONE_${nonce}_0__\r\n');
     await tester.pump(Duration.zero);
-    await selected.exec('make', background: true);
+    await selected.exec(
+      'make',
+      background: true,
+      invocation: (workspaceId: 'w', taskId: 't', eventId: 'new'),
+    );
     view.terminal.textInput('stale');
     await tester.pump(Duration.zero);
     expect(shell.written.toString(), isNot(contains('stale')));
@@ -333,7 +339,11 @@ void main() {
     paste();
     await tester.pump();
     expect(reads, 1);
-    await session.exec('make', background: true);
+    await session.exec(
+      'make',
+      background: true,
+      invocation: (workspaceId: 'w', taskId: 't', eventId: 'new'),
+    );
     clipboard.complete({'text': 'stale'});
     await tester.pump(Duration.zero);
     final shell = backend.shells.single;

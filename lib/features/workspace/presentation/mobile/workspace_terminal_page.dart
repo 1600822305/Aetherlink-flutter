@@ -229,6 +229,8 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
 
   bool _inWorkspace(PooledWorkspaceSession session, Workspace? workspace) =>
       workspace != null &&
+      session.taskId == null &&
+      session.purpose != SessionPurpose.hook &&
       session.alive &&
       (session.workspaceId == workspace.id ||
           (session.workspaceId == null &&

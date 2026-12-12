@@ -50,6 +50,190 @@ void main() {
     container.dispose();
   });
 
+  const taskA = (workspaceId: 'test', taskId: 'a', eventId: 'event');
+  const taskB = (workspaceId: 'test', taskId: 'b', eventId: 'event');
+
+  test('同一工作区每个话题独立，人和 AI 双向共用手建与自动终端', () async {
+    final a = manager.poolFor(backend, workspaceId: 'test', taskId: 'a');
+    final b = manager.poolFor(backend, workspaceId: 'test', taskId: 'b');
+    final manual = await a.create(owner: SessionOwner.user, name: 'dev');
+    final first = runTerminalTool(ref, 'terminal_execute', {
+      'command': 'read answer',
+      'workspace': 'untrusted',
+    }, invocation: taskA);
+    final second = runTerminalTool(ref, 'terminal_execute', {
+      'command': 'read answer',
+      'session': 'dev',
+    }, invocation: taskB);
+    await Future<void>.delayed(Duration.zero);
+    final auto = b.list().single;
+    expect(a.list().single, same(manual));
+    expect(manual.name, auto.name);
+    expect(auto.owner, SessionOwner.ai);
+    expect(auto.id, isNot(manual.id));
+    expect(manager.executionFor(taskA), same(manual));
+    expect(manager.executionFor(taskB), same(auto));
+    manual.writeUserInput('yes\r');
+    auto.writeUserInput('no\r');
+    expect(backend.shells.first.written.toString(), endsWith('yes\r'));
+    expect(backend.shells.last.written.toString(), endsWith('no\r'));
+    for (final shell in backend.shells) {
+      final nonce = RegExp(
+        '__AETHER_DONE_([a-z0-9]+)_',
+      ).firstMatch(shell.written.toString())![1];
+      shell.emit('\n__AETHER_DONE_${nonce}_0__\n');
+    }
+    expect((await first).isError, isFalse);
+    expect((await second).isError, isFalse);
+    expect(await a.acquireDefault(), same(manual));
+    expect(await b.acquireDefault(), same(auto));
+  });
+
+  test('工具按 ID、同名、无上下文和伪造参数均不能跨话题访问', () async {
+    final private = await manager
+        .poolFor(backend, workspaceId: 'test', taskId: 'a')
+        .create(name: 'dev');
+    final other = await manager
+        .poolFor(backend, workspaceId: 'test', taskId: 'b')
+        .create(name: 'dev');
+    backend.shells.first.emit('private-output\n');
+    await Future<void>.delayed(Duration.zero);
+    for (final caller in [taskB, null]) {
+      for (final action in ['list', 'output', 'write', 'interrupt', 'close']) {
+        final result = await runTerminalTool(ref, 'terminal_session', {
+          'action': action,
+          'session_id': private.id,
+          'input': 'wrong',
+          'taskId': 'a',
+        }, invocation: caller);
+        if (action == 'list') {
+          expect(result.isError, isFalse);
+          expect(result.text, isNot(contains(private.id)));
+          if (caller != null) expect(result.text, contains(other.id));
+        } else {
+          expect(result.isError, isTrue);
+        }
+        expect(result.text, isNot(contains('private-output')));
+      }
+      final execute = await runTerminalTool(ref, 'terminal_execute', {
+        'workspace': 'test',
+        'session': private.id,
+        'command': 'make',
+        'background': true,
+      }, invocation: caller);
+      expect(execute.isError, isTrue);
+    }
+    final write = await runTerminalTool(ref, 'terminal_session', {
+      'action': 'write',
+      'session_id': 'dev',
+      'input': 'yes',
+    }, invocation: taskB);
+    expect(write.isError, isFalse);
+    expect(backend.shells.first.written.isEmpty, isTrue);
+    expect(backend.shells.last.written.toString(), 'yes\n');
+    expect(private.alive, isTrue);
+    expect(manager.allSessions(), hasLength(2));
+  });
+
+  test('手动半行和 REPL 阻止 AI 修改终端，确认已回到提示符后复用', () async {
+    final shared = await manager
+        .poolFor(backend, workspaceId: 'test', taskId: 'a')
+        .create(owner: SessionOwner.user);
+    shared.writeUserInput('python\r');
+    for (final action in ['write', 'interrupt', 'close']) {
+      final result = await runTerminalTool(ref, 'terminal_session', {
+        'action': action,
+        'session_id': shared.id,
+        'input': 'wrong',
+      }, invocation: taskA);
+      expect(result.isError, isTrue);
+    }
+    final command = {
+      'session': shared.id,
+      'command': 'make',
+      'background': true,
+    };
+    expect(
+      (await runTerminalTool(
+        ref,
+        'terminal_execute',
+        command,
+        invocation: taskA,
+      )).isError,
+      isTrue,
+    );
+    expect(backend.shells.single.written.toString(), 'python\r');
+    shared.writeUserInput('exit()\r');
+    expect(shared.confirmPrompt(shared.confirmationId), isTrue);
+    expect(
+      (await runTerminalTool(
+        ref,
+        'terminal_execute',
+        command,
+        invocation: taskA,
+      )).isError,
+      isFalse,
+    );
+    expect(manager.executionFor(taskA), same(shared));
+  });
+
+  test('Hook 使用一次性 Shell、不泄露到聊天列表，也不占用用户或任务终端', () async {
+    final chat = await manager.poolFor(backend, workspaceId: 'test').create();
+    final task = await manager
+        .poolFor(backend, workspaceId: 'test', taskId: 'a')
+        .create();
+    final pending = runTerminalHook(
+      ref,
+      command: 'check',
+      workspaceId: 'test',
+      timeout: const Duration(seconds: 5),
+      cwd: '/project',
+    );
+    await Future<void>.delayed(Duration.zero);
+    final hook = manager.allSessions().singleWhere(
+      (s) => s.purpose == SessionPurpose.hook,
+    );
+    expect(chat.busy || task.busy, isFalse);
+    expect(hook.currentCommand, "cd '/project' && check");
+    final list = await runTerminalTool(ref, 'terminal_session', {
+      'action': 'list',
+    });
+    expect(list.text, contains(chat.id));
+    expect(list.text, isNot(contains(hook.id)));
+    expect(list.text, isNot(contains(task.id)));
+    expect(
+      (await runTerminalTool(ref, 'terminal_session', {
+        'action': 'output',
+        'session_id': hook.id,
+      })).isError,
+      isTrue,
+    );
+    final shell = backend.shells.last;
+    final nonce = RegExp(
+      '__AETHER_DONE_([a-z0-9]+)_',
+    ).firstMatch(shell.written.toString())![1];
+    shell.emit('ok\n__AETHER_DONE_${nonce}_0__\n');
+    expect((await pending).isError, isFalse);
+    expect(shell.closeCount, 1);
+    expect(manager.allSessions(), unorderedEquals([chat, task]));
+  });
+
+  test('Hook 连接超时后关闭迟到的 Shell，未提交命令', () async {
+    final gate = backend.connectGate = Completer<void>();
+    final result = await runTerminalHook(
+      ref,
+      command: 'check',
+      workspaceId: 'test',
+      timeout: const Duration(milliseconds: 30),
+    );
+    gate.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(result.isError, isTrue);
+    expect(backend.shells.single.closeCount, 1);
+    expect(backend.shells.single.written.isEmpty, isTrue);
+    expect(manager.allSessions(), isEmpty);
+  });
+
   test('相同命令带 cwd 仍按真实事件定位，后台中断不影响前台', () async {
     const a = (workspaceId: 'test', taskId: 't', eventId: 'a');
     const b = (workspaceId: 'test', taskId: 't', eventId: 'b');

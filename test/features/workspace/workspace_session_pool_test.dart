@@ -306,32 +306,32 @@ void main() {
     });
   });
 
-  test('用户键入未回车的半行时 exec 照常执行：先清行再写命令', () async {
+  test('用户半行输入和手动 REPL 期间不会清行或注入命令', () async {
     final session = await pool.create();
     final shell = backend.shells.single;
-    session.writeUserInput('rm -');
-    shell.written.clear();
-    final future = session.exec('echo hi');
-    await Future<void>.delayed(Duration.zero);
-    expect(shell.written.toString(), startsWith('\x05\x15'));
-    final nonce = _nonceOf(shell);
-    shell.emit('hi\n__AETHER_DONE_${nonce}_0__\n');
-    expect((await future).exitCode, 0);
-  });
-
-  test('用户回车后不再占用，exec 先发 Ctrl-U 清行再写命令', () async {
-    final session = await pool.create();
-    final shell = backend.shells.single;
-    session.writeUserInput('ls');
+    session.writeUserInput('python');
+    expect(session.confirmPrompt(session.confirmationId), isFalse);
+    await expectLater(
+      session.exec('ls'),
+      throwsA(isA<WorkspaceSessionException>()),
+    );
+    expect(shell.written.toString(), 'python');
     session.writeUserInput('\r');
     expect(session.isUserTyping, isFalse);
-    shell.written.clear();
-    final future = session.exec('echo hi');
-    await Future<void>.delayed(Duration.zero);
-    expect(shell.written.toString(), startsWith('\x05\x15'));
-    final nonce = _nonceOf(shell);
-    shell.emit('hi\n__AETHER_DONE_${nonce}_0__\n');
-    expect((await future).exitCode, 0);
+    expect(session.hasUserInput, isTrue);
+    await expectLater(
+      session.exec('ls'),
+      throwsA(isA<WorkspaceSessionException>()),
+    );
+    expect(shell.written.toString(), 'python\r');
+    final stale = session.confirmationId;
+    session.writeUserInput('exit()\r');
+    expect(session.confirmPrompt(stale), isFalse);
+    expect(session.confirmPrompt(session.confirmationId), isTrue);
+    expect(await pool.acquireDefault(), same(session));
+    await session.exec('ls', background: true);
+    expect(shell.written.toString(), contains('ls'));
+    await session.close();
   });
 
   test('AI 命令运行期间用户写 stdin 不算占用', () async {
@@ -688,12 +688,12 @@ void main() {
     expect((await next).exitCode, 0);
   });
 
-  test('exec 先发 Ctrl-E 再 Ctrl-U：光标在行中时也清干净整行', () async {
+  test('提交命令时不再主动发送清行键', () async {
     final session = await pool.create();
     final shell = backend.shells.single;
     final future = session.exec('echo hi');
     await Future<void>.delayed(Duration.zero);
-    expect(shell.written.toString(), startsWith('\x05\x15'));
+    expect(shell.written.toString(), isNot(contains('\x05\x15')));
     final nonce = _nonceOf(shell);
     shell.emit('__AETHER_DONE_${nonce}_0__\n');
     await future;
@@ -713,7 +713,7 @@ void main() {
 
   test('仅标记同工作区内指定事件，不受相同命令影响', () async {
     final manager = WorkspaceSessionPoolManager();
-    final p = manager.poolFor(backend, workspaceId: 'w');
+    final p = manager.poolFor(backend, workspaceId: 'w', taskId: 't');
     addTearDown(p.closeAll);
     const first = (workspaceId: 'w', taskId: 't', eventId: 'a');
     const second = (workspaceId: 'w', taskId: 't', eventId: 'b');
@@ -771,9 +771,10 @@ void main() {
     });
 
     test('后台任务会话不作为共用终端', () async {
-      await pool.create(name: '${kBackgroundSessionPrefix}x');
+      await pool.create(name: 'server', purpose: SessionPurpose.background);
+      final front = await pool.create(name: '${kBackgroundSessionPrefix}x');
       final picked = await pool.acquireDefault();
-      expect(isBackgroundSessionName(picked.name), isFalse);
+      expect(picked, same(front));
       expect(pool.list(), hasLength(2));
     });
 
@@ -835,15 +836,15 @@ void main() {
     test('工作区和任务必须都匹配，错误工作区在写入前拒绝', () async {
       final manager = WorkspaceSessionPoolManager();
       final a = await manager
-          .poolFor(backend, workspaceId: 'ws-a')
+          .poolFor(backend, workspaceId: 'ws-a', taskId: 't')
           .create(name: 'build');
       final b = await manager
-          .poolFor(backend, workspaceId: 'ws-b')
+          .poolFor(backend, workspaceId: 'ws-b', taskId: 't2')
           .create(name: 'build');
       addTearDown(a.close);
       addTearDown(b.close);
       const first = (workspaceId: 'ws-a', taskId: 't', eventId: 'e');
-      const second = (workspaceId: 'ws-b', taskId: 't', eventId: 'e');
+      const second = (workspaceId: 'ws-b', taskId: 't2', eventId: 'e');
       await expectLater(
         a.exec('make', invocation: second),
         throwsA(isA<WorkspaceSessionException>()),

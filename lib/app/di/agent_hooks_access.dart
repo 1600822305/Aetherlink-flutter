@@ -134,7 +134,7 @@ Future<({AgentHooksConfig? config, String? root})> loadAgentHooksConfig(
 
 /// preToolUse / postToolUse hooks 的执行器装饰层（Hooks H2）。
 ///
-/// hook 命令经 terminal_execute 跑在绑定工作区的长驻会话里，
+/// hook 命令在绑定工作区的一次性 Shell 中执行，
 /// 退出协议见 [interpretAgentHookExit]：preToolUse 阻断时本次调用
 /// 不执行（阻断原因作为失败结果回给模型）；postToolUse 阻断时
 /// 把反馈追加进工具结果（如格式化/编译报错）。
@@ -1060,6 +1060,8 @@ Future<AgentHookResult> _execAgentVerifierHook(
     }
     final effective = effectiveModelFor(current);
     final gateway = ref.read(appLlmGatewayFactoryProvider).forModel(effective);
+    final budget = Duration(seconds: hook.timeoutSeconds);
+    final clock = Stopwatch()..start();
     final tools = <McpToolDefinition>[
       if (workspaceId != null && workspaceId.isNotEmpty)
         const McpToolDefinition(
@@ -1130,10 +1132,10 @@ Future<AgentHookResult> _execAgentVerifierHook(
             final args = decodeToolArgsJson(call.arguments);
             final command = args['command'];
             if (command is String && command.trim().isNotEmpty) {
-              final result = await runTerminalTool(ref, 'terminal_execute', {
-                'command': command,
-                'workspace': workspaceId,
-              });
+              final remaining = budget - clock.elapsed;
+              if (remaining <= Duration.zero) throw TimeoutException('agent hook 超时');
+              final result = await runTerminalHook(ref,
+                command: command, workspaceId: workspaceId, timeout: remaining);
               resultText = result.text.length > 8000
                   ? result.text.substring(0, 8000)
                   : result.text;
@@ -1335,12 +1337,14 @@ Future<AgentHookResult> _execHookCommand(
         cwd: cwd,
       );
     }
-    final result = await runTerminalTool(ref, 'terminal_execute', {
-      'command': '$exports; printf %s ${_shellQuote(stdinJson)} | ( ${hook.command} )',
-      'split_stderr': true,
-      'workspace': workspaceId,
-      'timeout_ms': hook.timeoutSeconds * 1000,
-    });
+    final result = await runTerminalHook(
+      ref,
+      command: '$exports; printf %s ${_shellQuote(stdinJson)} | ( ${hook.command} )',
+      splitStderr: true,
+      workspaceId: workspaceId,
+      cwd: cwd,
+      timeout: Duration(seconds: hook.timeoutSeconds),
+    );
     return _interpretTerminalResult(result);
   } catch (e) {
     return AgentHookResult(

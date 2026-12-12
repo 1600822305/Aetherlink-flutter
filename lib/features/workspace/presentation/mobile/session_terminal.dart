@@ -310,7 +310,11 @@ class AiSessionStatusBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([session.busyListenable, session.recovery]),
+      listenable: Listenable.merge([
+        session.busyListenable,
+        session.recovery,
+        session.userInput,
+      ]),
       builder: (context, _) =>
           _status(context, session.busy, session.recovery.value),
     );
@@ -336,7 +340,11 @@ class AiSessionStatusBar extends StatelessWidget {
                 SessionRecovery.confirming => '已请求中断 · 正在确认终端状态',
                 SessionRecovery.unknown => '终端状态未知 · 请查看输出或关闭并重建会话',
                 SessionRecovery.none =>
-                  busy ? 'AI 命令执行中 · 此刻键入会打进该命令的 stdin' : '会话空闲 · 可直接键入接管',
+                  busy
+                      ? 'AI 命令执行中 · 可直接回答'
+                      : session.hasUserInput
+                      ? '手动输入中 · AI 暂停写入'
+                      : '终端空闲 · 你和 AI 均可使用',
               },
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -346,6 +354,22 @@ class AiSessionStatusBar extends StatelessWidget {
               ),
             ),
           ),
+          if (!busy && session.hasUserInput)
+            GestureDetector(
+              onTap: () {
+                if (!view._canWrite || session.busy) return;
+                if (!session.confirmPrompt(session.confirmationId)) {
+                  AppToast.info(context, '请先完成输入或按 Ctrl-U 清空输入行，退出交互程序后再确认');
+                }
+              },
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  '已回到提示符',
+                  style: TextStyle(color: Colors.greenAccent, fontSize: 12),
+                ),
+              ),
+            ),
           if (busy && executionId != null && recovery == SessionRecovery.none)
             GestureDetector(
               onTap: () {
@@ -419,7 +443,7 @@ class SessionChip extends StatelessWidget {
             ),
             const SizedBox(width: 6),
             Text(
-              'AI · ${session.name}',
+              '${session.purpose == SessionPurpose.background ? "后台" : "终端"} · ${session.name}',
               style: TextStyle(
                 fontSize: 13,
                 color: selected ? Colors.white : Colors.white60,
@@ -433,8 +457,7 @@ class SessionChip extends StatelessWidget {
 
   Future<void> _showMenu(BuildContext context, Offset at) async {
     HapticFeedback.selectionClick();
-    final generation = session.executionGeneration;
-    final executionId = session.executionId;
+    final confirmation = session.confirmationId;
     final overlay =
         Overlay.of(context).context.findRenderObject()! as RenderBox;
     final action = await showMenu<String>(
@@ -472,10 +495,11 @@ class SessionChip extends StatelessWidget {
               identical(current.session, session) &&
               current.onClose != null &&
               session.alive &&
-              session.executionGeneration == generation &&
-              session.executionId == executionId;
+              session.confirmationId == confirmation;
         }
-        if (unchanged() && session.busy && !await _confirmClose(context)) {
+        if (unchanged() &&
+            (session.busy || session.hasUserInput) &&
+            !await _confirmClose(context)) {
           return;
         }
         if (!context.mounted) return;
@@ -500,7 +524,7 @@ class SessionChip extends StatelessWidget {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('关闭会话'),
-        content: Text('会话「${session.name}」正有命令在跑，关闭会终止它并释放池位。确定关闭？'),
+        content: Text('终端「${session.name}」仍在使用，关闭会丢失输入并终止其中的程序。确定关闭？'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),

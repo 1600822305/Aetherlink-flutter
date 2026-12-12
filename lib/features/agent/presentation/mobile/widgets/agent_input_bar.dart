@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/app/di/agent_terminal_access.dart';
 import 'package:aetherlink_flutter/app/di/message_selection_access.dart';
 import 'package:aetherlink_flutter/app/di/model_selector_access.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
@@ -38,6 +39,17 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
     final task = widget.task;
     if (task == null) return null;
     return ref.read(agentTaskProvider(task.id)) ?? task;
+  }
+
+  bool _stillBound(AgentTask? task) {
+    if (!mounted || task?.id != widget.task?.id) return false;
+    if (task == null) return true;
+    if (widget.task?.workspaceId == task.workspaceId &&
+        ref.read(agentTasksProvider.notifier).acceptsSubmission(task)) {
+      return true;
+    }
+    AppToast.warning(context, '话题或工作区已变化，请重新操作');
+    return false;
   }
 
   final TextEditingController _controller = TextEditingController();
@@ -89,6 +101,11 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
   @override
   void didUpdateWidget(covariant AgentInputBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.task?.id != widget.task?.id ||
+        oldWidget.task?.workspaceId != widget.task?.workspaceId) {
+      _attachments.clear();
+      _hasText = _controller.text.trim().isNotEmpty;
+    }
     // 切话题 / 任务模式外部变更（如 Plan→Code 一键转）时同步 chip。
     final mode = widget.task?.mode;
     if (mode != null && mode != oldWidget.task?.mode && mode != _mode) {
@@ -127,25 +144,38 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
 
   Future<void> _onAttachmentPressed() async {
     FocusManager.instance.primaryFocus?.unfocus();
+    final task = _freshTask();
+    final workspaceId = _workspaceId;
     final attachments = await showAgentAttachmentMenu(
       context,
       ref,
-      workspaceId: _workspaceId,
-      task: widget.task,
+      workspaceId: workspaceId,
+      task: task,
     );
-    if (!mounted) return;
+    if (!mounted ||
+        task?.id != widget.task?.id ||
+        workspaceId != _workspaceId) {
+      return;
+    }
     _addAttachments(attachments);
   }
 
   /// 输入框内敲 @：弹工作区文件搜索，选中后把相对路径接在 @ 后，
   /// 并把文件内容作为附件随消息发送。
   Future<void> _onAtTyped(int atEnd) async {
+    final taskId = widget.task?.id;
+    final workspaceId = _workspaceId;
     final attachment = await showAgentWorkspaceFilePicker(
       context,
       ref,
-      workspaceId: _workspaceId,
+      workspaceId: workspaceId,
     );
-    if (attachment == null || !mounted) return;
+    if (attachment == null ||
+        !mounted ||
+        taskId != widget.task?.id ||
+        workspaceId != _workspaceId) {
+      return;
+    }
     final text = _controller.text;
     if (atEnd <= text.length && atEnd > 0 && text[atEnd - 1] == '@') {
       final inserted = '${attachment.name} ';
@@ -161,6 +191,15 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
   /// 发送/继续编辑）；草稿态/非执行中任务直接发。
   Future<void> _onSendPressed() async {
     final task = _freshTask();
+    if (!_stillBound(task)) return;
+    try {
+      await _send(task);
+    } on WorkspaceSessionException catch (error) {
+      if (mounted) AppToast.warning(context, error.message);
+    }
+  }
+
+  Future<void> _send(AgentTask? task) async {
     var text = _controller.text.trim();
     final attachments = List<AgentUserAttachment>.unmodifiable(_attachments);
     if (text.isEmpty && attachments.isEmpty) return;
@@ -190,7 +229,10 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
         mode: _mode,
         attachments: attachments,
       );
-      if (!mounted) return;
+      if (!mounted ||
+          !ref.read(agentTasksProvider.notifier).acceptsSubmission(created)) {
+        return;
+      }
       ref.read(selectedAgentTaskIdProvider.notifier).select(created.id);
       return;
     }
@@ -229,7 +271,7 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
     var target = task;
     if (ref.read(agentCompletionSettlingProvider(task.id))) {
       final settled = await _awaitRunEnded(task);
-      if (settled == null) return;
+      if (!mounted || settled == null || !_stillBound(task)) return;
       target = settled;
     }
     final executing =
@@ -248,7 +290,7 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
       return;
     }
     final action = await showAgentSendActionSheet(context);
-    if (!mounted) return;
+    if (!_stillBound(task)) return;
     if (action == AgentSendAction.queue) {
       clearInput();
       await runner.sendMessage(
@@ -289,10 +331,9 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
   }
 
   Future<void> _onForceStopLongPress() async {
-    final confirmed = await confirmAgentForceStop(context);
-    if (!mounted) return;
     final task = _freshTask();
-    if (confirmed == true && task != null) {
+    final confirmed = await confirmAgentForceStop(context);
+    if (confirmed == true && task != null && _stillBound(task)) {
       ref.read(agentTaskRunnerProvider.notifier).forceStop(task.id);
     }
   }
@@ -300,8 +341,9 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
   Future<void> _onModeTap() async {
     // 先释放焦点，面板关闭后不自动顶起输入法。
     FocusManager.instance.primaryFocus?.unfocus();
+    final initial = _freshTask();
     final mode = await showAgentModePicker(context, current: _mode);
-    if (mode == null || !mounted) return;
+    if (mode == null || !_stillBound(initial)) return;
     setState(() => _mode = mode);
     final task = _freshTask();
     if (task == null || task.status == AgentTaskStatus.draft) {
@@ -321,10 +363,10 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     // 完成已定稿时视同已结束：不显示暂停/停止，直接回到发送态。
-    final settling = widget.task != null &&
+    final settling =
+        widget.task != null &&
         ref.watch(agentCompletionSettlingProvider(widget.task!.id));
-    final running =
-        widget.task?.status == AgentTaskStatus.running && !settling;
+    final running = widget.task?.status == AgentTaskStatus.running && !settling;
 
     // 侧边栏「执行设置」改默认模式时同步无话题态的 chip（同源双向）。
     ref.listen(agentUiSettingsControllerProvider, (_, next) {
@@ -500,7 +542,7 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
                       IconButton(
                         onPressed: () {
                           final task = _freshTask();
-                          if (task != null) {
+                          if (task != null && _stillBound(task)) {
                             ref
                                 .read(agentTaskRunnerProvider.notifier)
                                 .resume(task);

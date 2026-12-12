@@ -13,6 +13,7 @@ export 'package:aetherlink_flutter/features/workspace/application/workspace_sess
         PooledWorkspaceSession,
         SessionOwner,
         SessionRecovery,
+        SessionPurpose,
         WorkspaceSessionException,
         WorkspaceSessionPoolManager;
 
@@ -23,25 +24,26 @@ final agentSessionPoolManagerProvider = Provider<WorkspaceSessionPoolManager>(
   (ref) => ref.watch(workspaceSessionPoolManagerProvider),
 );
 
-/// 任务绑定工作区 [workspaceId] 下存活的 AI 会话（任务一律绑定工作区，
-/// 终端工具的会话都锚定该工作区，按 ID 过滤即硬隔离范围内的全部会话）。
+/// 终端池归智能体会话所有。工作区相同不意味着能看到另一话题的终端。
 List<PooledWorkspaceSession> agentAliveSessions(
   WorkspaceSessionPoolManager manager,
   String workspaceId,
-) => [
-  for (final s in manager.allSessions())
-    if (s.alive && s.workspaceId == workspaceId) s,
-];
+  String taskId,
+) => manager.taskSessions(taskId, workspaceId);
 
-/// 在任务绑定工作区 [workspaceId] 的会话池里手动新建一个会话（chip 展示，
-/// AI 与用户都可用）。后端不支持命令执行或工作区不存在时抛
-/// [WorkspaceSessionException]。
+/// 手动创建的终端与本话题的 AI 共用。
 Future<PooledWorkspaceSession> createAgentTerminalSession(
   WidgetRef ref,
   String workspaceId, {
+  required String taskId,
   String? name,
 }) async {
+  final manager = ref.read(agentSessionPoolManagerProvider);
+  final valid = manager.taskGuard(taskId, workspaceId);
   final workspaces = await ref.read(workspaceStoreProvider.future);
+  if (!ref.context.mounted || !valid()) {
+    throw const WorkspaceSessionException('话题或工作区已变化');
+  }
   final workspace = workspaces.where((w) => w.id == workspaceId).firstOrNull;
   if (workspace == null) {
     throw const WorkspaceSessionException('任务绑定的工作区不存在或已被移除');
@@ -52,10 +54,10 @@ Future<PooledWorkspaceSession> createAgentTerminalSession(
       '该工作区的后端不支持终端（仅内置终端 / SSH / Termux 支持）',
     );
   }
-  return ref
-      .read(workspaceSessionPoolManagerProvider)
+  return manager
       .poolFor(
         backend,
+        taskId: taskId,
         workspaceLabel: workspace.name,
         workspaceId: workspace.id,
         configKey: workspaceConfigKey(
@@ -69,15 +71,26 @@ Future<PooledWorkspaceSession> createAgentTerminalSession(
       .create(
         name: name,
         workingDirectory: workspace.root,
-        environment: {
-          if (workspace.scope == WorkspaceScope.project &&
-              workspace.isolatedHomePath != null)
-            'HOME': workspace.isolatedHomePath!,
-        },
+        isCanceled: () =>
+            !ref.context.mounted ||
+            !valid() ||
+            !(ref
+                    .read(workspaceStoreProvider)
+                    .value
+                    ?.any(
+                      (w) =>
+                          w.id == workspaceId &&
+                          w.root == workspace.root &&
+                          w.connectionId == workspace.connectionId &&
+                          w.scope == workspace.scope &&
+                          w.backendType == workspace.backendType &&
+                          w.isolatedHome == workspace.isolatedHome,
+                    ) ??
+                false),
+        environment: workspaceTerminalEnvironment(workspace, automated: false),
         greeting: workspace.backendType == WorkspaceBackendType.prootLocal
             ? buildProotGreeting(name: workspace.name, root: workspace.root)
             : null,
-        // 当前仍沿用共用终端策略，创建者不决定当前执行归属。
         owner: SessionOwner.user,
       );
 }

@@ -5,6 +5,7 @@
 // 接 printf 哨兵，输出里扫到
 // `__AETHER_DONE_<nonce>_<exitCode>__` 即认为该命令结束。
 
+import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
 import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
 
 /// 组装发往长驻 shell 的输入：[command] 包进 `{ …\n}` 命令组，同一条
@@ -473,6 +474,22 @@ String buildSessionEnvSetup(Map<String, String> environment) {
       : "mkdir -p '${home.replaceAll("'", r"'\''")}'\n";
   return '$mkdir${buildExportCommand(environment)}';
 }
+
+/// 同一工作区的终端采用相同目录和 HOME。交互式手建终端保留系统默认交互配置。
+Map<String, String> workspaceTerminalEnvironment(
+  Workspace workspace, {
+  required bool automated,
+}) => {
+  if (automated) ...kAgentNonInteractiveEnv,
+  if (workspace.scope == WorkspaceScope.project) ...{
+    'WORKSPACE_ROOT': workspace.root,
+    'WORKSPACE_NAME': workspace.name,
+    if (workspace.isolatedHomePath != null) 'HOME': workspace.isolatedHomePath!,
+  },
+  if (workspace.root.startsWith('/storage/emulated/') ||
+      workspace.root.startsWith('/sdcard'))
+    'npm_config_bin_links': 'false',
+};
 
 /// AI 长驻会话的非交互环境（对标 CC：GIT_TERMINAL_PROMPT=0 / GIT_ASKPASS=''
 /// / GIT_EDITOR=true 让 git 要凭据、要编辑器时快速失败而不是挂住等输入；

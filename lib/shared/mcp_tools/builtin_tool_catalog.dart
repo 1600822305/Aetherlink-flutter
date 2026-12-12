@@ -1412,6 +1412,7 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
       description:
           '在长驻终端会话里执行一条 shell 命令，返回输出和退出码。默认在与用户共用的'
           '同一个终端里执行（cd、环境变量、venv 等状态跨命令保留）。'
+          '智能体模式下每个话题独立管理终端，同一话题里用户手建的终端也可用。'
           '该终端里上一条命令还没结束（超时 / 等输入 / 全屏程序）时，本条命令不会执行也'
           '不会另开终端，而是返回错误：先用 terminal_session 的 output 等待、write 回答'
           '或 interrupt 中断，再重新执行。'
@@ -1473,13 +1474,14 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
       description:
           '管理长驻终端会话（新建会话不在这里：给 terminal_execute 传 session 名字即可自动创建），'
           '用 action 参数区分操作：'
-          'list 列出所有会话（sessionId、名称、所属工作区、是否正忙）；'
+          'list 列出当前可用的终端（sessionId、名称、工作区、是否正忙）。'
+          'userInput=true 表示用户正在使用，等用户确认回到提示符再操作；'
           'output 回看会话输出（超时/后台命令查进度；结果带 cursor，下次传 '
           'since=cursor 只取新增输出；busy=false 且 lastExitCode 非空即命令已结束）；'
           'write 往运行中进程写 stdin（交互式输入，如回答 [y/n]、REPL；也可用 keys '
           '发方向键/回车驱动选择器；执行前会请用户确认）；'
           'interrupt 发 Ctrl-C 中断会话里卡住/跑飞的前台命令（会话保活）；'
-          'close 关闭不再需要的会话（释放池位；会话数达上限时先 close 再建新会话）。'
+          'close 关闭不再需要的会话。'
           '空闲会话也会自动回收，用户可在终端页手动关闭。',
       inputSchema: {
         'type': 'object',

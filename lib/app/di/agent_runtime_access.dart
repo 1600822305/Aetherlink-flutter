@@ -1438,6 +1438,14 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
     // 而工作台终端 tab 只显示 B 的会话——两边错位。强制覆盖后 A 的会话 ID
     // 在 B 池内查不到时会明确报告会话失效。
     final bound = _boundWorkspaceId;
+    if (route is TerminalToolRoute &&
+        (bound == null || bound.isEmpty || call.invocation?.workspaceId != bound)) {
+      return const AgentToolResult(
+        ok: false,
+        summary: '终端会话不可用',
+        detail: '缺少当前话题的终端上下文或工作区绑定已变化。',
+      );
+    }
     if (bound != null &&
         bound.isNotEmpty &&
         (route is TerminalToolRoute || route is FileEditorToolRoute)) {

@@ -4,9 +4,12 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:aetherlink_flutter/app/di/agent_checkpoint_access.dart';
 import 'package:aetherlink_flutter/app/di/agent_data_access.dart';
+import 'package:aetherlink_flutter/app/di/agent_terminal_access.dart';
 import 'package:aetherlink_flutter/app/di/app_settings_access.dart';
+import 'package:aetherlink_flutter/app/di/workspace_access.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_seed_providers.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_task_runner.dart';
+import 'package:aetherlink_flutter/features/agent/application/engine/agent_approval_registry.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
 
@@ -32,6 +35,18 @@ class AgentTasks extends _$AgentTasks {
   /// 已删除任务的 tombstone：引擎/后台子代理的晚到写回不能把
   /// 删掉的任务行重新插回。
   final Set<String> _removed = {};
+  final Set<String> _removedProfiles = {};
+  final Set<String> _rebinding = {};
+
+  bool _isRemoved(AgentTask task) =>
+      _removed.contains(task.id) ||
+      _removedProfiles.contains(task.profileId) ||
+      (task.isSubtask && _removed.contains(task.parentTaskId));
+
+  bool acceptsSubmission(AgentTask task) =>
+      !_rebinding.contains(task.id) &&
+      !_isRemoved(task) &&
+      state.any((t) => t.id == task.id && t.workspaceId == task.workspaceId);
 
   @override
   List<AgentTask> build() {
@@ -45,7 +60,7 @@ class AgentTasks extends _$AgentTasks {
     // 对照 tombstone：hydrate 窗口内已被删除的任务不再合并回来。
     final tasks = [
       for (final t in await dao.getAllTasks())
-        if (!_removed.contains(t.id)) t,
+        if (!_isRemoved(t)) t,
     ];
     // 恢复语义（循环设计稿 L7）：上次进程死亡时仍 running 或
     // waitingApproval（审批注册表随进程丢失，卡片已无法响应）的任务
@@ -65,9 +80,13 @@ class AgentTasks extends _$AgentTasks {
       if (identical(tasks[i], recovered[i])) continue;
       // 恢复写库前重验：行仍存在、未被删除且 updatedAt 未前进
       //（引擎/用户已更新过的不覆盖）。
-      if (_removed.contains(tasks[i].id)) continue;
+      if (_isRemoved(tasks[i])) continue;
       final row = await dao.getTask(tasks[i].id);
-      if (row == null || row.updatedAt.isAfter(tasks[i].updatedAt)) continue;
+      if (row == null ||
+          _isRemoved(tasks[i]) ||
+          row.updatedAt.isAfter(tasks[i].updatedAt)) {
+        continue;
+      }
       await dao.upsertTask(recovered[i]);
     }
     // hydrate 窗口内用户已创建/更新的任务优先（按 updatedAt 新者胜），
@@ -75,10 +94,13 @@ class AgentTasks extends _$AgentTasks {
     final existing = state;
     state = [
       for (final t in recovered)
-        existing
-                .where((e) => e.id == t.id && e.updatedAt.isAfter(t.updatedAt))
-                .firstOrNull ??
-            t,
+        if (!_isRemoved(t))
+          existing
+                  .where(
+                    (e) => e.id == t.id && e.updatedAt.isAfter(t.updatedAt),
+                  )
+                  .firstOrNull ??
+              t,
       for (final e in existing)
         if (!recovered.any((t) => t.id == e.id)) e,
     ];
@@ -88,7 +110,15 @@ class AgentTasks extends _$AgentTasks {
   /// 并等待落库完成（保证状态迁移的落库顺序，失败向上抛）。
   Future<void> apply(AgentTask task) async {
     if (_removed.contains(task.id)) return;
+    if (_isRemoved(task)) {
+      throw const WorkspaceSessionException('智能体或父任务已删除，不能再创建话题');
+    }
     final index = state.indexWhere((t) => t.id == task.id);
+    // 启动任务前的异步准备可能跨过改绑。旧快照不能把任务写回原工作区。
+    if (_rebinding.contains(task.id) ||
+        (index >= 0 && state[index].workspaceId != task.workspaceId)) {
+      throw const WorkspaceSessionException('话题工作区正在切换或已变化，请重新操作');
+    }
     state = [
       for (var i = 0; i < state.length; i++)
         if (i == index) task else state[i],
@@ -108,23 +138,79 @@ class AgentTasks extends _$AgentTasks {
     }
   }
 
-  /// 切换话题绑定的工作区（编辑话题入口），写穿到库。任务活跃期间
-  /// 由 UI 侧拦截，不在此处重复判断。
+  /// 用户确认只覆盖当时列出的执行，期间换代的命令由会话池拒绝关闭。
   Future<void> updateWorkspace(
     String taskId,
     String workspaceId,
-    String workspaceName,
-  ) async {
-    state = [
-      for (final t in state)
-        if (t.id == taskId)
-          t.copyWith(workspaceId: workspaceId, workspaceName: workspaceName)
-        else
-          t,
-    ];
-    final updated = state.where((t) => t.id == taskId).firstOrNull;
-    if (updated != null) {
+    String workspaceName, {
+    required String expectedWorkspaceId,
+    required Future<bool> Function(List<String> commands) confirmStop,
+  }) async {
+    if (workspaceId == expectedWorkspaceId) return;
+    AgentTask validate() {
+      final task = state.where((t) => t.id == taskId).firstOrNull;
+      if (task == null ||
+          _isRemoved(task) ||
+          task.workspaceId != expectedWorkspaceId) {
+        throw const WorkspaceSessionException('话题已删除或工作区已变化，请重新选择');
+      }
+      if ((task.isActive && task.status != AgentTaskStatus.paused) ||
+          ref.read(agentTaskRunnerProvider).contains(taskId) ||
+          ref.read(agentTaskRunnerProvider.notifier).isPreparing(taskId)) {
+        throw const WorkspaceSessionException('任务进行中，先暂停或完成后再切换工作区');
+      }
+      if (!ref
+          .read(recentWorkspacesViewProvider)
+          .any((w) => w.id == workspaceId)) {
+        throw const WorkspaceSessionException('目标工作区已移除，请重新选择');
+      }
+      return task;
+    }
+
+    validate();
+    final manager = ref.read(agentSessionPoolManagerProvider);
+    final executions = <String, String>{};
+    final commands = <String>[];
+    for (final session in manager.taskSessions(taskId, expectedWorkspaceId)) {
+      if (!session.busy && !session.hasUserInput) continue;
+      executions[session.id] = session.confirmationId;
+      final summary = session.currentCommand ?? '有手动输入，可能仍有程序运行';
+      final label = session.id == session.name
+          ? session.id
+          : '${session.name}（${session.id}）';
+      commands.add('$label · $summary');
+    }
+    if (commands.isNotEmpty) {
+      if (!await confirmStop(commands)) return;
+      validate();
+    }
+    if (!_rebinding.add(taskId)) {
+      throw const WorkspaceSessionException('话题正在切换工作区，请稍后再试');
+    }
+    var binding = expectedWorkspaceId;
+    try {
+      await manager.releaseTask(
+        taskId,
+        expectedWorkspaceId,
+        deleting: false,
+        confirmedExecutions: executions,
+      );
+      final updated = validate().copyWith(
+        workspaceId: workspaceId,
+        workspaceName: workspaceName,
+        updatedAt: DateTime.now(),
+      );
       await ref.read(agentDaoProvider).upsertTask(updated);
+      if (_isRemoved(updated)) return;
+      binding = workspaceId;
+      ref.read(agentApprovalRegistryProvider.notifier).clearTaskGrace(taskId);
+      state = [
+        for (final task in state)
+          if (task.id == taskId) updated else task,
+      ];
+    } finally {
+      _rebinding.remove(taskId);
+      if (!_removed.contains(taskId)) manager.resumeTask(taskId, binding);
     }
   }
 
@@ -143,45 +229,39 @@ class AgentTasks extends _$AgentTasks {
   /// 删话题级联删其派生的子任务（子代理隐藏话题），并清理
   /// 各自事件引用的大输出落盘文件。
   Future<void> remove(String taskId) async {
-    final removedTasks = [
-      for (final t in state)
-        if (t.id == taskId || t.parentTaskId == taskId) t,
-    ];
-    final runner = ref.read(agentTaskRunnerProvider.notifier);
-    for (final t in removedTasks) {
-      _removed.add(t.id);
-      runner.forceStop(t.id);
-    }
-    state = [
-      for (final t in state)
-        if (t.id != taskId && t.parentTaskId != taskId) t,
-    ];
-    for (final t in removedTasks) {
-      await _deleteOverflowFilesOf(t.id);
-      await cleanupAgentCheckpointRefs(
-        ref,
-        t.id,
-        t.workspaceId.isEmpty ? null : t.workspaceId,
-      );
-      await ref.read(agentDaoProvider).deleteTask(t.id);
-    }
+    await _removeTasks(
+      state.where((t) => t.id == taskId || t.parentTaskId == taskId).toList(),
+    );
   }
 
   /// 删除某智能体下的全部话题（删除智能体时联动）。
   Future<void> removeByProfile(String profileId) async {
-    final removedTasks = [
-      for (final t in state)
-        if (t.profileId == profileId) t,
-    ];
+    _removedProfiles.add(profileId);
+    await _removeTasks(
+      state.where((t) => t.profileId == profileId).toList(),
+      profileId: profileId,
+    );
+  }
+
+  Future<void> _removeTasks(
+    List<AgentTask> removedTasks, {
+    String? profileId,
+  }) async {
     final runner = ref.read(agentTaskRunnerProvider.notifier);
+    final manager = ref.read(agentSessionPoolManagerProvider);
+    _removed.addAll(removedTasks.map((t) => t.id));
     for (final t in removedTasks) {
-      _removed.add(t.id);
       runner.forceStop(t.id);
     }
+    final releasing = Future.wait([
+      for (final t in removedTasks)
+        manager.releaseTask(t.id, t.workspaceId, deleting: true),
+    ]);
     state = [
-      for (final t in state)
-        if (t.profileId != profileId) t,
+      for (final task in state)
+        if (!_removed.contains(task.id)) task,
     ];
+    await releasing;
     for (final t in removedTasks) {
       await _deleteOverflowFilesOf(t.id);
       await cleanupAgentCheckpointRefs(
@@ -189,8 +269,11 @@ class AgentTasks extends _$AgentTasks {
         t.id,
         t.workspaceId.isEmpty ? null : t.workspaceId,
       );
+      if (profileId == null) await ref.read(agentDaoProvider).deleteTask(t.id);
     }
-    await ref.read(agentDaoProvider).deleteTasksByProfile(profileId);
+    if (profileId != null) {
+      await ref.read(agentDaoProvider).deleteTasksByProfile(profileId);
+    }
   }
 
   Future<void> _deleteOverflowFilesOf(String taskId) async {

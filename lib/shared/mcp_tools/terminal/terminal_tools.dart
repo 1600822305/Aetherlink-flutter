@@ -20,6 +20,7 @@ import 'package:aetherlink_flutter/features/terminal/application/terminal_engine
 import 'package:aetherlink_flutter/features/terminal/domain/terminal_command_guard.dart';
 import 'package:aetherlink_flutter/features/workspace/application/workspace_backend_provider.dart';
 import 'package:aetherlink_flutter/features/workspace/application/workspace_session_pool.dart';
+import 'package:aetherlink_flutter/features/workspace/application/workspace_store.dart';
 import 'package:aetherlink_flutter/features/workspace/data/proot_local_backend.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace_backend.dart';
@@ -142,7 +143,18 @@ Future<McpToolResult> runTerminalTool(
       }),
     );
   }
-  bool canceled() => signaled || isCanceled?.call() == true;
+  final manager = ref.read(workspaceSessionPoolManagerProvider);
+  final valid = invocation == null
+      ? null
+      : manager.taskGuard(invocation.taskId, invocation.workspaceId);
+  if (invocation != null) {
+    if (invocation.eventId.isEmpty || !valid!()) {
+      return fileEditorError('话题终端上下文已失效');
+    }
+    args = {...args, 'workspace': invocation.workspaceId};
+  }
+  bool canceled() =>
+      signaled || isCanceled?.call() == true || valid?.call() == false;
   if (canceled()) return fileEditorError('提交前已取消，命令未执行');
   try {
     switch (toolName) {
@@ -157,22 +169,32 @@ Future<McpToolResult> runTerminalTool(
         );
       case 'terminal_session':
         final action = requireString(args, 'action');
+        final workspaceId = await _scopedWorkspaceId(ref, args);
+        if (canceled() ||
+            (invocation != null && workspaceId != invocation.workspaceId)) {
+          return fileEditorError('操作已取消或工作区已变化');
+        }
         switch (action) {
           case 'list':
-            return await _sessionList(ref, args);
+            return _sessionList(manager, workspaceId, invocation?.taskId);
           case 'output':
-            return await _sessionOutput(ref, args);
           case 'write':
           case 'interrupt':
           case 'close':
             final id = requireString(args, 'session_id');
-            final session = await _resolveSessionArg(ref, args, id);
-            if (canceled()) return fileEditorError('操作已取消');
+            final session = _findSession(
+              manager,
+              id,
+              workspaceId: workspaceId,
+              taskId: invocation?.taskId,
+            );
             if (session == null || !session.alive) {
               return fileEditorError(
                 '没有找到会话 $id（可用 terminal_session action=list 查看）',
               );
             }
+            if (action == 'output') return _sessionOutput(session, args);
+            session.checkToolAccess(invocation);
             if (action == 'close') {
               await session.close();
               return fileEditorOk({
@@ -267,24 +289,7 @@ Future<_ExecTarget> _resolveTarget(Ref ref, Map<String, Object?> args) async {
       greeting: workspace.backendType == WorkspaceBackendType.prootLocal
           ? buildProotGreeting(name: workspace.name, root: workspace.root)
           : null,
-      environment: {
-        // 非交互环境兜底（只注 AI 会话）：git 要凭据/编辑器快速失败、
-        // pager 不分页，apt 非交互，避免没必要的交互挂住。
-        ...kAgentNonInteractiveEnv,
-        if (workspace.scope == WorkspaceScope.project) ...{
-          'WORKSPACE_ROOT': workspace.root,
-          'WORKSPACE_NAME': workspace.name,
-          // L2 语言级隔离（设计稿 §4 P5）：独立 HOME 按工作区隔离
-          // rc 文件 / 全局配置 / 缓存。
-          if (workspace.isolatedHomePath != null)
-            'HOME': workspace.isolatedHomePath!,
-        },
-        // Android 共享存储（FUSE/sdcardfs）不支持符号链接，npm 装
-        // bin 链接必然 EACCES；注入等效于 --no-bin-links 的环境变量，
-        // npm/pnpm 都识别 npm_config_* 形式。
-        if (_isSharedStoragePath(workspace.root))
-          'npm_config_bin_links': 'false',
-      },
+      environment: workspaceTerminalEnvironment(workspace, automated: true),
     );
   } else {
     target = _ExecTarget(
@@ -301,10 +306,26 @@ Future<_ExecTarget> _resolveTarget(Ref ref, Map<String, Object?> args) async {
   return target;
 }
 
-/// Whether [path] lives on Android shared storage, where the underlying
-/// FUSE/sdcardfs filesystem rejects symlinks (breaks npm bin links etc.).
-bool _isSharedStoragePath(String path) =>
-    path.startsWith('/storage/emulated/') || path.startsWith('/sdcard');
+/// 异步连接完成时重新检查工作区配置，防止向旧根目录或旧主机发送命令。
+bool _isCurrentTarget(Ref ref, _ExecTarget target) {
+  if (!ref.mounted) return false;
+  if (target.workspaceId == null) return true;
+  final current = ref
+      .read(workspaceStoreProvider)
+      .value
+      ?.where((w) => w.id == target.workspaceId)
+      .firstOrNull;
+  return current != null &&
+      workspaceConfigKey(
+            backendType: current.backendType.name,
+            root: current.root,
+            connectionId: current.connectionId,
+            scope: current.scope.name,
+            isolatedHome: current.isolatedHome,
+          ) ==
+          target.configKey &&
+      identical(ref.read(workspaceBackendProvider(current)), target.backend);
+}
 
 /// 命中黑名单的命令统一拦截（设计文档 §3）；只管 AI 通道，用户在交互式
 /// 终端里手动执行不受限。
@@ -312,6 +333,67 @@ McpToolResult? _guardCommand(String command) {
   final reason = blockedCommandReason(command);
   if (reason == null) return null;
   return fileEditorError('命令被安全黑名单拦截（$reason），未执行。如确需执行，请让用户在终端里手动运行。');
+}
+
+/// Hook 只使用一次性 Shell。失败、超时和提前返回均回收，永不复用话题终端。
+Future<McpToolResult> runTerminalHook(
+  Ref ref, {
+  required String command,
+  required String? workspaceId,
+  required Duration timeout,
+  bool splitStderr = false,
+  String? cwd,
+}) async {
+  if (workspaceId == null || workspaceId.isEmpty) {
+    return fileEditorError('Hook 未绑定工作区');
+  }
+  final blocked = _guardCommand(command);
+  if (blocked != null) return blocked;
+  if (timeout <= Duration.zero) return fileEditorError('Hook 已超时');
+  final args = <String, Object?>{
+    'workspace': workspaceId,
+    if (cwd != null && cwd.isNotEmpty) 'cwd': cwd,
+    'timeout_ms': timeout.inMilliseconds,
+    'split_stderr': splitStderr,
+  };
+  var expired = false;
+  PooledWorkspaceSession? shell;
+  try {
+    return await () async {
+      final target = await _resolveTarget(ref, args);
+      bool canceled() => expired || !_isCurrentTarget(ref, target);
+      if (canceled() || target.workspaceId != workspaceId) {
+        return fileEditorError('Hook 工作区已失效');
+      }
+      final pool = ref
+          .read(workspaceSessionPoolManagerProvider)
+          .poolFor(
+            target.backend,
+            workspaceId: workspaceId,
+            workspaceLabel: target.label,
+            configKey: target.configKey,
+          );
+      final created = await pool.create(
+        purpose: SessionPurpose.hook,
+        workingDirectory: target.defaultCwd,
+        environment: target.environment,
+        isCanceled: canceled,
+      );
+      if (expired) {
+        await created.close();
+        return fileEditorError('Hook 已超时');
+      }
+      shell = created;
+      return _executeInSession(created, args, command, canceled: canceled);
+    }().timeout(timeout);
+  } on TimeoutException {
+    return fileEditorError('Hook 已超时');
+  } catch (error) {
+    return fileEditorError('Hook 执行失败：$error');
+  } finally {
+    expired = true;
+    await shell?.close();
+  }
 }
 
 /// terminal_execute —— 默认跑在长驻默认会话里（IDE 体验：cd / 环境变量跨
@@ -333,48 +415,77 @@ Future<McpToolResult> _execute(
   // 兼容旧参数名 session_id。
   final sessionRef =
       optionalString(args, 'session') ?? optionalString(args, 'session_id');
-  final PooledWorkspaceSession session;
-  if (sessionRef != null) {
-    final found = _findSession(
-      manager,
-      sessionRef,
-      workspaceId: await _scopedWorkspaceId(ref, args),
-      scopeStrict: true,
-    );
-    // 形如自动 ID（s2 / s2-k3f）却查不到：多半是 App 重启或会话已被回收，
-    // 旧会话的 cwd / 环境都没了。明确报错，不静默以同名新建一个「假」旧会话。
-    if (found == null && _kAutoSessionId.hasMatch(sessionRef)) {
-      return fileEditorError(
-        '会话 $sessionRef 已不存在（App 重启、空闲回收或已关闭），之前的 cd / '
-        '环境变量已丢失。请不传 session 使用默认会话，或传一个新的会话名字，'
-        '并重新进入所需目录。',
-      );
-    }
-    session =
-        found ?? await _createNamedSession(ref, args, sessionRef, canceled);
-  } else if (args['background'] == true) {
-    // 后台长任务：独立会话，跑完前不占用共用终端（之后可用返回的
-    // sessionId 查看输出 / 中断 / 关闭）。
-    final name =
-        '$kBackgroundSessionPrefix${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
-    session = await _createNamedSession(ref, args, name, canceled);
-  } else {
-    final target = await _resolveTarget(ref, args);
-    if (canceled()) return fileEditorError('提交前已取消，命令未执行');
-    session = await manager
-        .poolFor(
-          target.backend,
-          workspaceLabel: target.label,
-          workspaceId: target.workspaceId,
-          configKey: target.configKey,
-        )
-        .acquireDefault(
-          isCanceled: canceled,
-          workingDirectory: target.defaultCwd,
-          environment: target.environment,
-          greeting: target.greeting,
-        );
+  final target = await _resolveTarget(ref, args);
+  bool invalid() => canceled() || !_isCurrentTarget(ref, target);
+  if (invalid() ||
+      (invocation != null && invocation.workspaceId != target.workspaceId)) {
+    return fileEditorError('提交前已取消或工作区已变化，命令未执行');
   }
+  final pool = manager.poolFor(
+    target.backend,
+    workspaceLabel: target.label,
+    workspaceId: target.workspaceId,
+    taskId: invocation?.taskId,
+    configKey: target.configKey,
+  );
+  final found = sessionRef == null
+      ? null
+      : _findSession(
+          manager,
+          sessionRef,
+          workspaceId: target.workspaceId,
+          taskId: invocation?.taskId,
+          scopeStrict: true,
+        );
+  if (found == null &&
+      sessionRef != null &&
+      _kAutoSessionId.hasMatch(sessionRef)) {
+    return fileEditorError('会话 $sessionRef 已不存在或不属于当前话题，命令未执行。请检查会话列表。');
+  }
+  final PooledWorkspaceSession session;
+  if (found != null) {
+    session = found;
+  } else if (sessionRef == null && args['background'] == true) {
+    session = await pool.create(
+      name:
+          '$kBackgroundSessionPrefix${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}',
+      purpose: SessionPurpose.background,
+      workingDirectory: target.defaultCwd,
+      environment: target.environment,
+      greeting: target.greeting,
+      isCanceled: invalid,
+    );
+  } else {
+    session = await pool.acquireDefault(
+      name: sessionRef,
+      workingDirectory: target.defaultCwd,
+      environment: target.environment,
+      greeting: target.greeting,
+      isCanceled: invalid,
+    );
+  }
+  return _executeInSession(
+    session,
+    args,
+    command,
+    sessionRef: sessionRef,
+    cancelSignal: cancelSignal,
+    canceled: invalid,
+    invocation: invocation,
+    onOutput: onOutput,
+  );
+}
+
+Future<McpToolResult> _executeInSession(
+  PooledWorkspaceSession session,
+  Map<String, Object?> args,
+  String command, {
+  String? sessionRef,
+  Future<void>? cancelSignal,
+  required bool Function() canceled,
+  ToolInvocation? invocation,
+  void Function(String chunk)? onOutput,
+}) async {
   // 会话里 cwd 是 shell 状态；显式传 cwd 时先 cd 过去再执行。
   final cwd = optionalString(args, 'cwd');
   final effective = (cwd == null || cwd.isEmpty)
@@ -456,37 +567,30 @@ Future<McpToolResult> _execute(
 /// 会话池自动分配的会话 ID 形态（旧版 `s2`，现版 `s2-k3f`）。
 final RegExp _kAutoSessionId = RegExp(r'^s\d+(-[a-z0-9]+)?$');
 
-/// 按 ID 或名称查会话（名称重名时取最近使用的一个）。
-///
-/// [scopeStrict]（执行类调用）：ID 和名称都限定在 [workspaceId] 对应的
-/// 会话池内（未传 workspace 参数时为内置终端的 null 池）——会话 name
-/// 与全局 ID（s1/s2…）共用命名空间，若 ID 查找不受 workspace 约束，
-/// 模型传的名字可能碰巧命中另一个工作区的会话 ID，命令就会跑到
-/// 错误的工作区 / 远端主机上。
-///
-/// 非 strict（output / write / interrupt / close 等只读或已有 HITL 的
-/// 会话操作）：未传 workspace 参数时 ID 保持全局直达、名称全局查找；
-/// 传了则同样限定在该工作区池内。
+/// 无任务上下文只能访问普通聊天终端。自动 ID 失效时不能按同名会话兜底。
 PooledWorkspaceSession? _findSession(
   WorkspaceSessionPoolManager manager,
   String ref, {
   required String? workspaceId,
+  required String? taskId,
   bool scopeStrict = false,
 }) {
-  final scoped = scopeStrict || workspaceId != null;
+  bool allowed(PooledWorkspaceSession s) =>
+      s.alive &&
+      s.purpose != SessionPurpose.hook &&
+      s.taskId == taskId &&
+      ((!scopeStrict && workspaceId == null && taskId == null) ||
+          s.workspaceId == workspaceId);
   final byId = manager.find(ref);
-  if (byId != null && (!scoped || byId.workspaceId == workspaceId)) {
-    return byId;
+  if (byId != null) return allowed(byId) ? byId : null;
+  if (_kAutoSessionId.hasMatch(ref)) return null;
+  final matches = manager.allSessions().where(
+    (s) => allowed(s) && s.name == ref,
+  );
+  if (matches.length > 1) {
+    throw const WorkspaceSessionException('有多个同名终端，请使用会话 ID');
   }
-  PooledWorkspaceSession? match;
-  for (final s in manager.allSessions()) {
-    if (scoped && s.workspaceId != workspaceId) continue;
-    if (s.name == ref &&
-        (match == null || s.lastUsedAt.isAfter(match.lastUsedAt))) {
-      match = s;
-    }
-  }
-  return match;
+  return matches.firstOrNull;
 }
 
 /// `workspace` 参数存在时解析为工作区 ID（会话级工具的隔离边界），
@@ -496,43 +600,18 @@ Future<String?> _scopedWorkspaceId(Ref ref, Map<String, Object?> args) async {
   return (await resolveWorkspace(ref, args)).workspace.id;
 }
 
-/// session 参数指向的会话不存在 → 以该名字自动新建（tmux new -A 语义）。
-Future<PooledWorkspaceSession> _createNamedSession(
-  Ref ref,
-  Map<String, Object?> args,
-  String name,
-  bool Function() isCanceled,
-) async {
-  if (isCanceled()) throw const WorkspaceSessionException('提交前已取消，命令未执行');
-  final target = await _resolveTarget(ref, args);
-  if (isCanceled()) throw const WorkspaceSessionException('提交前已取消，命令未执行');
-  return ref
-      .read(workspaceSessionPoolManagerProvider)
-      .poolFor(
-        target.backend,
-        workspaceLabel: target.label,
-        workspaceId: target.workspaceId,
-        configKey: target.configKey,
-      )
-      .create(
-        isCanceled: isCanceled,
-        name: name,
-        workingDirectory: optionalString(args, 'cwd') ?? target.defaultCwd,
-        environment: target.environment,
-        greeting: target.greeting,
-      );
-}
-
-Future<McpToolResult> _sessionList(Ref ref, Map<String, Object?> args) async {
-  var sessions = ref.read(workspaceSessionPoolManagerProvider).allSessions();
-  // 传 workspace 参数时只列该工作区的会话（双作用域设计稿 §3.1）。
-  if (optionalString(args, 'workspace') != null) {
-    final resolved = await resolveWorkspace(ref, args);
-    sessions = [
-      for (final s in sessions)
-        if (s.workspaceId == resolved.workspace.id) s,
-    ];
-  }
+McpToolResult _sessionList(
+  WorkspaceSessionPoolManager manager,
+  String? workspaceId,
+  String? taskId,
+) {
+  final sessions = manager.allSessions().where(
+    (s) =>
+        s.alive &&
+        s.purpose != SessionPurpose.hook &&
+        s.taskId == taskId &&
+        (workspaceId == null || s.workspaceId == workspaceId),
+  );
   return fileEditorOk({
     'sessions': [
       for (final s in sessions)
@@ -542,6 +621,8 @@ Future<McpToolResult> _sessionList(Ref ref, Map<String, Object?> args) async {
           'workspace': s.workspaceLabel,
           if (s.workspaceId != null) 'workspaceId': s.workspaceId,
           'busy': s.busy,
+          'purpose': s.purpose.name,
+          if (s.hasUserInput) 'userInput': true,
           if (s.isRecoveryUnknown) 'recoveryUnknown': true,
           if (s.lastExitCode != null) 'lastExitCode': s.lastExitCode,
           'createdAt': s.createdAt.toIso8601String(),
@@ -551,28 +632,10 @@ Future<McpToolResult> _sessionList(Ref ref, Map<String, Object?> args) async {
   });
 }
 
-/// 解析 output / write / interrupt / close 的目标会话（session_id 参数
-/// 兼容会话名称，与 terminal_execute 的 session 参数对称）。
-Future<PooledWorkspaceSession?> _resolveSessionArg(
-  Ref ref,
+McpToolResult _sessionOutput(
+  PooledWorkspaceSession session,
   Map<String, Object?> args,
-  String sessionRef,
-) async {
-  return _findSession(
-    ref.read(workspaceSessionPoolManagerProvider),
-    sessionRef,
-    workspaceId: await _scopedWorkspaceId(ref, args),
-  );
-}
-
-Future<McpToolResult> _sessionOutput(Ref ref, Map<String, Object?> args) async {
-  final sessionId = requireString(args, 'session_id');
-  final session = await _resolveSessionArg(ref, args, sessionId);
-  if (session == null) {
-    return fileEditorError(
-      '没有找到会话 $sessionId（可用 terminal_session action=list 查看）',
-    );
-  }
+) {
   // 传 since（上次返回的 cursor）时只返回新增输出；否则返回尾部。
   final since = optionalInt(args, 'since');
   final String output;
@@ -590,6 +653,7 @@ Future<McpToolResult> _sessionOutput(Ref ref, Map<String, Object?> args) async {
     'sessionId': session.id,
     'workspace': session.workspaceLabel,
     'busy': session.busy,
+    if (session.hasUserInput) 'userInput': true,
     if (session.isRecoveryUnknown) 'recoveryUnknown': true,
     if (session.lastExitCode != null) 'lastExitCode': session.lastExitCode,
     'cursor': cursor,
