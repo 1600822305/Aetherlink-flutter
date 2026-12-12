@@ -37,22 +37,6 @@ const int _kDefaultTimeoutMs = 120000;
 /// 与引擎兜底超时分级的封顶一致，超过按上限收敛。
 const int kTerminalMaxTimeoutMs = 600000;
 
-/// 单次 exec 返回给模型的输出上限（字符）：超出时保留头尾、中间省略，
-/// 防止 cat 大文件 / 长构建日志一次性灌爆模型上下文。
-const int _kExecOutputLimit = 30000;
-
-/// 超长输出裁剪：保留开头 1/4 和结尾 3/4（错误通常在尾部）。
-String _clipExecOutput(String output) {
-  if (output.length <= _kExecOutputLimit) return output;
-  final head = _kExecOutputLimit ~/ 4;
-  final tail = _kExecOutputLimit - head;
-  final omitted = output.length - head - tail;
-  return '${output.substring(0, head)}\n'
-      '…（输出过长，中间省略 $omitted 字符，可用 terminal_session '
-      'action=output 回看尾部）…\n'
-      '${output.substring(output.length - tail)}';
-}
-
 /// Whether [toolName] runs commands and therefore requires HITL confirmation
 /// before executing（默认白名单审批模式，设计文档 §3.2）。
 ///
@@ -408,6 +392,9 @@ Future<McpToolResult> _execute(
     background: background,
     splitStderr: splitStderr,
   );
+  if (splitStderr && result.exitCode != null && result.stderr == null) {
+    return fileEditorError('终端未返回 stderr 分隔标记，请检查 mktemp 和临时目录写入权限。');
+  }
   return fileEditorOk({
     'command': command,
     'workspace': session.workspaceLabel,
@@ -451,10 +438,10 @@ Future<McpToolResult> _execute(
           '（不会另开终端）；长任务下次请用 background=true。'
     else if (result.canceled)
       'hint': '命令已取消或已请求中断。请查询会话状态，确认终端恢复后再提交命令。',
-    'stdout': _clipExecOutput(result.output),
+    'stdout': result.output,
     // PTY 是合并流：split_stderr=true 时才有真实分流的 stderr，
     // 否则 stderr 已混在 stdout 里。
-    'stderr': result.stderr == null ? '' : _clipExecOutput(result.stderr!),
+    'stderr': result.stderr ?? '',
     if (!splitStderr)
       'stderrNote':
           'PTY 合流：stderr 已合并在 stdout 里；需要分流时传 split_stderr=true（仅适合非交互命令）。',

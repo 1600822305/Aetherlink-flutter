@@ -18,10 +18,11 @@ void main() {
 
     test('splitStderr redirects stderr and replays it between markers', () {
       final input = buildSentinelInput('make', 'e1', splitStderr: true);
-      expect(input, startsWith('{\nmake\n} 2>"/tmp/.aether_stderr_e1"'));
+      expect(input, contains(r'mktemp "${TMPDIR:-/tmp}/.aether_stderr.'));
+      expect(input, contains('&& {\nmake\n} 2>"\$__aether_err"'));
       expect(input, contains('__AETHER_ERR_e1__'));
-      expect(input, contains('cat "/tmp/.aether_stderr_e1"'));
-      expect(input, contains('rm -f "/tmp/.aether_stderr_e1"'));
+      expect(input, contains(r'cat "$__aether_err"'));
+      expect(input, contains(r'rm -f "$__aether_err"'));
       expect(input, endsWith('"\$__aec"\n'));
     });
 
@@ -32,6 +33,115 @@ void main() {
       // 否则会被 cat 当 stdin 写进文件。
       final lines = input.trimRight().split('\n');
       expect(lines.last, startsWith('}; printf'));
+    });
+  });
+
+  group('SessionOutputParser', () {
+    test('任意分块的命令包装、PS2 和 ERR 不会进入输出，普通同名行保留', () {
+      const command = 'cd /tmp\nmake';
+      const nonce = 'abcd';
+      final input = buildSentinelInput(command, nonce, splitStderr: true);
+      final echo = input.trimRight().replaceAll('\n', '\r\n> ');
+      final raw =
+          '\x1b[32m[demo]\x1b[0m # $echo\r\n'
+          'make\r\n编译\r\n__AETHER_ERR_abcd__\r\n'
+          '错误原因\r\n__AETHER_DONE_abcd_2__\r\n# ';
+      for (var n = 1; n <= raw.length; n++) {
+        final parser = SessionOutputParser(nonce, command: command);
+        final live = StringBuffer();
+        final code =
+            parser.feed(raw.substring(0, n), onOutput: live.write) ??
+            parser.feed(raw.substring(n), onOutput: live.write);
+        expect(code, 2, reason: '分块位置 $n');
+        expect(parser.output, 'make\r\n编译', reason: '分块位置 $n');
+        expect(parser.stderr, '错误原因');
+        expect(live.toString(), 'make\r\n编译\r\n错误原因\r\n');
+      }
+    });
+
+    test('连续无换行输出不增长，分流标记和完成标记逐字符到达', () {
+      final parser = SessionOutputParser('foo', command: 'build');
+      parser.feed('开始');
+      final chunk = '无换行日志' * 1024;
+      for (var i = 0; i < 256; i++) {
+        parser.feed(chunk);
+        expect(parser.retainedLength, lessThanOrEqualTo(kCommandOutputLimit));
+      }
+      for (final c in '结尾\n__AETHER_ERR_foo__\r\n异常'.split('')) {
+        parser.feed(c);
+      }
+      for (var i = 0; i < 256; i++) {
+        parser.feed(chunk);
+        expect(
+          parser.retainedLength,
+          lessThanOrEqualTo(2 * kCommandOutputLimit),
+        );
+      }
+      int? code;
+      for (final c in '末尾\n__AETHER_DONE_foo_-9__'.split('')) {
+        code = parser.feed(c);
+      }
+      expect(code, -9);
+      expect(parser.output.length, lessThanOrEqualTo(kCommandOutputLimit));
+      expect(parser.output, startsWith('开始'));
+      expect(parser.output, contains('中间省略'));
+      expect(parser.output, endsWith('结尾'));
+      expect(parser.stderr!.length, lessThanOrEqualTo(kCommandOutputLimit));
+      expect(parser.stderr, startsWith('异常'));
+      expect(parser.stderr, endsWith('末尾'));
+    });
+
+    test('正文中的相似标记和其他命令标记不分流，未换行提示立即可见', () {
+      final parser = SessionOutputParser('n', command: 'build');
+      final live = StringBuffer();
+      parser.feed(
+        'x__AETHER_ERR_n__\n__AETHER_ERR_m__\n'
+        '__AETHER_DONE_n_%s__\nContinue?',
+        onOutput: live.write,
+      );
+      expect(live.toString(), endsWith('Continue?'));
+      expect(parser.stderr, isNull);
+      expect(parser.output, contains('x__AETHER_ERR_n__'));
+      expect(parser.feed('\n__AETHER_DONE_n_0__'), 0);
+    });
+
+    test('头尾采样不会留下半个 emoji 或 ANSI 片段', () {
+      final parser = SessionOutputParser('n');
+      final head = 'a' * (kCommandOutputLimit ~/ 4 - 1);
+      parser.feed('$head😀${'字' * 40000}\x1b]0;${'色' * 22500}\x07结尾');
+      expect(parser.output, startsWith('$head\n…'));
+      expect(parser.output, endsWith('\n结尾'));
+      expect(parser.output, isNot(contains('色')));
+      expect(parser.output.length, lessThanOrEqualTo(kCommandOutputLimit));
+    });
+
+    test('普通终端按续行区分多行 JSON 和未带提示符的命令回显', () {
+      for (final echo in ['', buildSentinelInput('echo x', 'n')]) {
+        final parser = SessionOutputParser(
+          'n',
+          command: 'echo x',
+          splitStderr: false,
+        );
+        final view = SentinelDisplayFilter()..beginEcho('echo x');
+        final shown = StringBuffer();
+        const body = '{\n  "x": 1\n}\n';
+        int? code;
+        for (final c in '$echo$body\n__AETHER_DONE_n_0__\n'.split('')) {
+          shown.write(view.feed(c));
+          code ??= parser.feed(c);
+        }
+        expect(code, 0);
+        expect(parser.output, body.trimRight());
+        expect(shown.toString(), contains(body));
+        expect(shown.toString(), isNot(contains('printf')));
+      }
+    });
+
+    test('关闭 stderr 分流时同名 ERR 行属于正文', () {
+      final parser = SessionOutputParser('n', splitStderr: false);
+      parser.feed('out\n__AETHER_ERR_n__\nerr\n__AETHER_DONE_n_0__');
+      expect(parser.output, 'out\n__AETHER_ERR_n__\nerr');
+      expect(parser.stderr, isNull);
     });
   });
 
@@ -131,6 +241,21 @@ void main() {
   });
 
   group('SentinelDisplayFilter', () {
+    test('关闭回显时首行正文只显示一次，后续输出不会被吞掉', () {
+      final filter = SentinelDisplayFilter()..beginEcho('build');
+      expect(
+        filter.feed('start\r\nprogress\r\n__AETHER_DONE_abc_0__\r\n'),
+        'start\r\nprogress\r\n',
+      );
+    });
+
+    test('分流包装的临时文件名不显示在回看中', () {
+      final filter = SentinelDisplayFilter()
+        ..beginEcho('build', splitStderr: true);
+      final input = buildSentinelInput('build', 'n', splitStderr: true);
+      final echo = input.trimRight().replaceAll('\n', '\r\n> ');
+      expect(filter.feed('# $echo\r\noutput\r\n'), '# build\r\noutput\r\n');
+    });
     test('drops sentinel result and echoed printf lines, keeps output', () {
       final filter = SentinelDisplayFilter();
       final visible = filter.feed(

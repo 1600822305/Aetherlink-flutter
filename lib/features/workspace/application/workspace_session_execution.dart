@@ -11,19 +11,21 @@ class _SessionExecution {
   final String nonce;
   void Function(String chunk)? onOutput;
   final _reply = Completer<WorkspaceSessionExecResult>();
-  final _collected = StringBuffer();
+  SessionOutputParser? _parser;
+  late final _done = sessionDonePattern(nonce);
   String _tail = '';
   bool _altScreen = false;
   bool _canDetectFullScreen = false;
   Timer? _timeout;
   Timer? _silence;
+  Timer? _promptFlush;
   Timer? _screenCheck;
   Timer? _recovery;
   RegExp? _probe;
   bool get isInterrupting => _probe != null;
   bool get isWaitingForResult => !_reply.isCompleted;
 
-  void start(Duration timeout, bool background) {
+  void start(Duration timeout, bool background, bool splitStderr) {
     if (background) {
       _respond(
         const WorkspaceSessionExecResult(
@@ -34,6 +36,11 @@ class _SessionExecution {
       );
       return;
     }
+    _parser = SessionOutputParser(
+      nonce,
+      command: command,
+      splitStderr: splitStderr,
+    );
     _timeout = Timer(timeout, () => _returnPartial(timedOut: true));
     _screenCheck = Timer(kInteractiveSilenceThreshold, () {
       _canDetectFullScreen = true;
@@ -48,9 +55,10 @@ class _SessionExecution {
 
   void _stopWaiting() {
     _timeout?.cancel();
+    _promptFlush?.cancel();
     _silence?.cancel();
     _screenCheck?.cancel();
-    _collected.clear();
+    _parser = null;
     onOutput = null;
   }
 
@@ -60,9 +68,11 @@ class _SessionExecution {
     bool canceled = false,
   }) {
     if (_reply.isCompleted) return;
+    _parser!.flushPrompt(onOutput);
     _respond(
       WorkspaceSessionExecResult(
-        output: stripSessionEcho(_collected.toString(), command, nonce),
+        output: _parser!.output,
+        stderr: _parser!.stderr,
         exitCode: null,
         timedOut: timedOut,
         waitingInput: waitingInput,
@@ -80,9 +90,7 @@ class _SessionExecution {
 
   void _checkPrompt() {
     if (_reply.isCompleted) return;
-    final text = _collected.toString();
-    final tail = text.length <= 800 ? text : text.substring(text.length - 800);
-    if (looksLikeInteractivePrompt(stripSessionEcho(tail, command, nonce))) {
+    if (looksLikeInteractivePrompt(_parser!.promptTail)) {
       markWaitingInput();
     }
   }
@@ -90,28 +98,34 @@ class _SessionExecution {
   void add(String chunk) {
     final window = _tail + chunk;
     _tail = window.length <= 96 ? window : window.substring(window.length - 96);
-    if (!_reply.isCompleted) {
-      _collected.write(chunk);
-      onOutput?.call(chunk);
-    }
-    // 提前返回后只需识别退出码，不能继续为已完成的调用累积全文。
-    if (window.contains('__AETHER_DONE_$nonce')) {
-      final match = matchSentinel(
-        _reply.isCompleted ? window : _collected.toString(),
-        nonce,
-        command: command,
-      );
-      if (match != null) {
+    final parser = _parser;
+    if (parser != null) {
+      final code = parser.feed(chunk, onOutput: onOutput);
+      _promptFlush?.cancel();
+      if (parser.hasPendingEcho) {
+        _promptFlush = Timer(
+          kDisplayHoldFlush,
+          () => parser.flushPrompt(onOutput),
+        );
+      }
+      if (code != null) {
         if (!_reply.isCompleted) {
           _respond(
             WorkspaceSessionExecResult(
-              output: match.output,
-              exitCode: match.exitCode,
-              stderr: match.stderr,
+              output: parser.output,
+              exitCode: code,
+              stderr: parser.stderr,
             ),
           );
         }
-        session._finishExecution(this, exitCode: match.exitCode);
+        session._finishExecution(this, exitCode: code);
+        return;
+      }
+    } else {
+      // 提前返回后释放两路正文，只等待当前命令的退出码。
+      final match = _done.firstMatch(window);
+      if (match != null) {
+        session._finishExecution(this, exitCode: int.parse(match[1]!));
         return;
       }
     }

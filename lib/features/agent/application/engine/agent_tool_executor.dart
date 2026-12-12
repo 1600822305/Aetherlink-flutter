@@ -1,5 +1,6 @@
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_cancellation.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_llm_client.dart';
+import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
 
 /// 工具执行结果（失败也是结果，回填给模型继续——循环设计稿 §1.5）。
 class AgentToolResult {
@@ -51,6 +52,11 @@ const Duration kAgentToolTimeoutGrace = Duration(seconds: 30);
 /// + 尾 [kAgentTimeoutPartialTailChars]（错误/进度通常在尾部）。
 const int kAgentTimeoutPartialHeadChars = 1000;
 const int kAgentTimeoutPartialTailChars = 3000;
+
+TerminalOutputBuffer createAgentTimeoutBuffer() => TerminalOutputBuffer(
+  headLimit: kAgentTimeoutPartialHeadChars,
+  tailLimit: kAgentTimeoutPartialTailChars,
+);
 
 /// 长命令类调用的引擎兜底超时：尊重调用自带的超时参数
 /// [requestedTimeoutMs]（封顶 [kAgentToolTimeoutMax]）并加

@@ -13,6 +13,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:aetherlink_flutter/features/workspace/domain/workspace_backend.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace_session_protocol.dart';
+import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
 
 part 'workspace_session_execution.dart';
 part 'workspace_session_pool.g.dart';
@@ -235,6 +236,7 @@ class PooledWorkspaceSession {
   /// 回看缓冲开头在全量输出流中的偏移（截断丢弃的部分），
   /// 用于增量游标：cursor = _streamBase + 缓冲长度，单调递增。
   int _streamBase = 0;
+  final _historyCut = TerminalEscapeBoundary();
 
   /// 当前输出流游标；下次用 [outputSince] 传回可只取新增输出。
   int get outputCursor => _streamBase + _buffer.length;
@@ -256,13 +258,18 @@ class PooledWorkspaceSession {
   /// 实时输出流（PTY 合并流，含 ANSI 序列，已滤掉哨兵行），供终端页联动渲染。
   Stream<String> get chunks => _chunks.stream;
 
+  static const _truncation = '\x1b[0m…（缓冲已截断，更早输出已丢弃）\r\n';
+
   /// 当前回看缓冲的全量快照（含 ANSI 序列），供终端页接入时回放历史。
-  String snapshot() => _buffer.toString();
+  String snapshot() =>
+      _streamBase == 0 ? _buffer.toString() : '$_truncation$_buffer';
 
   /// 回看缓冲的尾部 [tail] 个字符。
   String tailOutput([int tail = 4000]) {
     final text = _buffer.toString();
-    return text.length <= tail ? text : text.substring(text.length - tail);
+    if (tail <= 0) return '';
+    if (tail >= text.length) return snapshot();
+    return text.substring(terminalSafeStart(text, text.length - tail));
   }
 
   /// 自游标 [since]（上次返回的 [outputCursor]）以来的新增输出。
@@ -270,6 +277,9 @@ class PooledWorkspaceSession {
   ({String output, int cursor}) outputSince(int since) {
     final text = _buffer.toString();
     final cursor = _streamBase + text.length;
+    if (since < _streamBase && _streamBase > 0) {
+      return (output: snapshot(), cursor: cursor);
+    }
     final start = (since - _streamBase).clamp(0, text.length);
     return (output: text.substring(start), cursor: cursor);
   }
@@ -313,23 +323,20 @@ class PooledWorkspaceSession {
 
   void _emitVisible(String visible) {
     if (visible.isEmpty) return;
-    _buffer.write(visible);
+    // 上次截断可能落入尚未收到终止符的 OSC，后续残片只推进游标。
+    final skip = _historyCut.isPlain ? 0 : _historyCut.safeStart(visible, 0);
+    _streamBase += skip;
+    _buffer.write(visible.substring(skip));
     if (_buffer.length > kSessionBufferLimit) {
       final text = _buffer.toString();
-      // 从行边界开始保留，避免从半个 ANSI 序列 / 多字节字符中间切开
-      // 导致回放渲染错乱；并插入截断标记让回看方知道头部已丢。
-      var cut = text.length - kSessionBufferLimit ~/ 2;
-      final nl = text.indexOf('\n', cut);
-      if (nl >= 0 && nl + 1 < text.length) cut = nl + 1;
-      // 先复位 SGR：被截掉的头部里可能有未闭合的颜色/样式，回放时不至于
-      // 整屏染色。
-      const marker = '\x1b[0m…（缓冲已截断，更早输出已丢弃）\r\n';
-      // 截掉 cut 个、补进 marker.length 个：基偏移同步调整，
-      // 保证 outputCursor 截断前后连续。
-      _streamBase += cut - marker.length;
+      // 提示只在读取过期游标时补入，不占用真实输出的偏移。
+      final cut = _historyCut.safeStart(
+        text,
+        text.length - kSessionBufferLimit ~/ 2,
+      );
+      _streamBase += cut;
       _buffer
         ..clear()
-        ..write(marker)
         ..write(text.substring(cut));
     }
     if (!_chunks.isClosed) _chunks.add(visible);
@@ -413,7 +420,7 @@ class PooledWorkspaceSession {
     try {
       // Ctrl-U 只清光标之前的内容，先移到行尾。
       _shell.write(const [0x05, 0x15]);
-      _displayFilter.beginEcho(command);
+      _displayFilter.beginEcho(command, splitStderr: splitStderr);
       _shell.write(
         utf8.encode(
           buildSentinelInput(
@@ -423,7 +430,7 @@ class PooledWorkspaceSession {
           ),
         ),
       );
-      execution.start(timeout, background);
+      execution.start(timeout, background, splitStderr);
       _busy = true;
     } catch (error, stack) {
       execution._reply.completeError(error, stack);

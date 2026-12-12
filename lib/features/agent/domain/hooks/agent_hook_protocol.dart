@@ -43,7 +43,7 @@ String buildAgentHookStdinJson({
   });
 }
 
-/// hook 命令包装层回传 stderr 用的分隔标记（终端后端 stdout/stderr
+/// 兼容旧版 hook 命令包装层回传 stderr 用的分隔标记（终端后端 stdout/stderr
 /// 合流，包装命令把 stderr 重定向到临时文件，命令结束后紧跟标记行
 /// 回放，由 [splitAgentHookOutput] 拆回两路）。
 const String kAgentHookStderrMarker = '<<<AETHER_HOOK_STDERR>>>';
@@ -57,6 +57,30 @@ const String kAgentHookStderrMarker = '<<<AETHER_HOOK_STDERR>>>';
     stdout: combined.substring(0, idx).trimRight(),
     stderr: combined.substring(idx + kAgentHookStderrMarker.length).trim(),
   );
+}
+
+/// 提前返回的工具结果没有最终裁决权。只有明确的退出码才进入退出协议。
+AgentHookResult interpretAgentHookTerminalResult(Map<String, dynamic> data) {
+  final exitCode = data['exitCode'];
+  if (data['timedOut'] == true || data['canceled'] == true) {
+    return const AgentHookResult(
+      outcome: AgentHookOutcome.failed,
+      message: 'hook 超时/被中断',
+    );
+  }
+  if (data['waitingInput'] == true || data['background'] == true ||
+      exitCode is! int) {
+    return const AgentHookResult(
+      outcome: AgentHookOutcome.failed,
+      message: 'hook 未确认执行结束，无法判定结果',
+    );
+  }
+  final out = data['stdout'];
+  final err = data['stderr'];
+  final stdout = out is String ? out : '';
+  if (err is String) return interpretAgentHookExit(exitCode, stdout, err);
+  final legacy = splitAgentHookOutput(stdout);
+  return interpretAgentHookExit(exitCode, legacy.stdout, legacy.stderr);
 }
 
 /// hook 命令执行结果的裁决。

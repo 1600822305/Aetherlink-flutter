@@ -59,6 +59,7 @@ import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/skill.dart';
+import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
@@ -1370,8 +1371,7 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
 
   /// 命令类工具已流出的实时输出（按调用 id）：引擎超时兜底时取头尾
   /// 摘录回填给模型；调用自然结束后清理。缓冲封顶防长命令刷爆内存。
-  static const int _kLiveOutputBufferCap = 200000;
-  final Map<String, StringBuffer> _liveOutput = {};
+  final Map<String, TerminalOutputBuffer> _liveOutput = {};
 
   @override
   Duration timeoutFor(AgentToolCallRequest call, Duration fallback) {
@@ -1395,7 +1395,7 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
 
   @override
   String? partialOutput(AgentToolCallRequest call) =>
-      _liveOutput[call.id]?.toString();
+      _liveOutput[call.id]?.render();
 
   @override
   bool isConcurrencySafe(AgentToolCallRequest call) {
@@ -1475,21 +1475,9 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
               isCanceled: () => interrupted.isCompleted,
               onOutput: route is TerminalToolRoute
                   ? (chunk) {
-                      final buffer = _liveOutput.putIfAbsent(
-                        call.id,
-                        StringBuffer.new,
-                      );
-                      buffer.write(chunk);
-                      if (buffer.length > _kLiveOutputBufferCap) {
-                        final text = buffer.toString();
-                        buffer
-                          ..clear()
-                          ..write(
-                            text.substring(
-                              text.length - _kLiveOutputBufferCap ~/ 2,
-                            ),
-                          );
-                      }
+                      _liveOutput
+                          .putIfAbsent(call.id, createAgentTimeoutBuffer)
+                          .write(chunk);
                     }
                   : null,
             );

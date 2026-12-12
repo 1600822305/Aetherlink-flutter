@@ -199,6 +199,106 @@ void main() {
     expect(session.outputCursor, r2.cursor);
   });
 
+  test('截断提示不占用游标，过期、边界和边界后一位读到正确正文', () async {
+    final session = await pool.create();
+    final shell = backend.shells.single;
+    final log = 'x' * kSessionBufferLimit + '尾';
+    shell.emit(log);
+    await Future<void>.delayed(Duration.zero);
+    final base = log.length - kSessionBufferLimit ~/ 2;
+    final expired = session.outputSince(base - 1);
+    expect(expired.output, session.snapshot());
+    expect(expired.output, startsWith('\x1b[0m…（缓冲已截断'));
+    expect(expired.cursor, log.length);
+    expect(session.outputSince(base).output, log.substring(base));
+    expect(session.outputSince(base + 1).output, log.substring(base + 1));
+    expect(session.outputSince(expired.cursor).output, isEmpty);
+    shell.emit('下一块');
+    await Future<void>.delayed(Duration.zero);
+    expect(session.outputSince(expired.cursor).output, '下一块');
+    expect(session.outputCursor, log.length + 3);
+    await session.close();
+  });
+
+  test('无换行历史截断落在 emoji、CSI 和 OSC 内时跳过残片', () async {
+    for (final sequence in ['😀', '\x1b[1;32m', '\x1b]0;标题\x07']) {
+      final session = await pool.create();
+      final shell = backend.shells.last;
+      final suffix = 'z' * (kSessionBufferLimit ~/ 2 - sequence.length + 1);
+      final text = 'a' * kSessionBufferLimit + sequence + suffix;
+      shell.emit(text);
+      await Future<void>.delayed(Duration.zero);
+      expect(session.outputCursor, text.length);
+      expect(session.outputSince(text.length - suffix.length).output, suffix);
+      expect(session.snapshot().split('\r\n').last, suffix);
+      await session.close();
+    }
+  });
+
+  test('未闭合 OSC 跨过回看截断点时，下一块残片不进入回放', () async {
+    final session = await pool.create();
+    final shell = backend.shells.single;
+    final first = '\x1b]0;${'x' * kSessionBufferLimit}';
+    const second = '剩余标题\x07正常输出';
+    shell.emit(first);
+    await Future<void>.delayed(Duration.zero);
+    expect(session.outputCursor, first.length);
+    shell.emit(second);
+    await Future<void>.delayed(Duration.zero);
+    expect(session.outputCursor, first.length + second.length);
+    expect(session.snapshot().split('\r\n').last, '正常输出');
+    expect(session.outputSince(0).output, isNot(contains('剩余标题')));
+    await session.close();
+  });
+
+  test('无换行的彩色密码提示会进入等待结果与回调', () {
+    fakeAsync((async) {
+      late PooledWorkspaceSession session;
+      pool.create().then((s) => session = s);
+      async.flushMicrotasks();
+      const prompt = '\x1b[31mPassword:\x1b[0m';
+      final live = StringBuffer();
+      WorkspaceSessionExecResult? result;
+      session.exec('login', onOutput: live.write).then((r) => result = r);
+      for (final c in prompt.split('')) {
+        backend.shells.single.emit(c);
+      }
+      async.elapse(kInteractiveSilenceThreshold);
+      expect(result?.waitingInput, isTrue);
+      expect(result?.output, prompt);
+      expect(live.toString(), prompt);
+      pool.closeAll();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('超时只返回净化后的有界正文，迟到的哨兵仍然释放会话', () {
+    fakeAsync((async) {
+      late PooledWorkspaceSession session;
+      pool.create().then((s) => session = s);
+      async.flushMicrotasks();
+      final shell = backend.shells.single;
+      WorkspaceSessionExecResult? result;
+      session
+          .exec('build', timeout: const Duration(seconds: 1))
+          .then((r) => result = r);
+      final nonce = _nonceOf(shell);
+      shell.emit('{\r\n> build\r\n> }; pri');
+      shell.emit("ntf '\\n__AETHER_DONE_${nonce}_%s__\\n' \"\$?\"\r\n");
+      shell.emit('真实开头${'x' * 80000}真实结尾');
+      async.elapse(const Duration(seconds: 1));
+      expect(result?.timedOut, isTrue);
+      expect(result?.output, startsWith('真实开头'));
+      expect(result?.output, endsWith('真实结尾'));
+      expect(result?.output.length, lessThanOrEqualTo(30000));
+      expect(session.busy, isTrue);
+      shell.emit('\n__AETHER_DONE_${nonce}_1__\n');
+      async.flushMicrotasks();
+      expect(session.busy, isFalse);
+      expect(session.lastExitCode, 1);
+    });
+  });
+
   test('用户键入未回车的半行时 exec 照常执行：先清行再写命令', () async {
     final session = await pool.create();
     final shell = backend.shells.single;

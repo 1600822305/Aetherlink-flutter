@@ -5,6 +5,8 @@
 // 接 printf 哨兵，输出里扫到
 // `__AETHER_DONE_<nonce>_<exitCode>__` 即认为该命令结束。
 
+import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
+
 /// 组装发往长驻 shell 的输入：[command] 包进 `{ …\n}` 命令组，同一条
 /// 命令列表末尾接带 [nonce] 的哨兵 printf（携带 `$?`）。[command] 可多行；
 /// `$?` 取命令组内最后一条命令的退出码。
@@ -26,11 +28,195 @@ String buildSentinelInput(
   if (!splitStderr) {
     return '{\n$trimmed\n}; printf \'\\n__AETHER_DONE_${nonce}_%s__\\n\' "\$?"\n';
   }
-  final err = '/tmp/.aether_stderr_$nonce';
-  return '{\n$trimmed\n} 2>"$err"; __aec=\$?; '
-      'printf \'\\n__AETHER_ERR_${nonce}__\\n\'; '
-      'cat "$err" 2>/dev/null; rm -f "$err"; '
-      'printf \'\\n__AETHER_DONE_${nonce}_%s__\\n\' "\$__aec"\n';
+  // 在执行前固定路径，命令本身可能修改 TMPDIR。创建失败时不发 ERR，
+  // 调用方可区分协议失败与命令真正返回 2 的情况。
+  return '${_openingLine(true)}\n$trimmed\n${_splitEnd(nonce)}\n';
+}
+
+const _splitStart =
+    r'__aether_err=$(mktemp "${TMPDIR:-/tmp}/.aether_stderr.XXXXXXXX") &&';
+
+// 关闭回显时，Hook 的多行 JSON 也可能以单独的左括号开头。
+String _openingLine(bool splitStderr) => splitStderr ? '$_splitStart {' : '{';
+
+/// 单独的左括号也可能是 JSON 正文。等待续行，确认是 PS2 或命令本身。
+bool? _matchesOpening(
+  String line,
+  String text,
+  int next,
+  String opening,
+  String command,
+) {
+  final first = line.trimRight();
+  if (!first.endsWith(opening)) return false;
+  if (opening != '{') return true;
+  if (next == text.length) return null;
+  if (text.startsWith('>', next)) return true;
+  final nl = command.indexOf('\n');
+  final expected = nl < 0 ? command : command.substring(0, nl).trimRight();
+  if (text.startsWith(expected, next)) return true;
+  if (text.length - next < expected.length &&
+      expected.startsWith(text.substring(next))) {
+    return null;
+  }
+  return false;
+}
+
+String _splitEnd(String nonce) =>
+    '} 2>"\$__aether_err"; __aec=\$?; '
+    'if [ -n "\$__aether_err" ]; then '
+    'printf \'\\n__AETHER_ERR_${nonce}__\\n\'; '
+    'cat "\$__aether_err" 2>/dev/null; rm -f "\$__aether_err"; fi; '
+    'printf \'\\n__AETHER_DONE_${nonce}_%s__\\n\' "\$__aec"';
+
+RegExp sessionDonePattern(String nonce) =>
+    RegExp('__AETHER_DONE_${RegExp.escape(nonce)}_(-?\\d{1,10})__');
+
+const int kCommandOutputLimit = 30000;
+
+TerminalOutputBuffer _resultBuffer() => TerminalOutputBuffer(
+  headLimit: kCommandOutputLimit ~/ 4,
+  tailLimit: kCommandOutputLimit * 3 ~/ 4,
+);
+
+/// 包装回显只在命令开头识别。正文一旦开始，重复命令文本也是有效输出。
+class SessionOutputParser {
+  SessionOutputParser(this.nonce, {String? command, this.splitStderr = true})
+    : _command = command,
+      _echo = command != null,
+      _done = sessionDonePattern(nonce);
+
+  final String nonce;
+  final bool splitStderr;
+  final String? _command;
+  late final _echoes = _echoLines(_command!, nonce);
+  final RegExp _done;
+  late final String _donePrefix = '__AETHER_DONE_${nonce}_';
+  late final String _err = '__AETHER_ERR_${nonce}__';
+  final _stdout = _resultBuffer();
+  TerminalOutputBuffer? _stderr;
+  String _pending = '';
+  bool _echo;
+  bool _sawOpening = false;
+  bool _lineStarted = false;
+
+  String get output => _stdout.render().trimRight();
+  String? get stderr => _stderr?.render().trim();
+  int get retainedLength =>
+      _stdout.retainedLength + (_stderr?.retainedLength ?? 0) + _pending.length;
+  String get promptTail => (_stderr ?? _stdout).tail(800) + _pending;
+
+  bool get hasPendingEcho =>
+      _echo && _pending.isNotEmpty && !_possibleMarker(_pending);
+
+  /// 没有换行时暂存首行，以免分片的 SSH 提示符和包装回显进入摘要。
+  /// 静默、超时或手动返回时交付真正的交互提示。
+  void flushPrompt(void Function(String text)? onOutput) {
+    if (!hasPendingEcho) return;
+    final line = _pending;
+    if ((!_sawOpening &&
+            line.trimRight().endsWith(_openingLine(splitStderr))) ||
+        (_sawOpening && _isEcho(line, _echoes)) ||
+        line.contains(_donePrefix) ||
+        line.contains(_err)) {
+      return;
+    }
+    _pending = '';
+    _echo = false;
+    _lineStarted = true;
+    _stdout.write(line);
+    onOutput?.call(line);
+  }
+
+  bool _possibleEcho(String line) {
+    if (line.length <= 512) return true;
+    if (line.length > _command!.length + 512) return false;
+    return line.startsWith('>') || _command.startsWith(line);
+  }
+
+  bool _possibleMarker(String line) {
+    if (line.length > _donePrefix.length + 13) return false;
+    return _donePrefix.startsWith(line) ||
+        line.startsWith(_donePrefix) ||
+        (splitStderr && (_err.startsWith(line) || line == '$_err\r'));
+  }
+
+  /// 暂存可能的回显前缀或协议标记，已确认的正文立即下发。
+  int? feed(String chunk, {void Function(String text)? onOutput}) {
+    final text = _pending.isEmpty ? chunk : _pending + chunk;
+    _pending = '';
+    var start = 0;
+    var body = 0;
+    void emit(int end) {
+      if (body >= end) return;
+      final data = text.substring(body, end);
+      (_stderr ?? _stdout).write(data);
+      onOutput?.call(data);
+    }
+
+    while (start < text.length) {
+      final nl = text.indexOf('\n', start);
+      final end = nl < 0 ? text.length : nl + 1;
+      if (!_lineStarted) {
+        if (text.codeUnitAt(start) == 0x5f) {
+          final done = _done.matchAsPrefix(text, start);
+          if (done != null) {
+            emit(start);
+            return int.parse(done[1]!);
+          }
+          if (splitStderr &&
+              _stderr == null &&
+              nl >= 0 &&
+              text.startsWith(_err, start) &&
+              (nl == start + _err.length ||
+                  (nl == start + _err.length + 1 && text[nl - 1] == '\r'))) {
+            emit(start);
+            _stderr = _resultBuffer();
+            _echo = false;
+            body = start = end;
+            continue;
+          }
+        }
+        if (nl < 0) {
+          final line = text.substring(start);
+          if (_possibleMarker(line) || (_echo && _possibleEcho(line))) {
+            _pending = line;
+            emit(start);
+            return null;
+          }
+        }
+        if (_echo && nl >= 0 && nl - start <= _command!.length + 512) {
+          final line = text.substring(start, nl);
+          final isEcho = _sawOpening
+              ? line.trim().isEmpty || _isEcho(line, _echoes)
+              : _matchesOpening(
+                  line,
+                  text,
+                  end,
+                  _openingLine(splitStderr),
+                  _command,
+                );
+          if (isEcho == null) {
+            _pending = text.substring(start);
+            emit(start);
+            return null;
+          }
+          if (isEcho) {
+            _sawOpening = true;
+            emit(start);
+            body = start = end;
+            if (line.contains('$_donePrefix%s__')) _echo = false;
+            continue;
+          }
+        }
+        _echo = false;
+      }
+      _lineStarted = nl < 0;
+      start = end;
+    }
+    emit(text.length);
+    return null;
+  }
 }
 
 /// 在 [output] 中扫描 [nonce] 对应的哨兵。命中时返回哨兵前的输出与退出码；
@@ -42,7 +228,7 @@ String buildSentinelInput(
 /// 传 [command] 时会把回显噪音从结果里剥掉：回显的命令行、哨兵 printf 行
 /// 以及提示符空行，只留命令的真正输出（终端页看到的原始流不受影响）。
 SentinelMatch? matchSentinel(String output, String nonce, {String? command}) {
-  final marker = RegExp('__AETHER_DONE_${RegExp.escape(nonce)}_(-?\\d+)__');
+  final marker = sessionDonePattern(nonce);
   final match = marker.firstMatch(output);
   if (match == null) return null;
   var head = output.substring(0, match.start);
@@ -78,42 +264,36 @@ final RegExp _promptPrefix = RegExp(r'^(\x1b\[[0-9;]*m|[^\n\x1b])*?[#$] ');
 /// 从 [head] 里剥掉 PTY 回显噪音：与输入行（命令各行 + 哨兵 printf 行）
 /// 相同的行（可带提示符前缀），以及只剩提示符的行。
 String stripSessionEcho(String head, String command, String nonce) {
-  final err = '/tmp/.aether_stderr_$nonce';
-  final echoes = <String>{
-    for (final l in command.trimRight().split('\n')) l.trimRight(),
-    '{',
-    '}; printf \'\\n__AETHER_DONE_${nonce}_%s__\\n\' "\$?"',
-    // splitStderr 模式的尾行回显。
-    '} 2>"$err"; __aec=\$?; '
-        'printf \'\\n__AETHER_ERR_${nonce}__\\n\'; '
-        'cat "$err" 2>/dev/null; rm -f "$err"; '
-        'printf \'\\n__AETHER_DONE_${nonce}_%s__\\n\' "\$__aec"',
-    // 旧协议（哨兵单独一行）的回显，兼容历史缓冲。
-    'printf \'\\n__AETHER_DONE_${nonce}_%s__\\n\' "\$?"',
-  }..remove('');
-  final kept = <String>[];
-  for (final line in head.split('\n')) {
-    final t = line.trimRight();
-    // 命令组跨行时 shell 用 PS2（`> `）提示续行，先剥掉再比对回显。
-    final noPs2 = t.replaceFirst(RegExp(r'^(> )+'), '').trimRight();
-    final noPrompt = t.replaceFirst(_promptPrefix, '').trimRight();
-    // 提示符行尾的空格可能已被 trimRight 掉，补一个再探测。
-    final probe = '$t ';
-    final promptOnly =
-        t.isNotEmpty &&
-        _promptPrefix.hasMatch(probe) &&
-        probe.replaceFirst(_promptPrefix, '').trim().isEmpty;
-    final ps2Only = t.isNotEmpty && RegExp(r'^(> )*>?\s*$').hasMatch(t);
-    if (echoes.contains(t) ||
-        echoes.contains(noPs2) ||
-        echoes.contains(noPrompt) ||
-        promptOnly ||
-        ps2Only) {
-      continue;
-    }
-    kept.add(line);
-  }
-  return kept.join('\n');
+  final echoes = _echoLines(command, nonce);
+  return head.split('\n').where((line) => !_isEcho(line, echoes)).join('\n');
+}
+
+Set<String> _echoLines(String command, String nonce) => <String>{
+  for (final l in command.trimRight().split('\n')) l.trimRight(),
+  '{',
+  _openingLine(true),
+  '}; printf \'\\n__AETHER_DONE_${nonce}_%s__\\n\' "\$?"',
+  _splitEnd(nonce),
+  // 旧协议（哨兵单独一行）的回显，兼容历史缓冲。
+  'printf \'\\n__AETHER_DONE_${nonce}_%s__\\n\' "\$?"',
+}..remove('');
+bool _isEcho(String line, Set<String> echoes) {
+  final t = line.trimRight();
+  // 命令组跨行时 shell 用 PS2（`> `）提示续行，先剥掉再比对回显。
+  final noPs2 = t.replaceFirst(RegExp(r'^(> )+'), '').trimRight();
+  final noPrompt = t.replaceFirst(_promptPrefix, '').trimRight();
+  // 提示符行尾的空格可能已被 trimRight 掉，补一个再探测。
+  final probe = '$t ';
+  final promptOnly =
+      t.isNotEmpty &&
+      _promptPrefix.hasMatch(probe) &&
+      probe.replaceFirst(_promptPrefix, '').trim().isEmpty;
+  final ps2Only = t.isNotEmpty && RegExp(r'^(> )*>?\s*$').hasMatch(t);
+  return echoes.contains(t) ||
+      echoes.contains(noPs2) ||
+      echoes.contains(noPrompt) ||
+      promptOnly ||
+      ps2Only;
 }
 
 /// 显示流里扣住的「疑似哨兵前缀」尾巴最多扣多久就放行（由会话定时
@@ -147,6 +327,7 @@ class SentinelDisplayFilter {
   String? _echoReplacement;
   bool _echoShow = true;
   bool _echoFirst = false;
+  String _opening = '{';
   int _echoBudget = 0;
   DateTime _echoSince = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -155,9 +336,10 @@ class SentinelDisplayFilter {
 
   /// 即将写入一条 AI 命令（见类注释）。[show] 为 false 时（内部探针）
   /// 回显整段丢掉，不显示替换行。
-  void beginEcho(String command, {bool show = true}) {
+  void beginEcho(String command, {bool show = true, bool splitStderr = false}) {
+    _opening = _openingLine(splitStderr);
     final trimmed = command.trimRight();
-    _echoReplacement = show ? trimmed.replaceAll('\n', '\r\n') : '';
+    _echoReplacement = trimmed.replaceAll('\n', '\r\n');
     _echoShow = show;
     _echoFirst = true;
     // `{` + 命令各行 + `}; printf …`。
@@ -182,13 +364,29 @@ class SentinelDisplayFilter {
       if (nl < 0) break;
       final line = text.substring(start, nl + 1);
       start = nl + 1;
+      // 关闭 PTY 回显时首行就是程序输出，不应按命令行数吞掉它。
+      if (_echoFirst && line.length > _holdLimit) _endEcho();
+      if (_echoFirst) {
+        final isEcho = _matchesOpening(
+          line,
+          text,
+          start,
+          _opening,
+          _echoReplacement!,
+        );
+        if (isEcho == null) {
+          _pending = text.substring(start - line.length);
+          return out.toString();
+        }
+        if (!isEcho) _endEcho();
+      }
       final replacement = _echoReplacement;
       if (replacement != null) {
         if (_echoFirst) {
           _echoFirst = false;
           if (_echoShow) {
             // 保留 `{` 前的提示符（同一块到达时），接上干净的命令。
-            final prefix = line.replaceFirst(RegExp(r'\{\s*$'), '');
+            final prefix = line.substring(0, line.lastIndexOf(_opening));
             out.write('$prefix$replacement\r\n');
           }
         }
@@ -202,6 +400,7 @@ class SentinelDisplayFilter {
     if (_shouldHold(tail)) {
       _pending = tail;
     } else {
+      if (_echoFirst && tail.isNotEmpty) _endEcho();
       out.write(tail);
     }
     return out.toString();

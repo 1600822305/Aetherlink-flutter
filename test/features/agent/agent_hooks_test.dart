@@ -650,6 +650,46 @@ void main() {
     });
   });
 
+  group('命令 Hook 的终端结果', () {
+    test('提前返回、缺少退出码或退出码类型错误时不采信 stdout 决策', () {
+      for (final data in <Map<String, dynamic>>[
+        {'waitingInput': true, 'exitCode': 0},
+        {'background': true, 'exitCode': 0},
+        {'timedOut': true},
+        {'canceled': true},
+        {'exitCode': '0'},
+        {'exitCode': null},
+        {},
+      ]) {
+        final result = interpretAgentHookTerminalResult({
+          ...data,
+          'stdout': '{"decision":"approve"}',
+        });
+        expect(result.outcome, AgentHookOutcome.failed, reason: '$data');
+      }
+    });
+
+    test('分流的错误优先，正文中的旧标记不改变裁决', () {
+      final result = interpretAgentHookTerminalResult({
+        'exitCode': 2,
+        'stdout': 'log $kAgentHookStderrMarker old',
+        'stderr': '拒绝原因',
+      });
+      expect(result.outcome, AgentHookOutcome.block);
+      expect(result.message, '拒绝原因');
+    });
+
+    test('已完成的显式异步 Hook 保留首行协议', () {
+      final result = interpretAgentHookTerminalResult({
+        'exitCode': 2,
+        'stdout': '{"async":true}\nlog',
+        'stderr': 'ignored',
+      });
+      expect(result.isAsync, isTrue);
+      expect(result.outcome, AgentHookOutcome.proceed);
+    });
+  });
+
   group('splitAgentHookOutput', () {
     test('标记行前后拆为 stdout / stderr', () {
       final r = splitAgentHookOutput(

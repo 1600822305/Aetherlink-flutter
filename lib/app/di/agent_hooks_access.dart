@@ -1340,15 +1340,9 @@ Future<AgentHookResult> _execHookCommand(
         cwd: cwd,
       );
     }
-    // stderr 经临时文件 + 标记行回传（终端后端合流，见
-    // [kAgentHookStderrMarker]）；末尾子 shell 把 hook 退出码透传回来。
     final result = await runTerminalTool(ref, 'terminal_execute', {
-      'command':
-          '__ahs="\${TMPDIR:-/tmp}/.aether_hook_stderr.\$\$"; '
-          '$exports; printf %s ${_shellQuote(stdinJson)} | '
-          '( ${hook.command} ) 2>"\$__ahs"; __ahc=\$?; '
-          "printf '\\n%s\\n' ${_shellQuote(kAgentHookStderrMarker)}; "
-          'cat "\$__ahs" 2>/dev/null; rm -f "\$__ahs"; ( exit \$__ahc )',
+      'command': '$exports; printf %s ${_shellQuote(stdinJson)} | ( ${hook.command} )',
+      'split_stderr': true,
       'workspace': workspaceId,
       'timeout_ms': hook.timeoutSeconds * 1000,
     });
@@ -1376,20 +1370,7 @@ AgentHookResult _interpretTerminalResult(McpToolResult result) {
     if (data is! Map<String, dynamic>) {
       return const AgentHookResult(outcome: AgentHookOutcome.failed);
     }
-    if (data['timedOut'] == true || data['canceled'] == true) {
-      return const AgentHookResult(
-        outcome: AgentHookOutcome.failed,
-        message: 'hook 超时/被中断',
-      );
-    }
-    final exitCode = data['exitCode'];
-    final stdout = data['stdout'];
-    final split = splitAgentHookOutput(stdout is String ? stdout : '');
-    return interpretAgentHookExit(
-      exitCode is int ? exitCode : 0,
-      split.stdout,
-      split.stderr,
-    );
+    return interpretAgentHookTerminalResult(data);
   } catch (e) {
     return AgentHookResult(
       outcome: AgentHookOutcome.failed,
