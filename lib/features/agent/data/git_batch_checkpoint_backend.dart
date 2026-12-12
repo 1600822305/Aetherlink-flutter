@@ -1,3 +1,5 @@
+import 'package:path/path.dart' as p;
+
 import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_backend.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
 
@@ -91,6 +93,154 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
   static String repoNameOf(String repoRoot) => repoRoot.contains('/')
       ? repoRoot.substring(repoRoot.lastIndexOf('/') + 1)
       : repoRoot;
+
+  static String _normPosix(String raw) {
+    final normalized = p.posix.normalize(raw.trim().replaceAll('\\', '/'));
+    if (normalized.length > 1 && normalized.endsWith('/')) {
+      return normalized.substring(0, normalized.length - 1);
+    }
+    return normalized;
+  }
+
+  /// 将工具目标路径按「逻辑根 + 物理根双向归一化 + 最长前缀匹配」映射到已发现的仓库根。
+  /// 任一路径无法匹配已知仓库时返回 null（调用方兜底全量仓库，绝不漏拍）。
+  static List<String>? matchTargetRepos({
+    required List<String> repoRoots,
+    required String workspaceRoot,
+    String? physicalRoot,
+    required List<String> targetPaths,
+  }) {
+    if (repoRoots.isEmpty || targetPaths.isEmpty) return null;
+    final normWs = _normPosix(workspaceRoot);
+    final normPhys = physicalRoot != null && physicalRoot.trim().isNotEmpty
+        ? _normPosix(physicalRoot)
+        : null;
+    final rootsByNorm = <String, String>{
+      for (final root in repoRoots) _normPosix(root): root,
+    };
+    final sortedNormRoots = rootsByNorm.keys.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+
+    String? bestMatchFor(String candidate) {
+      for (final normRoot in sortedNormRoots) {
+        if (candidate == normRoot || candidate.startsWith('$normRoot/')) {
+          return rootsByNorm[normRoot];
+        }
+      }
+      return null;
+    }
+
+    final matched = <String>[];
+    final seen = <String>{};
+    for (final raw in targetPaths) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty ||
+          trimmed == '~' ||
+          trimmed.startsWith('~/') ||
+          trimmed.contains('://')) {
+        return null;
+      }
+      final replaced = trimmed.replaceAll('\\', '/');
+      final isAbs =
+          p.posix.isAbsolute(replaced) ||
+          RegExp(r'^[A-Za-z]:/').hasMatch(replaced);
+      final candidates = <String>{};
+      if (isAbs) {
+        final normPath = _normPosix(replaced);
+        candidates.add(normPath);
+        if (normPhys != null && normPhys != normWs) {
+          if (normPath == normWs) {
+            candidates.add(normPhys);
+          } else if (normPath.startsWith('$normWs/')) {
+            candidates.add('$normPhys${normPath.substring(normWs.length)}');
+          } else if (normPath == normPhys) {
+            candidates.add(normWs);
+          } else if (normPath.startsWith('$normPhys/')) {
+            candidates.add('$normWs${normPath.substring(normPhys.length)}');
+          }
+        }
+      } else {
+        if (normPhys != null) {
+          candidates.add(_normPosix(p.posix.join(normPhys, replaced)));
+        }
+        candidates.add(_normPosix(p.posix.join(normWs, replaced)));
+      }
+
+      String? found;
+      for (final c in candidates) {
+        found = bestMatchFor(c);
+        if (found != null) break;
+      }
+      if (found == null) return null;
+      if (seen.add(found)) matched.add(found);
+    }
+    return matched.isEmpty ? null : matched;
+  }
+
+  /// 构造新增未跟踪文件的预览命令（单次 exec，兼容 BusyBox / Linux / macOS BSD）：
+  /// 检测前 8KB 是否含 NUL 字节识别二进制文件，文本文件最多读取前 64KB。
+  static String buildAddedFilePreviewCommand(String relPath) {
+    final qPath = shellQuoteArg(relPath);
+    return '_f=$qPath; '
+        'if [ ! -e "\$_f" ]; then printf \'MISSING\'; '
+        'elif [ ! -f "\$_f" ]; then printf \'NONFILE\'; '
+        'else '
+        '_raw=\$(< "\$_f" head -c 8192 2>/dev/null | wc -c | tr -d \' \'); '
+        '_clean=\$(< "\$_f" head -c 8192 2>/dev/null | LC_ALL=C tr -d \'\\0\' | wc -c | tr -d \' \'); '
+        'if [ "\$_raw" != "\$_clean" ]; then printf \'BINARY\'; '
+        'else '
+        '_sz=\$(stat -c %s "\$_f" 2>/dev/null || stat -f %z "\$_f" 2>/dev/null || echo 0); '
+        'printf \'TEXT:%s\\n\' "\$_sz"; '
+        '< "\$_f" head -c 65536 2>/dev/null; '
+        'fi; fi';
+  }
+
+  /// 将 [buildAddedFilePreviewCommand] 的 stdout 格式化为 unified `+` 文本预览。
+  static String formatAddedFilePreview({
+    required String path,
+    required String stdout,
+    int maxLines = 200,
+    int maxBytes = 65536,
+  }) {
+    if (stdout == 'BINARY') {
+      return '（二进制文件，不支持逐行 diff 预览）';
+    }
+    if (stdout == 'MISSING') {
+      return '（文件已不存在）';
+    }
+    if (stdout == 'NONFILE') {
+      return '（非普通文件，无法预览内容）';
+    }
+    if (!stdout.startsWith('TEXT:')) {
+      return '';
+    }
+    final nl = stdout.indexOf('\n');
+    final sizeStr = nl < 0 ? stdout.substring(5) : stdout.substring(5, nl);
+    final totalBytes = int.tryParse(sizeStr.trim()) ?? 0;
+    final body = nl < 0 ? '' : stdout.substring(nl + 1);
+    if (body.isEmpty) {
+      return '--- /dev/null\n+++ b/$path\n@@ -0,0 +0,0 @@\n（空文件）';
+    }
+    final normalized = body.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    final lines = normalized.split('\n');
+    if (lines.isNotEmpty && lines.last.isEmpty && normalized.endsWith('\n')) {
+      lines.removeLast();
+    }
+    final truncatedByLines = lines.length > maxLines;
+    final truncatedByBytes = totalBytes > maxBytes;
+    final shown = truncatedByLines ? lines.sublist(0, maxLines) : lines;
+    final buf = StringBuffer()
+      ..writeln('--- /dev/null')
+      ..writeln('+++ b/$path')
+      ..writeln('@@ -0,0 +1,${shown.length} @@');
+    for (final line in shown) {
+      buf.writeln('+$line');
+    }
+    if (truncatedByLines || truncatedByBytes) {
+      buf.write('…（文件较大，仅展示前 $maxLines 行 / ${maxBytes ~/ 1024}KB）');
+    }
+    return buf.toString().trimRight();
+  }
 
   /// 把相对路径转为 gitignore 字面量行（以 `/` 锚定仓库根并转义通配符）。
   static String _escapeGitIgnorePath(String relPath) {
@@ -568,10 +718,12 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
 
   /// 构造回滚第 2 阶段命令：仅对有差异仓库删新增文件（排除跳过大文件，不使用 `xargs -r`）、
   /// 向上清理变空目录、再 `git restore --worktree`。顶层无 `exit`。
+  /// [selectedFilesByRepo] 非空时仅还原选中的相对路径列表。
   static String buildBatchRestoreCommand({
     required List<(String repoRoot, String targetCommit, String safetyCommit)>
     repos,
     Map<String, List<String>> skippedFiles = const {},
+    Map<String, List<String>>? selectedFilesByRepo,
   }) {
     final buf = StringBuffer()..write(_cleanupStaleTmpSnippet());
     for (final (repoRoot, targetCommit, safetyCommit) in repos) {
@@ -582,14 +734,31 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
         buf.write("printf '$_kMagicShell%s${_kFieldSepShell}SKIP' $qRepo; ");
         continue;
       }
-      final skipped = skippedFiles[repoRoot] ?? const <String>[];
-      final excludeSpecs = [
-        for (final p in skipped)
-          if (p.isNotEmpty) shellQuoteArg(':(literal,exclude)$p'),
-      ];
-      final pathSpec = excludeSpecs.isEmpty
-          ? ''
-          : ' -- . ${excludeSpecs.join(' ')}';
+      final skipped = (skippedFiles[repoRoot] ?? const <String>[]).toSet();
+      final selected = selectedFilesByRepo?[repoRoot];
+      final bool isSelective = selected != null;
+
+      final String pathSpec;
+      if (isSelective) {
+        final effective = [
+          for (final path in selected)
+            if (path.isNotEmpty && !skipped.contains(path))
+              shellQuoteArg(':(literal)$path'),
+        ];
+        if (effective.isEmpty) {
+          buf.write("printf '$_kMagicShell%s${_kFieldSepShell}SKIP' $qRepo; ");
+          continue;
+        }
+        pathSpec = ' -- ${effective.join(' ')}';
+      } else {
+        final excludeSpecs = [
+          for (final path in skipped)
+            if (path.isNotEmpty) shellQuoteArg(':(literal,exclude)$path'),
+        ];
+        pathSpec = excludeSpecs.isEmpty
+            ? ''
+            : ' -- . ${excludeSpecs.join(' ')}';
+      }
 
       buf
         ..write("printf '$_kMagicShell%s$_kFieldSepShell' $qRepo; ")
@@ -629,15 +798,38 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
           'done; '
           'done < "\$_addLines"; '
           'fi; ',
-        )
-        ..write(
+        );
+
+      if (isSelective) {
+        // 选择性回滚仅对目标提交中存在的文件（M/D/T/C）跑 git restore，
+        // 避免对已删除的新增文件（A）触发 pathspec did not match 报错。
+        buf
+          ..write('_rstList="\$_tmpRoot/restore.z"; ')
+          ..write(
+            'git -c core.quotepath=off diff --name-only -z --diff-filter=MDTC '
+            '$qTarget $qSafety$pathSpec > "\$_rstList" 2>/dev/null; ',
+          )
+          ..write(
+            'if [ -s "\$_rstList" ]; then '
+            '_rstErr=\$(xargs -0 git --literal-pathspecs restore --source=$qTarget --worktree -- < "\$_rstList" 2>&1); _rc=\$?; '
+            'if [ "\$_rc" -ne 0 ]; then '
+            'case "\$_rstErr" in '
+            '*not\\ a\\ git\\ command*) printf \'ERR:远端 Git 版本过低（需要 Git 2.23+ 支持 git restore）：%s\' "\$_rstErr" ;; '
+            '*) printf \'ERR:%s\' "\$_rstErr" ;; '
+            'esac; exit 0; fi; fi; ',
+          );
+      } else {
+        buf.write(
           '_rstErr=\$(git restore --source=$qTarget --worktree -- :/ 2>&1); _rc=\$?; '
           'if [ "\$_rc" -ne 0 ]; then '
           'case "\$_rstErr" in '
           '*not\\ a\\ git\\ command*) printf \'ERR:远端 Git 版本过低（需要 Git 2.23+ 支持 git restore）：%s\' "\$_rstErr" ;; '
           '*) printf \'ERR:%s\' "\$_rstErr" ;; '
           'esac; exit 0; fi; ',
-        )
+        );
+      }
+
+      buf
         ..write("printf 'OK$_kFieldSepShell'; ")
         ..write(
           'git -c core.quotepath=off diff --name-status --no-renames -z '
@@ -870,6 +1062,8 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
     required String taskId,
     required String? workspaceId,
     Map<String, String> previous = const {},
+    List<String>? targetPaths,
+    Set<String> alreadySnapshottedRepos = const {},
     Future<void>? cancelSignal,
   }) async {
     final req = await _requireTarget(workspaceId);
@@ -888,9 +1082,30 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
       );
     }
 
+    final scopedRoots = (targetPaths != null && targetPaths.isNotEmpty)
+        ? matchTargetRepos(
+                repoRoots: discovery.roots,
+                workspaceRoot: target.workspaceRoot,
+                physicalRoot: discovery.physicalRoot,
+                targetPaths: targetPaths,
+              ) ??
+              discovery.roots
+        : discovery.roots;
+
+    final pendingRoots = [
+      for (final r in scopedRoots)
+        if (!alreadySnapshottedRepos.contains(r)) r,
+    ];
+    if (pendingRoots.isEmpty) {
+      return AgentCheckpointResult.ok(
+        const {},
+        reposTruncated: discovery.truncated,
+      );
+    }
+
     final cmd = buildBatchSnapshotCommand(
       taskId: taskId,
-      repoRoots: discovery.roots,
+      repoRoots: pendingRoots,
       previous: previous,
     );
     final execRes = await target.exec(
@@ -1062,7 +1277,24 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
     if (diff.exitCode != 0) {
       throw StateError('取 diff 失败：${diff.stderr.trim()}');
     }
-    return diff.stdout;
+    if (diff.stdout.trim().isNotEmpty || file.kind != RollbackFileKind.added) {
+      return diff.stdout;
+    }
+
+    // 检查点之后新增的未跟踪文件：git diff 为空，直接读取前 64KB / 200 行渲染 `+` 预览。
+    final added = await target.exec(
+      buildAddedFilePreviewCommand(file.path),
+      workingDirectory: repoRoot,
+      timeout: const Duration(seconds: 15),
+      cancelSignal: cancelSignal,
+    );
+    if (added.canceled) {
+      throw StateError('加载 diff 已取消');
+    }
+    if (added.exitCode != 0) {
+      return '';
+    }
+    return formatAddedFilePreview(path: file.path, stdout: added.stdout);
   }
 
   @override
@@ -1072,6 +1304,7 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
     required Map<String, String> commits,
     Map<String, String> latestCommits = const {},
     Map<String, List<String>> skippedFiles = const {},
+    Map<String, List<String>>? selectedFilesByRepo,
     Future<void>? cancelSignal,
   }) async {
     final req = await _requireTarget(workspaceId);
@@ -1079,11 +1312,22 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
       throw StateError(req.unavailableReason!);
     }
     final target = req.target!;
-    final resolved = await _resolveCommitRepos(
+    final allResolved = await _resolveCommitRepos(
       target,
       commits,
       cancelSignal: cancelSignal,
     );
+    final resolved = selectedFilesByRepo == null
+        ? allResolved
+        : [
+            for (final entry in allResolved)
+              if ((selectedFilesByRepo[entry.$1] ?? const <String>[])
+                  .isNotEmpty)
+                entry,
+          ];
+    if (resolved.isEmpty) {
+      return const AgentRollbackResult(safetyCommits: {}, files: []);
+    }
     final multi = resolved.length > 1;
 
     // 第 1 次 exec：预检全部目标提交 + 批量拍安全快照。
@@ -1152,6 +1396,7 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
     final restoreCmd = buildBatchRestoreCommand(
       repos: restoreTargets,
       skippedFiles: skippedFiles,
+      selectedFilesByRepo: selectedFilesByRepo,
     );
     final restoreRes = await target.exec(
       restoreCmd,

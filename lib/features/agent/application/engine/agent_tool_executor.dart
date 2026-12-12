@@ -1,5 +1,7 @@
+import 'package:aetherlink_flutter/features/agent/application/agent_tool_detail.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_cancellation.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_llm_client.dart';
+import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
 import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
 
 /// 工具执行结果（失败也是结果，回填给模型继续——循环设计稿 §1.5）。
@@ -96,6 +98,14 @@ abstract class AgentToolExecutor {
   /// 该调用是否并发安全（只读，对标 CC isConcurrencySafe）：引擎把同一轮
   /// 里连续的并发安全调用成批并行执行；不确定时返回 false 保持串行。
   bool isConcurrencySafe(AgentToolCallRequest call);
+
+  /// 该调用对工作区检查点的触发范围（与 [isConcurrencySafe] 解耦）：
+  /// 非工作区工具（浏览器/记忆/知识库/设置/媒体/远端 MCP）返回 [ToolCheckpointScope.none]，
+  /// 文件写工具返回目标路径，终端/本地子进程工具返回 [ToolCheckpointScope.allRepos]。
+  ToolCheckpointScope checkpointScope(AgentToolCallRequest call) =>
+      isConcurrencySafe(call)
+      ? const ToolCheckpointScope.none()
+      : resolveToolCheckpointScope(call.name, call.argsJson);
 
   /// 该调用的引擎兜底超时：默认一刀切用 [fallback]（预算配置）；
   /// 长命令类工具（终端等）按 [resolveAgentToolTimeout] 分级放宽。

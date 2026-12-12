@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:path/path.dart' as p;
 
+import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
+
 Map<String, dynamic> _object(String? text) {
   if (text == null) {
     return const {};
@@ -21,8 +23,11 @@ bool _isTrue(Object? value) =>
     value == true || (value is String && value.trim().toLowerCase() == 'true');
 
 String? toolCommandText(String toolName, String argsText) {
-  if (!const {'terminal_execute', 'terminal_session', 'run_command'}
-      .contains(toolName)) {
+  if (!const {
+    'terminal_execute',
+    'terminal_session',
+    'run_command',
+  }.contains(toolName)) {
     return null;
   }
   return _text(_object(argsText)['command']);
@@ -55,8 +60,8 @@ List<String> toolChangedFilePaths(
   final data = result['success'] == false
       ? const <String, dynamic>{}
       : result['data'] is Map<String, dynamic>
-          ? result['data'] as Map<String, dynamic>
-          : result;
+      ? result['data'] as Map<String, dynamic>
+      : result;
   final paths = <String>{};
   void add(Object? value) {
     final path = _text(value);
@@ -70,10 +75,13 @@ List<String> toolChangedFilePaths(
     add(data['path'] ?? args['export']);
   } else {
     final resolved = _text(data['path']);
-    final path = _text(args['path']) ??
+    final path =
+        _text(args['path']) ??
         (toolName == 'move' ? _text(args['source_path']) : null) ??
         _text(args['file']);
-    final target = toolName == 'pptx_modify' ? _text(args['output']) ?? path : path;
+    final target = toolName == 'pptx_modify'
+        ? _text(args['output']) ?? path
+        : path;
     add(resolved ?? target);
     if (toolName == 'pptx_render') {
       add(data['previewPath']);
@@ -96,7 +104,8 @@ List<String> toolChangedFilePaths(
     if (toolName == 'move') {
       add(path);
       if (resolved == null && path != null && !path.contains('://')) {
-        final destination = _text(args['destination_path']) ?? p.posix.dirname(path);
+        final destination =
+            _text(args['destination_path']) ?? p.posix.dirname(path);
         final name = _text(args['new_name']) ?? p.posix.basename(path);
         add(p.posix.join(destination, name));
       }
@@ -138,11 +147,137 @@ int? findToolDiffFileIndex(
   if (normalized == '.' || normalized == '~' || normalized.startsWith('~/')) {
     return null;
   }
-  final isAbsolute = p.posix.isAbsolute(normalized) ||
+  final isAbsolute =
+      p.posix.isAbsolute(normalized) ||
       RegExp(r'^[A-Za-z]:/').hasMatch(normalized);
   final target = isAbsolute
       ? normalized
       : normalize(p.posix.join(workspaceRoot, normalized));
   final index = absolutePaths.indexWhere((file) => normalize(file) == target);
   return index < 0 ? null : index;
+}
+
+/// 明确可能写入本地工作区文件的工具集合（按路径定位目标仓库）。
+const Set<String> _kWorkspaceFileWriteTools = {
+  'write',
+  'edit',
+  'move',
+  'delete_file',
+  'create_directory',
+  'pptx_modify',
+  'pptx_draft',
+  'pptx_render',
+  'pptx_edit',
+  'pptx_illustrate',
+};
+
+/// 明确会执行命令、无法静态定界目标仓库的工具集合。
+const Set<String> _kWorkspaceExecTools = {
+  'terminal_execute',
+  'terminal_session',
+  'run_command',
+};
+
+/// 明确不修改本地工作区文件的工具集合（只读 + 浏览器/记忆/知识库/设置/媒体/搜索/日历/控制工具）。
+const Set<String> _kNonWorkspaceTools = {
+  'list_files',
+  'read_file',
+  'search_files',
+  'pptx_check',
+  'pptx_read',
+  'pptx_outline',
+  'pptx_styles',
+  'pptx_schema',
+  'pptx_snapshot',
+  'kb_list',
+  'kb_search',
+  'kb_read',
+  'kb_manage',
+  'list_providers',
+  'get_provider',
+  'toggle_provider',
+  'update_provider_config',
+  'create_provider',
+  'delete_provider',
+  'list_models',
+  'get_current_model',
+  'set_default_model',
+  'toggle_model',
+  'add_model',
+  'delete_model',
+  'manage_mcp',
+  'skill_manage',
+  'read_skill',
+  'load_mcp_tools',
+  'mcp_bridge',
+  'builtin_web_search',
+  'search_memory',
+  'generate_image',
+  'generate_video',
+  'get_current_time',
+  'calculate',
+  'convert_base',
+  'convert_unit',
+  'statistics',
+  'get_calendars',
+  'get_calendar_events',
+  'create_calendar_event',
+  'update_calendar_event',
+  'delete_calendar_event',
+  'set_alarm',
+  'show_alarms',
+  'set_timer',
+  'searxng_search',
+  'searxng_read_url',
+  'fetch',
+  'metaso_search',
+  'metaso_reader',
+  'metaso_chat',
+  'web_search',
+  'update_plan',
+  'ask_user',
+  'attempt_completion',
+  'enter_plan_mode',
+  'exit_plan_mode',
+};
+
+/// 按工具名与参数判定对工作区检查点的触发范围（与 `isConcurrencySafe` 解耦）。
+ToolCheckpointScope resolveToolCheckpointScope(
+  String toolName,
+  String argsJson,
+) {
+  if (toolName.startsWith('browser_') ||
+      _kNonWorkspaceTools.contains(toolName)) {
+    return const ToolCheckpointScope.none();
+  }
+  if (toolName == 'spawn_subagent') {
+    final args = _object(argsJson);
+    final type = _text(args['type'])?.trim();
+    return type == 'explore'
+        ? const ToolCheckpointScope.none()
+        : const ToolCheckpointScope.allRepos();
+  }
+  if (_kWorkspaceFileWriteTools.contains(toolName)) {
+    final args = _object(argsJson);
+    if (toolName == 'pptx_edit' && _isTrue(args['dry_run'])) {
+      return const ToolCheckpointScope.none();
+    }
+    final paths = [
+      for (final path in toolChangedFilePaths(toolName, argsJson))
+        if (!path.contains('://')) path,
+    ];
+    return paths.isNotEmpty
+        ? ToolCheckpointScope.paths(paths)
+        : const ToolCheckpointScope.allRepos();
+  }
+  if (_kWorkspaceExecTools.contains(toolName)) {
+    if (toolName == 'terminal_session') {
+      final action = _text(_object(argsJson)['action'])?.trim();
+      if (action == 'list' || action == 'output') {
+        return const ToolCheckpointScope.none();
+      }
+    }
+    return const ToolCheckpointScope.allRepos();
+  }
+  return const ToolCheckpointScope.allRepos();
 }

@@ -6,6 +6,7 @@ import 'package:aetherlink_flutter/features/agent/application/engine/agent_event
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_llm_client.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_subagent.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_tool_executor.dart';
+import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
 
@@ -33,7 +34,8 @@ Future<void> runSubagentBatch({
   required AgentTask current,
   required List<AgentToolCallRequest> batch,
   required AgentCancellationToken cancel,
-  Future<void> Function()? beforeMutatingTool,
+  Future<void> Function(AgentToolCallRequest call, ToolCheckpointScope scope)?
+  beforeMutatingTool,
 }) async {
   final events = <ToolCallEvent>[];
   for (final call in batch) {
@@ -54,8 +56,12 @@ Future<void> runSubagentBatch({
     }
     return;
   }
-  if (beforeMutatingTool != null && batch.any(subagentCallMayMutate)) {
-    await beforeMutatingTool();
+  final mutatingCall = batch.where(subagentCallMayMutate).firstOrNull;
+  if (beforeMutatingTool != null && mutatingCall != null) {
+    await beforeMutatingTool(
+      mutatingCall,
+      const ToolCheckpointScope.allRepos(),
+    );
   }
   await Future.wait([
     for (var i = 0; i < batch.length; i++)

@@ -24,6 +24,7 @@ import 'package:aetherlink_flutter/features/agent/application/agent_manual_hooks
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_cancellation.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_llm_client.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_tool_executor.dart';
+import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_hooks.dart';
 import 'package:aetherlink_flutter/features/agent/domain/permission_request.dart';
 import 'package:aetherlink_flutter/features/agent/domain/shell_command_patterns.dart';
@@ -602,6 +603,10 @@ class HookedAgentToolExecutor extends AgentToolExecutor {
   }
 
   @override
+  ToolCheckpointScope checkpointScope(AgentToolCallRequest call) =>
+      _inner.checkpointScope(call);
+
+  @override
   Future<AgentToolResult> execute(
     AgentToolCallRequest call,
     AgentCancellationToken cancel,
@@ -1133,9 +1138,14 @@ Future<AgentHookResult> _execAgentVerifierHook(
             final command = args['command'];
             if (command is String && command.trim().isNotEmpty) {
               final remaining = budget - clock.elapsed;
-              if (remaining <= Duration.zero) throw TimeoutException('agent hook 超时');
-              final result = await runTerminalHook(ref,
-                command: command, workspaceId: workspaceId, timeout: remaining);
+              if (remaining <= Duration.zero)
+                throw TimeoutException('agent hook 超时');
+              final result = await runTerminalHook(
+                ref,
+                command: command,
+                workspaceId: workspaceId,
+                timeout: remaining,
+              );
               resultText = result.text.length > 8000
                   ? result.text.substring(0, 8000)
                   : result.text;
@@ -1339,7 +1349,8 @@ Future<AgentHookResult> _execHookCommand(
     }
     final result = await runTerminalHook(
       ref,
-      command: '$exports; printf %s ${_shellQuote(stdinJson)} | ( ${hook.command} )',
+      command:
+          '$exports; printf %s ${_shellQuote(stdinJson)} | ( ${hook.command} )',
       splitStderr: true,
       workspaceId: workspaceId,
       cwd: cwd,

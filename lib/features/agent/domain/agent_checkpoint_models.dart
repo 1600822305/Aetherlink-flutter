@@ -199,3 +199,102 @@ class CheckpointRestoreRepoOutcome {
   final List<RollbackFileChange> files;
   final String? error;
 }
+
+/// 工具调用对本地工作区文件的检查点触发范围（与 `isConcurrencySafe` 解耦）：
+/// 浏览器 / 记忆 / 知识库 / 设置 / 生图 / 远端 MCP 等非工作区副作用工具返回 [none]。
+enum ToolCheckpointScopeKind {
+  /// 不修改本地工作区文件，跳过检查点快照。
+  none,
+
+  /// 仅修改明确的目标路径列表，按路径最长前缀匹配到对应 1~2 个仓库按需拍快照。
+  paths,
+
+  /// 无法静态定界（终端命令、非只读子代理、本地 stdio MCP 等），对全部缺失仓库拍快照。
+  allRepos,
+}
+
+class ToolCheckpointScope {
+  const ToolCheckpointScope.none()
+    : kind = ToolCheckpointScopeKind.none,
+      targetPaths = const [];
+
+  const ToolCheckpointScope.paths(this.targetPaths)
+    : kind = ToolCheckpointScopeKind.paths;
+
+  const ToolCheckpointScope.allRepos()
+    : kind = ToolCheckpointScopeKind.allRepos,
+      targetPaths = const [];
+
+  final ToolCheckpointScopeKind kind;
+  final List<String> targetPaths;
+}
+
+/// UI 消费的回滚预览聚合结果（含 HEAD 偏移、截断与大文件跳过提示）。
+class AgentRollbackPreview {
+  const AgentRollbackPreview({
+    required this.files,
+    this.driftedRepos = const [],
+    this.truncatedRepos = const {},
+    this.skippedFiles = const {},
+    this.conversationOnly = false,
+  });
+
+  final List<RollbackFileChange> files;
+
+  /// 检查点之后 HEAD 发生过变化（commit / checkout / rebase）的仓库显示名列表。
+  final List<String> driftedRepos;
+
+  /// 超出单仓预览上限被截断的仓库（repoRoot → 总文件数）。
+  final Map<String, int> truncatedRepos;
+
+  /// 检查点跳过的大文件（repoRoot → 相对路径列表）。
+  final Map<String, List<String>> skippedFiles;
+
+  /// true 表示该检查点及其之后未触达任何 git 仓库，仅支持回滚对话。
+  final bool conversationOnly;
+}
+
+/// 单个检查点的事件流派生统计（单次倒序 O(E) 扫描产生）。
+class CheckpointStats {
+  const CheckpointStats({
+    required this.number,
+    required this.fileCount,
+    required this.messageCount,
+    required this.isExpired,
+    required this.hasEffectiveFileSnapshot,
+  });
+
+  /// 本任务里第几个检查点（从 1 开始）。
+  final int number;
+
+  /// 检查点之后被智能体改动的文件数（去重）。
+  final int fileCount;
+
+  /// 检查点之后的用户 + 助手消息条数。
+  final int messageCount;
+
+  /// 是否存在任一仓库后续不同快照数达到 [kMaxCheckpointRefsPerTask]。
+  final bool isExpired;
+
+  /// 区间 `[checkpoint.seq, 最新]` 内是否存在至少一个有效 git 快照。
+  final bool hasEffectiveFileSnapshot;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CheckpointStats &&
+          number == other.number &&
+          fileCount == other.fileCount &&
+          messageCount == other.messageCount &&
+          isExpired == other.isExpired &&
+          hasEffectiveFileSnapshot == other.hasEffectiveFileSnapshot;
+
+  @override
+  int get hashCode => Object.hash(
+    number,
+    fileCount,
+    messageCount,
+    isExpired,
+    hasEffectiveFileSnapshot,
+  );
+}

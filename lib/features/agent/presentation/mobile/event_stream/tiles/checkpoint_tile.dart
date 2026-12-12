@@ -1,10 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_task_runner.dart';
-import 'package:aetherlink_flutter/features/agent/application/agent_tool_detail.dart';
+import 'package:aetherlink_flutter/features/agent/application/checkpoint_stats_provider.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart'
     show kMaxCheckpointRefsPerTask;
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
@@ -12,11 +14,14 @@ import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 
 /// 检查点的展示状态。
 enum _CkptState {
-  /// 后台正在拍 git 快照。
+  /// 正在按需补拍 git 快照。
   snapshotting,
 
-  /// 可回滚。
+  /// 可回滚（含文件 + 对话）。
   ready,
+
+  /// 仅对话锚点（整轮未修改工作区文件，0 次 git exec，仍可回滚对话）。
+  conversationOnly,
 
   /// 快照没完成（App 中途被杀 / 失败残留），不可回滚。
   interrupted,
@@ -25,76 +30,22 @@ enum _CkptState {
   expired,
 }
 
-/// 检查点之后发生了什么（从事件流推算，无需跑 git）。
-class _CkptStats {
-  const _CkptStats({
-    required this.number,
-    required this.files,
-    required this.messages,
-    required this.newerSnapshots,
-  });
-
-  /// 本任务里第几个检查点（从 1 开始）。
-  final int number;
-
-  /// 之后被智能体改动的文件路径（去重）。
-  final Set<String> files;
-
-  /// 之后的用户 + 助手消息条数（回滚对话会删掉这些）。
-  final int messages;
-
-  /// 之后又拍了多少个快照（超出保留上限说明本检查点已被清理）。
-  final int newerSnapshots;
-
-  static _CkptStats of(List<AgentEvent> events, CheckpointEvent ckpt) {
-    var number = 0;
-    // 复用的快照（工作区没变）不新建 ref，按不同 commit 计数。
-    final newerCommits = <String>{};
-    final own = ckpt.commits.values.join(',');
-    var messages = 0;
-    final files = <String>{};
-    for (final e in events) {
-      if (e is CheckpointEvent) {
-        if (e.seq <= ckpt.seq) number++;
-        if (e.seq > ckpt.seq && e.commits.isNotEmpty) {
-          final key = e.commits.values.join(',');
-          if (key != own) newerCommits.add(key);
-        }
-        continue;
-      }
-      if (e.seq <= ckpt.seq) continue;
-      switch (e) {
-        case UserMessageEvent() || AssistantTextEvent():
-          messages++;
-        case ToolCallEvent(state: AgentToolCallState.success):
-          files.addAll(
-            toolChangedFilePaths(
-              e.toolName,
-              e.argsDetail ?? '',
-              resultText: e.resultDetail,
-            ),
-          );
-        default:
-          break;
-      }
-    }
-    return _CkptStats(
-      number: number,
-      files: files,
-      messages: messages,
-      newerSnapshots: newerCommits.length,
-    );
-  }
-}
+typedef _RollbackSelection = ({
+  AgentRollbackMode mode,
+  Map<String, List<String>>? selectedFilesByRepo,
+  bool isPartial,
+});
 
 String _hhmm(DateTime t) {
   final l = t.toLocal();
   return '${l.hour.toString().padLeft(2, '0')}:${l.minute.toString().padLeft(2, '0')}';
 }
 
-/// 检查点时间线节点（V2）：旗标节点 + 「检查点 #N · 时间」+ 之后改了几个
-/// 文件 / 几条消息，右侧按状态显示「回滚」/ 快照中 / 已过期 / 快照中断。
-/// 点回滚弹预览面板：范围分段选择、将触达的文件（可看 diff）、后果说明。
+String _fileSelectionKey(RollbackFileChange file) =>
+    '${file.repoRoot}\x00${file.path}';
+
+/// 检查点时间线节点（V3）：消费单次倒序 O(E) 派生 Provider 与响应式快照状态，
+/// 支持纯对话锚点、可取消预览、HEAD 偏移提醒、多仓分组选择性回滚与新增文件预览。
 class CheckpointTile extends ConsumerStatefulWidget {
   const CheckpointTile({required this.event, required this.taskId, super.key});
 
@@ -107,22 +58,41 @@ class CheckpointTile extends ConsumerStatefulWidget {
 
 class _CheckpointTileState extends ConsumerState<CheckpointTile> {
   bool _busy = false;
+  Completer<void>? _previewCancel;
 
   /// 预览时 git 报告提交已不存在 → 本地标记过期。
   bool _expiredByGit = false;
 
-  _CkptState _stateOf(_CkptStats? stats) {
+  @override
+  void dispose() {
+    final cancel = _previewCancel;
+    if (cancel != null && !cancel.isCompleted) {
+      cancel.complete();
+    }
+    super.dispose();
+  }
+
+  _CkptState _stateOf(CheckpointStats? stats, bool snapshotting) {
     final e = widget.event;
-    if (e.commits.isEmpty) {
-      return ref.read(agentTaskRunnerProvider.notifier).isSnapshotting(e.id)
-          ? _CkptState.snapshotting
+    if (snapshotting) return _CkptState.snapshotting;
+    final hasFiles =
+        e.commits.isNotEmpty || (stats?.hasEffectiveFileSnapshot ?? false);
+    if (!hasFiles) {
+      return e.conversationOnly
+          ? _CkptState.conversationOnly
           : _CkptState.interrupted;
     }
-    if (_expiredByGit ||
-        (stats != null && stats.newerSnapshots >= kMaxCheckpointRefsPerTask)) {
+    if (_expiredByGit || (stats != null && stats.isExpired)) {
       return _CkptState.expired;
     }
     return _CkptState.ready;
+  }
+
+  void _cancelPreview() {
+    final cancel = _previewCancel;
+    if (cancel != null && !cancel.isCompleted) {
+      cancel.complete();
+    }
   }
 
   @override
@@ -131,10 +101,19 @@ class _CheckpointTileState extends ConsumerState<CheckpointTile> {
     final cs = theme.colorScheme;
     final muted = cs.onSurface.withValues(alpha: 0.5);
     final running = ref.watch(agentTaskRunnerProvider).contains(widget.taskId);
-    final events = ref.watch(agentTaskEventsProvider(widget.taskId)).value;
-    final stats = events == null ? null : _CkptStats.of(events, widget.event);
-    final state = _stateOf(stats);
-    final isSafety = widget.event.label == '回滚前自动快照';
+    final stats = ref.watch(
+      agentTaskCheckpointStatsProvider(
+        widget.taskId,
+      ).select((m) => m[widget.event.id]),
+    );
+    final snapshotting = ref.watch(
+      agentSnapshottingCheckpointsProvider.select(
+        (s) => s.contains(widget.event.id),
+      ),
+    );
+    final state = _stateOf(stats, snapshotting);
+    final isSafety =
+        widget.event.label == '回滚前自动快照' || widget.event.label == '回滚中断前安全快照';
     final title = stats == null
         ? '检查点 · ${_hhmm(widget.event.at)}'
         : '${isSafety ? '回滚前快照' : '检查点'} #${stats.number} · ${_hhmm(widget.event.at)}';
@@ -142,24 +121,32 @@ class _CheckpointTileState extends ConsumerState<CheckpointTile> {
     final String detail;
     switch (state) {
       case _CkptState.snapshotting:
-        detail = '正在保存工作区快照，智能体改文件前会等它完成';
+        detail = '正在按需保存工作区快照…';
       case _CkptState.interrupted:
         detail = '快照没有完成（可能是 App 中途退出），无法回滚';
       case _CkptState.expired:
-        detail = '快照已超出保留上限（每个任务 $kMaxCheckpointRefsPerTask 个）被清理';
+        detail = '快照已超出保留上限（每仓库 $kMaxCheckpointRefsPerTask 个）被清理';
+      case _CkptState.conversationOnly:
+        if (stats == null || stats.messageCount == 0) {
+          detail = '仅可回滚对话 · 之后还没有消息';
+        } else {
+          detail = '仅可回滚对话 · 之后 ${stats.messageCount} 条消息';
+        }
       case _CkptState.ready:
         if (stats == null) {
           detail = widget.event.label;
         } else {
           final parts = [
-            if (stats.files.isNotEmpty) '之后改了 ${stats.files.length} 个文件',
-            if (stats.messages > 0) '${stats.messages} 条消息',
+            if (stats.fileCount > 0) '之后改了 ${stats.fileCount} 个文件',
+            if (stats.messageCount > 0) '${stats.messageCount} 条消息',
           ];
           detail = parts.isEmpty ? '之后还没有改动' : parts.join(' · ');
         }
     }
 
-    final accent = state == _CkptState.ready ? cs.primary : muted;
+    final actionable =
+        state == _CkptState.ready || state == _CkptState.conversationOnly;
+    final accent = actionable ? cs.primary : muted;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
@@ -169,7 +156,7 @@ class _CheckpointTileState extends ConsumerState<CheckpointTile> {
             height: 18,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: state == _CkptState.ready
+              color: actionable
                   ? cs.primary.withValues(alpha: 0.12)
                   : cs.onSurface.withValues(alpha: 0.06),
               shape: BoxShape.circle,
@@ -200,7 +187,7 @@ class _CheckpointTileState extends ConsumerState<CheckpointTile> {
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelSmall?.copyWith(
                     fontWeight: FontWeight.w600,
-                    color: state == _CkptState.ready
+                    color: actionable
                         ? cs.onSurface.withValues(alpha: 0.75)
                         : muted,
                   ),
@@ -219,15 +206,35 @@ class _CheckpointTileState extends ConsumerState<CheckpointTile> {
           ),
           const SizedBox(width: 8),
           if (_busy)
-            const SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(strokeWidth: 2),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                if (_previewCancel != null) ...[
+                  const SizedBox(width: 6),
+                  TextButton(
+                    onPressed: _cancelPreview,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      minimumSize: const Size(0, 24),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      textStyle: theme.textTheme.labelSmall,
+                    ),
+                    child: const Text('取消'),
+                  ),
+                ],
+              ],
             )
           else
             switch (state) {
-              _CkptState.ready => FilledButton.tonal(
-                onPressed: running ? null : () => _startRollback(stats),
+              _CkptState.ready ||
+              _CkptState.conversationOnly => FilledButton.tonal(
+                onPressed: running ? null : () => _startRollback(stats, state),
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                   padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -251,33 +258,50 @@ class _CheckpointTileState extends ConsumerState<CheckpointTile> {
     );
   }
 
-  Future<void> _startRollback(_CkptStats? stats) async {
+  Future<void> _startRollback(CheckpointStats? stats, _CkptState state) async {
     final task = ref
         .read(agentTasksProvider)
         .where((t) => t.id == widget.taskId)
         .firstOrNull;
     if (task == null) return;
 
-    setState(() => _busy = true);
-    List<RollbackFileChange> preview;
-    try {
-      preview = await ref
-          .read(agentTaskRunnerProvider.notifier)
-          .previewRollback(task, widget.event);
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          if ('$e'.contains('已不存在')) _expiredByGit = true;
-        });
-        _toast('回滚预览失败：$e', isError: true);
+    AgentRollbackPreview preview;
+    if (state == _CkptState.conversationOnly) {
+      preview = const AgentRollbackPreview(files: [], conversationOnly: true);
+    } else {
+      final cancel = Completer<void>();
+      setState(() {
+        _busy = true;
+        _previewCancel = cancel;
+      });
+      try {
+        preview = await ref
+            .read(agentTaskRunnerProvider.notifier)
+            .previewRollback(task, widget.event, cancelSignal: cancel.future);
+      } catch (e) {
+        if (mounted) {
+          final canceled = cancel.isCompleted;
+          setState(() {
+            _busy = false;
+            _previewCancel = null;
+            if (!canceled && '$e'.contains('已不存在')) _expiredByGit = true;
+          });
+          if (!canceled) {
+            _toast('回滚预览失败：$e', isError: true);
+          }
+        }
+        return;
       }
-      return;
+      if (!mounted) return;
+      final canceled = cancel.isCompleted;
+      setState(() {
+        _busy = false;
+        _previewCancel = null;
+      });
+      if (canceled) return;
     }
-    if (!mounted) return;
-    setState(() => _busy = false);
 
-    final mode = await showModalBottomSheet<AgentRollbackMode>(
+    final selection = await showModalBottomSheet<_RollbackSelection>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
@@ -285,14 +309,14 @@ class _CheckpointTileState extends ConsumerState<CheckpointTile> {
         number: stats?.number,
         at: widget.event.at,
         label: widget.event.label,
-        messages: stats?.messages ?? 0,
-        files: preview,
+        messages: stats?.messageCount ?? 0,
+        preview: preview,
         loadDiff: (file) => ref
             .read(agentTaskRunnerProvider.notifier)
             .rollbackFileDiff(task, widget.event, file),
       ),
     );
-    if (mode == null || !mounted) return;
+    if (selection == null || !mounted) return;
 
     setState(() => _busy = true);
     String? error;
@@ -300,7 +324,13 @@ class _CheckpointTileState extends ConsumerState<CheckpointTile> {
     try {
       result = await ref
           .read(agentTaskRunnerProvider.notifier)
-          .rollbackToCheckpoint(task, widget.event, mode: mode);
+          .rollbackToCheckpoint(
+            task,
+            widget.event,
+            mode: selection.mode,
+            selectedFilesByRepo: selection.selectedFilesByRepo,
+            isPartialFileSelection: selection.isPartial,
+          );
     } catch (e) {
       error = '$e';
     } finally {
@@ -311,12 +341,15 @@ class _CheckpointTileState extends ConsumerState<CheckpointTile> {
       isError: error != null,
       error != null
           ? '回滚失败：$error'
-          : switch (mode) {
-              AgentRollbackMode.messagesOnly => '已回滚对话，已提醒智能体重新确认文件',
+          : switch (selection.mode) {
+              AgentRollbackMode.messagesOnly =>
+                preview.conversationOnly ? '已回滚对话' : '已回滚对话，已提醒智能体重新确认文件',
               AgentRollbackMode.filesOnly =>
-                '已还原 ${result!.files.length} 个文件，已告知智能体',
+                '已还原 ${result?.files.length ?? 0} 个文件，已告知智能体',
               AgentRollbackMode.filesAndMessages =>
-                '已回滚对话与 ${result!.files.length} 个文件',
+                selection.isPartial
+                    ? '已回滚对话与 ${result?.files.length ?? 0} 个选中文件，已提醒智能体重新确认其余文件'
+                    : '已回滚对话与 ${result?.files.length ?? 0} 个文件',
             },
     );
   }
@@ -356,15 +389,15 @@ class _StateChip extends StatelessWidget {
   }
 }
 
-/// 回滚预览面板（V2）：标题「回滚到检查点 #N · 时间」、摘要胶囊、范围
-/// 分段、将触达的文件（可点看 diff）、后果说明，确认后 pop 选中的模式。
+/// 回滚预览面板（V3）：支持纯对话模式、HEAD 偏移提醒、大文件/截断提示、
+/// 多仓库分组复选框选择性回滚与新增未跟踪文本文件预览。
 class _RollbackPreviewSheet extends StatefulWidget {
   const _RollbackPreviewSheet({
     required this.number,
     required this.at,
     required this.label,
     required this.messages,
-    required this.files,
+    required this.preview,
     required this.loadDiff,
   });
 
@@ -372,7 +405,7 @@ class _RollbackPreviewSheet extends StatefulWidget {
   final DateTime at;
   final String label;
   final int messages;
-  final List<RollbackFileChange> files;
+  final AgentRollbackPreview preview;
   final Future<String> Function(RollbackFileChange file) loadDiff;
 
   @override
@@ -380,17 +413,88 @@ class _RollbackPreviewSheet extends StatefulWidget {
 }
 
 class _RollbackPreviewSheetState extends State<_RollbackPreviewSheet> {
-  AgentRollbackMode _mode = AgentRollbackMode.filesAndMessages;
+  late AgentRollbackMode _mode;
+  late final Set<String> _selectedKeys;
+
+  @override
+  void initState() {
+    super.initState();
+    _mode = widget.preview.conversationOnly
+        ? AgentRollbackMode.messagesOnly
+        : AgentRollbackMode.filesAndMessages;
+    _selectedKeys = {
+      for (final f in widget.preview.files) _fileSelectionKey(f),
+    };
+  }
+
+  void _toggleFile(RollbackFileChange file) {
+    final key = _fileSelectionKey(file);
+    setState(() {
+      if (!_selectedKeys.remove(key)) {
+        _selectedKeys.add(key);
+      }
+    });
+  }
+
+  void _toggleGroup(List<RollbackFileChange> groupFiles) {
+    final allSelected = groupFiles.every(
+      (f) => _selectedKeys.contains(_fileSelectionKey(f)),
+    );
+    setState(() {
+      for (final f in groupFiles) {
+        final key = _fileSelectionKey(f);
+        if (allSelected) {
+          _selectedKeys.remove(key);
+        } else {
+          _selectedKeys.add(key);
+        }
+      }
+    });
+  }
+
+  void _toggleAll() => _toggleGroup(widget.preview.files);
+
+  _RollbackSelection _buildSelection() {
+    final files = widget.preview.files;
+    final touchFiles = _mode != AgentRollbackMode.messagesOnly;
+    if (!touchFiles || files.isEmpty || _selectedKeys.length == files.length) {
+      return (mode: _mode, selectedFilesByRepo: null, isPartial: false);
+    }
+    final byRepo = <String, List<String>>{};
+    for (final f in files) {
+      if (_selectedKeys.contains(_fileSelectionKey(f))) {
+        (byRepo[f.repoRoot] ??= []).add(f.path);
+      }
+    }
+    return (mode: _mode, selectedFilesByRepo: byRepo, isPartial: true);
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final muted = cs.onSurface.withValues(alpha: 0.6);
-    final maxHeight = MediaQuery.of(context).size.height * 0.8;
-    final files = widget.files;
-    final touchFiles = _mode != AgentRollbackMode.messagesOnly;
+    final maxHeight = MediaQuery.of(context).size.height * 0.82;
+    final preview = widget.preview;
+    final files = preview.files;
+    final touchFiles =
+        !preview.conversationOnly && _mode != AgentRollbackMode.messagesOnly;
     final touchMessages = _mode != AgentRollbackMode.filesOnly;
+    final selectedCount = _selectedKeys.length;
+    final isPartial =
+        touchFiles && files.isNotEmpty && selectedCount < files.length;
+    final canConfirm = !touchFiles || files.isEmpty || selectedCount > 0;
+
+    // 按仓库分组（保序），多仓库时渲染分组头与仓库级三态复选框。
+    final grouped = <String, List<RollbackFileChange>>{};
+    for (final f in files) {
+      (grouped[f.repoRoot] ??= []).add(f);
+    }
+    final multiRepo = grouped.length > 1;
+    final skippedTotal = preview.skippedFiles.values.fold<int>(
+      0,
+      (sum, list) => sum + list.length,
+    );
 
     Widget pill(String text, {Color? color}) {
       final c = color ?? muted;
@@ -408,11 +512,16 @@ class _RollbackPreviewSheetState extends State<_RollbackPreviewSheet> {
     }
 
     final consequence = switch (_mode) {
+      AgentRollbackMode.filesAndMessages when isPartial =>
+        '之后的 ${widget.messages} 条消息会被删除，仅还原勾选的 $selectedCount 个文件；'
+            '未勾选文件保留当前改动，并会自动提醒智能体重新读取确认。',
       AgentRollbackMode.filesAndMessages =>
         '之后的 ${widget.messages} 条消息会被删除，文件还原到这个检查点。',
       AgentRollbackMode.filesOnly => '对话保留；会自动告诉智能体"文件已还原"，避免它以为之前的修改还在。',
       AgentRollbackMode.messagesOnly =>
-        '只删除之后的 ${widget.messages} 条消息，文件保持现状；会提醒智能体先重新读取文件。',
+        preview.conversationOnly
+            ? '仅删除之后的 ${widget.messages} 条消息（该区间未修改工作区文件）。'
+            : '只删除之后的 ${widget.messages} 条消息，文件保持现状；会提醒智能体先重新读取文件。',
     };
 
     return SafeArea(
@@ -457,38 +566,69 @@ class _RollbackPreviewSheetState extends State<_RollbackPreviewSheet> {
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  pill('${files.length} 个文件', color: cs.primary),
+                  if (preview.conversationOnly)
+                    pill('仅对话锚点', color: cs.primary)
+                  else
+                    pill(
+                      isPartial
+                          ? '已选 $selectedCount/${files.length} 个文件'
+                          : '${files.length} 个文件',
+                      color: cs.primary,
+                    ),
                   pill('${widget.messages} 条消息'),
-                  pill('回滚前自动保存', color: const Color(0xFF16A34A)),
+                  if (!preview.conversationOnly)
+                    pill('回滚前自动保存', color: const Color(0xFF16A34A)),
                 ],
               ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<AgentRollbackMode>(
-                  showSelectedIcon: false,
-                  style: SegmentedButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    textStyle: theme.textTheme.labelMedium,
+              if (!preview.conversationOnly) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<AgentRollbackMode>(
+                    showSelectedIcon: false,
+                    style: SegmentedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      textStyle: theme.textTheme.labelMedium,
+                    ),
+                    segments: const [
+                      ButtonSegment(
+                        value: AgentRollbackMode.filesAndMessages,
+                        label: Text('文件 + 对话'),
+                      ),
+                      ButtonSegment(
+                        value: AgentRollbackMode.filesOnly,
+                        label: Text('仅文件'),
+                      ),
+                      ButtonSegment(
+                        value: AgentRollbackMode.messagesOnly,
+                        label: Text('仅对话'),
+                      ),
+                    ],
+                    selected: {_mode},
+                    onSelectionChanged: (s) => setState(() => _mode = s.first),
                   ),
-                  segments: const [
-                    ButtonSegment(
-                      value: AgentRollbackMode.filesAndMessages,
-                      label: Text('文件 + 对话'),
-                    ),
-                    ButtonSegment(
-                      value: AgentRollbackMode.filesOnly,
-                      label: Text('仅文件'),
-                    ),
-                    ButtonSegment(
-                      value: AgentRollbackMode.messagesOnly,
-                      label: Text('仅对话'),
-                    ),
-                  ],
-                  selected: {_mode},
-                  onSelectionChanged: (s) => setState(() => _mode = s.first),
                 ),
-              ),
+              ],
+              if (touchFiles && preview.driftedRepos.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                _WarningBanner(
+                  text:
+                      '仓库 ${preview.driftedRepos.join('、')} 在检查点之后发生过提交或切换分支，'
+                      '回滚仅还原工作区文件内容，不会移动 HEAD。',
+                ),
+              ],
+              if (touchFiles &&
+                  (preview.truncatedRepos.isNotEmpty || skippedTotal > 0)) ...[
+                const SizedBox(height: 8),
+                Text(
+                  [
+                    if (skippedTotal > 0)
+                      '已保护 $skippedTotal 个超 10MB 未跟踪大文件（回滚不会删除）',
+                    if (preview.truncatedRepos.isNotEmpty) '部分仓库改动超过预览上限，已截断展示',
+                  ].join(' · '),
+                  style: theme.textTheme.labelSmall?.copyWith(color: muted),
+                ),
+              ],
               const SizedBox(height: 10),
               if (touchFiles) ...[
                 if (files.isEmpty)
@@ -499,19 +639,71 @@ class _RollbackPreviewSheetState extends State<_RollbackPreviewSheet> {
                       style: theme.textTheme.bodySmall?.copyWith(color: muted),
                     ),
                   )
-                else
-                  Flexible(
-                    child: ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: files.length,
-                      itemBuilder: (context, i) => _FileRow(
-                        file: files[i],
-                        loadDiff: widget.loadDiff,
-                        showRepo:
-                            files.map((f) => f.repoRoot).toSet().length > 1,
+                else ...[
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: Checkbox(
+                          tristate: true,
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          value: selectedCount == files.length
+                              ? true
+                              : selectedCount == 0
+                              ? false
+                              : null,
+                          onChanged: (_) => _toggleAll(),
+                        ),
                       ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '全选（$selectedCount/${files.length}）',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: muted,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final entry in grouped.entries) ...[
+                          if (multiRepo)
+                            _RepoGroupHeader(
+                              repoName: entry.value.first.repoName.isNotEmpty
+                                  ? entry.value.first.repoName
+                                  : entry.key,
+                              selectedCount: entry.value
+                                  .where(
+                                    (f) => _selectedKeys.contains(
+                                      _fileSelectionKey(f),
+                                    ),
+                                  )
+                                  .length,
+                              totalCount: entry.value.length,
+                              onToggle: () => _toggleGroup(entry.value),
+                            ),
+                          for (final file in entry.value)
+                            _FileRow(
+                              file: file,
+                              selected: _selectedKeys.contains(
+                                _fileSelectionKey(file),
+                              ),
+                              onToggle: () => _toggleFile(file),
+                              loadDiff: widget.loadDiff,
+                              indented: multiRepo,
+                            ),
+                        ],
+                      ],
                     ),
                   ),
+                ],
               ],
               const SizedBox(height: 8),
               Container(
@@ -547,14 +739,18 @@ class _RollbackPreviewSheetState extends State<_RollbackPreviewSheet> {
                   Expanded(
                     flex: 2,
                     child: FilledButton(
-                      onPressed: () => Navigator.of(context).pop(_mode),
+                      onPressed: canConfirm
+                          ? () => Navigator.of(context).pop(_buildSelection())
+                          : null,
                       child: Text(switch ((touchFiles, touchMessages)) {
                         (true, true) =>
                           files.isEmpty
                               ? '回滚对话与文件'
+                              : isPartial
+                              ? '回滚对话与 $selectedCount 个文件'
                               : '回滚对话与 ${files.length} 个文件',
                         (true, false) =>
-                          files.isEmpty ? '回滚文件' : '回滚 ${files.length} 个文件',
+                          files.isEmpty ? '回滚文件' : '回滚 $selectedCount 个文件',
                         _ => '回滚对话',
                       }),
                     ),
@@ -569,16 +765,129 @@ class _RollbackPreviewSheetState extends State<_RollbackPreviewSheet> {
   }
 }
 
+class _WarningBanner extends StatelessWidget {
+  const _WarningBanner({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    const accent = Color(0xFFB45309);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFEF3C7),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: Icon(LucideIcons.triangleAlert, size: 14, color: accent),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 11.5,
+                height: 1.4,
+                color: accent,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RepoGroupHeader extends StatelessWidget {
+  const _RepoGroupHeader({
+    required this.repoName,
+    required this.selectedCount,
+    required this.totalCount,
+    required this.onToggle,
+  });
+
+  final String repoName;
+  final int selectedCount;
+  final int totalCount;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return InkWell(
+      onTap: onToggle,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 2),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: Checkbox(
+                tristate: true,
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                value: selectedCount == totalCount
+                    ? true
+                    : selectedCount == 0
+                    ? false
+                    : null,
+                onChanged: (_) => onToggle(),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(
+              LucideIcons.gitBranch,
+              size: 12,
+              color: cs.onSurface.withValues(alpha: 0.6),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                repoName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            Text(
+              '$selectedCount/$totalCount',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: cs.onSurface.withValues(alpha: 0.5),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _FileRow extends StatelessWidget {
   const _FileRow({
     required this.file,
+    required this.selected,
+    required this.onToggle,
     required this.loadDiff,
-    this.showRepo = false,
+    this.indented = false,
   });
 
   final RollbackFileChange file;
+  final bool selected;
+  final VoidCallback onToggle;
   final Future<String> Function(RollbackFileChange file) loadDiff;
-  final bool showRepo;
+  final bool indented;
 
   @override
   Widget build(BuildContext context) {
@@ -588,69 +897,96 @@ class _FileRow extends StatelessWidget {
       RollbackFileKind.modified => ('M', Colors.orange, '回滚将还原'),
       RollbackFileKind.deleted => ('D', Colors.red, '回滚将恢复'),
     };
-    return InkWell(
-      onTap: () => _showDiff(context),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Row(
-          children: [
-            Container(
-              width: 18,
-              height: 18,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Text(
-                badge,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: color,
-                  fontWeight: FontWeight.bold,
+    return Padding(
+      padding: EdgeInsets.only(left: indented ? 16 : 0),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 24,
+            height: 24,
+            child: Checkbox(
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              value: selected,
+              onChanged: (_) => onToggle(),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: InkWell(
+              onTap: () => _showDiff(context),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 18,
+                      height: 18,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: color.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        badge,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: color,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        file.path,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: selected
+                              ? null
+                              : theme.colorScheme.onSurface.withValues(
+                                  alpha: 0.45,
+                                ),
+                        ),
+                      ),
+                    ),
+                    if (file.insertions != null || file.deletions != null) ...[
+                      const SizedBox(width: 8),
+                      if ((file.insertions ?? 0) > 0)
+                        Text(
+                          '+${file.insertions}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: Colors.green,
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                      if ((file.insertions ?? 0) > 0 &&
+                          (file.deletions ?? 0) > 0)
+                        const SizedBox(width: 4),
+                      if ((file.deletions ?? 0) > 0)
+                        Text(
+                          '-${file.deletions}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: Colors.red,
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                    ],
+                    const SizedBox(width: 8),
+                    Text(
+                      action,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurface.withValues(
+                          alpha: 0.5,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                showRepo && file.repoName.isNotEmpty
-                    ? '${file.repoName}/${file.path}'
-                    : file.path,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall,
-              ),
-            ),
-            if (file.insertions != null || file.deletions != null) ...[
-              const SizedBox(width: 8),
-              if ((file.insertions ?? 0) > 0)
-                Text(
-                  '+${file.insertions}',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: Colors.green,
-                    fontFamily: 'monospace',
-                  ),
-                ),
-              if ((file.insertions ?? 0) > 0 && (file.deletions ?? 0) > 0)
-                const SizedBox(width: 4),
-              if ((file.deletions ?? 0) > 0)
-                Text(
-                  '-${file.deletions}',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: Colors.red,
-                    fontFamily: 'monospace',
-                  ),
-                ),
-            ],
-            const SizedBox(width: 8),
-            Text(
-              action,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -681,7 +1017,7 @@ class _FileRow extends StatelessWidget {
               }
               final diff = snapshot.data!.trim();
               if (diff.isEmpty) {
-                return const Text('（检查点之后新增的未跟踪文件，回滚将直接删除，无逐行 diff）');
+                return const Text('（无可展示的文本差异）');
               }
               return SingleChildScrollView(
                 child: SingleChildScrollView(

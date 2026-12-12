@@ -5,7 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:aetherlink_flutter/app/di/agent_checkpoint_access.dart'
     show agentCheckpointBackendProvider;
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
+import 'package:aetherlink_flutter/features/agent/application/checkpoint_stats_provider.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_event_store.dart';
+import 'package:aetherlink_flutter/features/agent/application/engine/agent_llm_client.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_subagent.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/compaction/agent_microcompact.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_backend.dart';
@@ -16,8 +18,84 @@ import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
 /// 回滚范围：仅对话、仅工作区文件，或两者一起回到检查点。
 enum AgentRollbackMode { messagesOnly, filesOnly, filesAndMessages }
 
-/// 任务检查点与回滚：每条用户消息前落检查点、回滚预览/执行、
-/// 任务级串行锁、代际令牌防幽灵回写、截断后白名单清理僵尸 ref。
+/// 跨轮回滚基线解析结果（供预览、单文件 diff 与执行回滚共用）。
+typedef EffectiveRollbackTargets = ({
+  Map<String, String> commits,
+  Map<String, String> headCommits,
+  Map<String, List<String>> skippedFiles,
+});
+
+/// 跨轮回滚基线解析（方案 §4.3）：
+/// 扫描区间 `[checkpoint.seq, 最新]` 内所有检查点，对每个曾被智能体触达过的仓库，
+/// 取区间内**最早一次**写前快照作为回滚目标。
+/// - 区间内从未触达过的仓库不会出现在结果中，绝不误覆盖用户本轮前在其他仓库的手改代码；
+/// - 历史全量检查点已包含全部仓库，自动退化为直接使用 `checkpoint.commits`，完全向后兼容。
+EffectiveRollbackTargets resolveEffectiveRollbackTargets(
+  List<AgentEvent> events,
+  CheckpointEvent checkpoint,
+) {
+  final ckpts = [
+    for (final e in events)
+      if (e is CheckpointEvent && e.seq >= checkpoint.seq) e,
+  ]..sort((a, b) => a.seq.compareTo(b.seq));
+
+  if (!ckpts.any((c) => c.id == checkpoint.id)) {
+    ckpts
+      ..add(checkpoint)
+      ..sort((a, b) => a.seq.compareTo(b.seq));
+  }
+
+  final commits = <String, String>{};
+  final headCommits = <String, String>{};
+  final skippedFiles = <String, List<String>>{};
+
+  for (final ckpt in ckpts) {
+    for (final MapEntry(key: repo, value: sha) in ckpt.commits.entries) {
+      if (sha.isEmpty || commits.containsKey(repo)) continue;
+      commits[repo] = sha;
+      final head = ckpt.headCommits[repo];
+      if (head != null && head.isNotEmpty) {
+        headCommits[repo] = head;
+      }
+      final skipped = ckpt.skippedFiles[repo];
+      if (skipped != null && skipped.isNotEmpty) {
+        skippedFiles[repo] = List<String>.unmodifiable(skipped);
+      }
+    }
+  }
+
+  return (
+    commits: commits,
+    headCommits: headCommits,
+    skippedFiles: skippedFiles,
+  );
+}
+
+/// 收集任务事件流中各仓库**最近一次**快照 commit（供快照 `previous` / 安全快照
+/// `latestCommits` 最大化 `SAME` 树复用）。
+Map<String, String> latestCheckpointCommitsByRepo(
+  List<AgentEvent> events, {
+  String? excludeEventId,
+}) {
+  final ckpts = [
+    for (final e in events)
+      if (e is CheckpointEvent && e.id != excludeEventId) e,
+  ]..sort((a, b) => a.seq.compareTo(b.seq));
+
+  final latest = <String, String>{};
+  for (final ckpt in ckpts) {
+    for (final MapEntry(key: repo, value: sha) in ckpt.commits.entries) {
+      if (sha.isNotEmpty) latest[repo] = sha;
+    }
+  }
+  return latest;
+}
+
+/// 任务检查点与回滚服务（阶段 2 Lazy-on-Mutation）：
+/// - 发消息仅落轻量对话锚点（0 次 git exec）；
+/// - 首次工作区写工具前按 [ToolCheckpointScope] 单仓/全仓按需补拍，同轮跨仓增量合并；
+/// - 任务级串行锁 + 代际令牌 + 真取消，杜绝 index.lock 冲突与截断后幽灵回写；
+/// - 跨轮回滚向后取区间最早写前快照，支持多仓/文件选择性回滚与部分回滚防幻觉提示。
 class AgentCheckpointService {
   AgentCheckpointService({
     Ref? ref,
@@ -47,7 +125,10 @@ class AgentCheckpointService {
   AgentCheckpointBackend get _backend =>
       _backendOverride ?? _ref!.read(agentCheckpointBackendProvider);
 
-  /// 检查点不可用的提示每个任务只出一次（避免每条消息刷屏）。
+  static const String kSafetyRollbackLabel = '回滚前自动快照';
+  static const String kPartialRollbackSafetyLabel = '回滚中断前安全快照';
+
+  /// 检查点不可用的提示每个任务只出一次（避免刷屏）。
   final Set<String> _hintShown = {};
 
   /// 仓库超限截断提示每个任务只出一次。
@@ -62,10 +143,10 @@ class AgentCheckpointService {
   /// 当前在途快照的真取消信号（直连 backend.exec 的 cancelSignal 杀底层进程）。
   final Map<String, Completer<void>> _cancelSignals = {};
 
-  /// 进行中的后台快照 future（引擎在首次写操作前等待它落地）。
-  final Map<String, Future<void>> _pendingFills = {};
+  /// 当前任务本轮的活跃检查点锚点（按需写前增量合并目标）。
+  final Map<String, CheckpointEvent> _activeTurnAnchors = {};
 
-  /// 正在补写快照的检查点事件 id（UI 据此区分「快照中」与「快照中断」）。
+  /// 正在补拍快照的检查点事件 id（同步镜像到响应式 Provider）。
   final Set<String> _filling = {};
 
   /// 等快照最多这么久；超时时主动取消底层进程并继续执行，不让任务卡死。
@@ -73,6 +154,22 @@ class AgentCheckpointService {
 
   bool isSnapshotting(String checkpointEventId) =>
       _filling.contains(checkpointEventId);
+
+  void _markSnapshotting(String checkpointEventId) {
+    if (_filling.add(checkpointEventId)) {
+      _ref
+          ?.read(agentSnapshottingCheckpointsProvider.notifier)
+          .add(checkpointEventId);
+    }
+  }
+
+  void _unmarkSnapshotting(String checkpointEventId) {
+    if (_filling.remove(checkpointEventId)) {
+      _ref
+          ?.read(agentSnapshottingCheckpointsProvider.notifier)
+          .remove(checkpointEventId);
+    }
+  }
 
   int _generationOf(String taskId) => _generations[taskId] ?? 0;
 
@@ -98,136 +195,190 @@ class AgentCheckpointService {
     return next;
   }
 
-  /// 引擎执行写操作 / 派发非只读子代理前调用：等本任务进行中的检查点快照落地。
-  Future<void> awaitPendingSnapshot(String taskId) async {
-    final pending = _pendingFills[taskId];
-    if (pending == null) return;
+  /// 每条用户消息落地前仅落一条轻量对话锚点（`conversationOnly: true`，0 次 git exec）。
+  /// 若本轮始终只读或只调非工作区工具，全程不启动 git；首次触发工作区写工具时
+  /// 由 [ensureSnapshotForTool] 按目标仓库按需补拍并原位升级该锚点。
+  Future<CheckpointEvent?> checkpoint(AgentTask task, String label) async {
     try {
-      await pending.timeout(_snapshotWaitTimeout);
+      final anchor = await _store().appendCheckpoint(
+        task.id,
+        commits: const {},
+        conversationOnly: true,
+        label: label,
+      );
+      _activeTurnAnchors[task.id] = anchor;
+      return anchor;
+    } catch (e) {
+      if (_hintShown.add(task.id)) {
+        await _store().appendStatusChange(task.id, '检查点锚点创建失败：$e');
+      }
+      return null;
+    }
+  }
+
+  /// 引擎执行本地工作区写工具或派发非只读子代理前调用：
+  /// 按 [scope] 检查本轮当前锚点是否已覆盖目标仓库，仅对缺失仓库拍写前快照并合并。
+  Future<void> ensureSnapshotForTool(
+    AgentTask task,
+    AgentToolCallRequest call,
+    ToolCheckpointScope scope,
+  ) async {
+    if (scope.kind == ToolCheckpointScopeKind.none) return;
+    final generation = _generationOf(task.id);
+    final op = _serialized(
+      task.id,
+      () => _ensureSnapshotSerialized(task, scope, generation),
+    );
+    try {
+      await op.timeout(_snapshotWaitTimeout);
     } on TimeoutException {
       // 主动终止底层 git 进程并推进代际，避免后台进程与后续写工具并发抢锁或幽灵回写。
-      _bumpGenerationAndCancel(taskId);
+      _bumpGenerationAndCancel(task.id);
       try {
         await _store().appendStatusChange(
-          taskId,
+          task.id,
           '检查点快照超过 ${_snapshotWaitTimeout.inSeconds} 秒未完成，已中止快照并继续执行'
-          '（这个检查点不可用）',
+          '（本次未纳入文件快照，仍可回滚对话）',
         );
       } catch (_) {}
     } catch (_) {
-      // 快照失败已在补写里降级处理，这里不再阻断任务。
+      // 快照失败已在内部降级提示，不阻断工具执行。
     }
   }
 
-  /// 每条用户消息落地前先落空 commits 的占位检查点（毫秒级），耗时的批量
-  /// git 快照挂进同任务串行队列后台补写。
-  Future<void> checkpoint(AgentTask task, String label) async {
-    final CheckpointEvent placeholder;
-    try {
-      placeholder = await _store().appendCheckpoint(
-        task.id,
-        commits: const {},
-        label: label,
-      );
-    } catch (e) {
-      if (_hintShown.add(task.id)) {
-        await _store().appendStatusChange(task.id, '检查点创建失败：$e');
-      }
-      return;
-    }
-    final generation = _generationOf(task.id);
-    _filling.add(placeholder.id);
-    final fill =
-        _serialized(
-          task.id,
-          () => _fillCheckpoint(task, placeholder, generation),
-        ).whenComplete(() {
-          _filling.remove(placeholder.id);
-        });
-    _pendingFills[task.id] = fill;
-    unawaited(
-      fill.whenComplete(() {
-        if (identical(_pendingFills[task.id], fill)) {
-          _pendingFills.remove(task.id);
-        }
-      }),
-    );
-  }
-
-  /// 后台补写占位检查点的 git 快照结果（受代际令牌保护，绝不在截断后幽灵回写）。
-  Future<void> _fillCheckpoint(
+  Future<void> _ensureSnapshotSerialized(
     AgentTask task,
-    CheckpointEvent event,
+    ToolCheckpointScope scope,
     int generation,
   ) async {
     if (generation != _generationOf(task.id)) return;
+    final events = await _store().getEvents(task.id);
+    if (generation != _generationOf(task.id)) return;
+
+    final anchor = await _findOrCreateTurnAnchor(task, events);
+    if (anchor == null || generation != _generationOf(task.id)) return;
+
+    // 兼容旧单仓空键全量快照：已拍全量无需重复补拍。
+    if (anchor.commits.containsKey('')) return;
+
+    final alreadySnapshotted = {
+      for (final root in anchor.commits.keys)
+        if (root.isNotEmpty) root,
+    };
+
     final cancel = Completer<void>();
     _cancelSignals[task.id] = cancel;
+    // 命中 alreadySnapshotted 时后端 0 次 exec 毫秒返回，延迟 80ms 再通知 UI
+    // 进入「快照中」，避免同轮连续编辑已拍仓库时时间线卡片闪烁重建。
+    final uiTimer = Timer(
+      const Duration(milliseconds: 80),
+      () => _markSnapshotting(anchor.id),
+    );
     try {
-      var previous = const <String, String>{};
-      try {
-        previous =
-            (await _store().getEvents(task.id))
-                .whereType<CheckpointEvent>()
-                .where((e) => e.id != event.id && e.commits.isNotEmpty)
-                .lastOrNull
-                ?.commits ??
-            const {};
-      } catch (_) {}
-      if (generation != _generationOf(task.id)) return;
-
+      final previous = latestCheckpointCommitsByRepo(
+        events,
+        excludeEventId: anchor.id,
+      );
       final result = await _backend.createCheckpoint(
         taskId: task.id,
         workspaceId: task.workspaceId.isEmpty ? null : task.workspaceId,
         previous: previous,
+        targetPaths: scope.kind == ToolCheckpointScopeKind.paths
+            ? scope.targetPaths
+            : null,
+        alreadySnapshottedRepos: alreadySnapshotted,
         cancelSignal: cancel.future,
       );
       if (generation != _generationOf(task.id)) return;
 
       if (result.commits != null) {
-        await _store().updateCheckpoint(
-          task.id,
-          event,
-          commits: result.commits!,
-        );
+        if (result.commits!.isNotEmpty) {
+          final mergedCommits = {...anchor.commits, ...result.commits!};
+          final mergedHeads = {...anchor.headCommits, ...result.headCommits};
+          final mergedSkipped = <String, List<String>>{
+            ...anchor.skippedFiles,
+            ...result.skippedFiles,
+          };
+          final updated = await _store().updateCheckpoint(
+            task.id,
+            anchor,
+            commits: mergedCommits,
+            headCommits: mergedHeads,
+            skippedFiles: mergedSkipped,
+            conversationOnly: false,
+          );
+          _activeTurnAnchors[task.id] = updated;
+        }
         if (result.reposTruncated && _truncatedHintShown.add(task.id)) {
           await _store().appendStatusChange(
             task.id,
-            '工作区 git 仓库数超过上限，仅纳入前 ${result.commits!.length} 个仓库做检查点保护',
+            '工作区 git 仓库数超过上限，部分仓库未能纳入文件检查点保护',
           );
         }
         return;
       }
-      final hint = _hintShown.add(task.id)
-          ? '检查点不可用：${result.unavailableReason}'
-          : null;
-      await _degradeCheckpoint(task.id, event, hint, generation);
+
+      if (result.unavailableReason != null && _hintShown.add(task.id)) {
+        await _store().appendStatusChange(
+          task.id,
+          '文件检查点不可用：${result.unavailableReason}（仍支持回滚对话）',
+        );
+      }
     } catch (e) {
       if (generation != _generationOf(task.id)) return;
-      final hint = _hintShown.add(task.id) ? '检查点创建失败：$e' : null;
-      await _degradeCheckpoint(task.id, event, hint, generation);
+      if (_hintShown.add(task.id)) {
+        await _store().appendStatusChange(task.id, '文件检查点创建失败：$e（仍支持回滚对话）');
+      }
     } finally {
+      uiTimer.cancel();
+      _unmarkSnapshotting(anchor.id);
       if (identical(_cancelSignals[task.id], cancel)) {
         _cancelSignals.remove(task.id);
       }
     }
   }
 
-  /// 占位检查点降级：首次带原因原位改写为状态行；提示出过后静默移除。
-  Future<void> _degradeCheckpoint(
-    String taskId,
-    CheckpointEvent event,
-    String? hint,
-    int generation,
+  bool _isSafetySnapshot(CheckpointEvent e) =>
+      e.label == kSafetyRollbackLabel || e.label == kPartialRollbackSafetyLabel;
+
+  Future<CheckpointEvent?> _findOrCreateTurnAnchor(
+    AgentTask task,
+    List<AgentEvent> events,
   ) async {
-    if (generation != _generationOf(taskId)) return;
-    try {
-      if (hint != null) {
-        await _store().replaceCheckpointWithStatus(taskId, event, hint);
-      } else {
-        await _store().removeEvent(taskId, event);
+    final cached = _activeTurnAnchors[task.id];
+    if (cached != null) {
+      final fresh = events
+          .whereType<CheckpointEvent>()
+          .where((e) => e.id == cached.id)
+          .firstOrNull;
+      if (fresh != null) {
+        _activeTurnAnchors[task.id] = fresh;
+        return fresh;
       }
-    } catch (_) {}
+      _activeTurnAnchors.remove(task.id);
+    }
+
+    // App 重启续跑兜底：取最后一条用户消息之前最近一条常规检查点锚点。
+    final ordered = [...events]..sort((a, b) => a.seq.compareTo(b.seq));
+    final lastUserIdx = ordered.lastIndexWhere((e) => e is UserMessageEvent);
+    final scanEnd = lastUserIdx >= 0 ? lastUserIdx : ordered.length - 1;
+    for (var i = scanEnd; i >= 0; i--) {
+      final e = ordered[i];
+      if (e is CheckpointEvent && !_isSafetySnapshot(e)) {
+        _activeTurnAnchors[task.id] = e;
+        return e;
+      }
+      if (i < scanEnd && e is UserMessageEvent) break;
+    }
+
+    final created = await _store().appendCheckpoint(
+      task.id,
+      commits: const {},
+      conversationOnly: true,
+      label: task.title,
+    );
+    _activeTurnAnchors[task.id] = created;
+    return created;
   }
 
   List<String> _findRunningChildren(String parentTaskId) {
@@ -242,11 +393,13 @@ class AgentCheckpointService {
   }
 
   /// 回滚到检查点：仅限非运行态；先终止在途快照并进入同任务串行队列。
-  /// 若工作区还原阶段部分失败，仍将已拍好的安全快照落库，确保用户可一键恢复。
+  /// 支持多仓/单文件选择性回滚；若工作区还原阶段部分失败，仍将已拍好的安全快照落库。
   Future<AgentRollbackResult?> rollbackToCheckpoint(
     AgentTask task,
     CheckpointEvent checkpoint, {
     AgentRollbackMode mode = AgentRollbackMode.filesAndMessages,
+    Map<String, List<String>>? selectedFilesByRepo,
+    bool isPartialFileSelection = false,
     Future<void>? cancelSignal,
   }) async {
     if (_isRunning(task.id)) {
@@ -262,37 +415,41 @@ class AgentCheckpointService {
     return _serialized(task.id, () async {
       final workspaceId = task.workspaceId.isEmpty ? null : task.workspaceId;
       final eventsBefore = await _store().getEvents(task.id);
-      final latestCommits =
-          eventsBefore
-              .whereType<CheckpointEvent>()
-              .where((e) => e.commits.isNotEmpty)
-              .lastOrNull
-              ?.commits ??
-          const <String, String>{};
+      final targets = resolveEffectiveRollbackTargets(eventsBefore, checkpoint);
+      final latestCommits = latestCheckpointCommitsByRepo(eventsBefore);
+
+      if (mode == AgentRollbackMode.filesOnly && targets.commits.isEmpty) {
+        throw StateError('该检查点之后没有工作区文件快照，仅支持回滚对话');
+      }
+
+      final effectiveMode =
+          targets.commits.isEmpty && mode == AgentRollbackMode.filesAndMessages
+          ? AgentRollbackMode.messagesOnly
+          : mode;
 
       AgentRollbackResult? result;
-      if (mode != AgentRollbackMode.messagesOnly) {
+      if (effectiveMode != AgentRollbackMode.messagesOnly) {
         try {
           result = await _backend.rollback(
             taskId: task.id,
             workspaceId: workspaceId,
-            commits: checkpoint.commits,
+            commits: targets.commits,
             latestCommits: latestCommits,
+            skippedFiles: targets.skippedFiles,
+            selectedFilesByRepo: selectedFilesByRepo,
             cancelSignal: cancelSignal,
           );
         } on CheckpointRollbackPartialFailure catch (e) {
-          // 部分仓库已还原而其余失败：把第 1 阶段落好的安全快照落为事件，
-          // 用户可在 UI 直接一键回滚回中断前的原始状态。
           if (e.safetyCommits.isNotEmpty) {
             try {
               await _store().appendCheckpoint(
                 task.id,
                 commits: e.safetyCommits,
-                label: '回滚中断前安全快照',
+                label: kPartialRollbackSafetyLabel,
               );
               await _store().appendStatusChange(
                 task.id,
-                '${e.message}（已保存「回滚中断前安全快照」，可点击回滚恢复工作区）',
+                '${e.message}（已保存「$kPartialRollbackSafetyLabel」，可点击回滚恢复工作区）',
               );
             } catch (_) {}
           }
@@ -300,9 +457,7 @@ class AgentCheckpointService {
         }
       }
 
-      // 文件回滚成功后再截断对话（失败时对话保持原样）；保留检查点
-      // 事件本身作为锚点，之后追加的快照/状态事件从这里续增。
-      if (mode != AgentRollbackMode.filesOnly) {
+      if (effectiveMode != AgentRollbackMode.filesOnly) {
         final removed = [
           for (final e in eventsBefore)
             if (e.seq > checkpoint.seq) e,
@@ -312,6 +467,7 @@ class AgentCheckpointService {
             if (e.seq <= checkpoint.seq) e,
         ];
         await _store().truncateEventsAfter(task.id, checkpoint.seq);
+        _activeTurnAnchors.remove(task.id);
         await _cleanupTruncatedEvents(removed);
         await _pruneTruncatedRefs(
           taskId: task.id,
@@ -322,38 +478,43 @@ class AgentCheckpointService {
         );
       }
 
-      if (result != null) {
+      if (result != null && result.safetyCommits.isNotEmpty) {
         await _store().appendCheckpoint(
           task.id,
           commits: result.safetyCommits,
-          label: '回滚前自动快照',
+          headCommits: result.headCommits,
+          label: kSafetyRollbackLabel,
         );
       }
 
-      final ckpt = _checkpointSummary(checkpoint.commits);
+      final ckpt = _checkpointSummary(targets.commits);
       final fileNames = result == null
           ? ''
           : result.files.take(8).map((f) => f.path).join('、');
-      await _store().appendStatusChange(task.id, switch (mode) {
+      final partialHint = isPartialFileSelection
+          ? '\n${modelNoteMarker('用户把对话回滚到了更早的检查点，并只选择性还原了部分工作区文件${result == null || result.files.isEmpty ? '' : '（已还原：$fileNames${result.files.length > 8 ? ' 等' : ''}）'}，其余未勾选的文件仍保留回滚前的改动（可能包含被删对话里做过的修改）。继续之前先重新读取相关文件确认当前内容，不要凭记忆假设文件状态。')}'
+          : '';
+
+      await _store().appendStatusChange(task.id, switch (effectiveMode) {
         AgentRollbackMode.messagesOnly =>
-          '已回滚对话到检查点 $ckpt（工作区文件未变）\n'
-              '${modelNoteMarker('用户把对话回滚到了更早的检查点，之后的对话已删除，但工作区文件保持回滚前的样子，可能包含那段被删对话里做过的修改。继续之前先重新读取相关文件确认当前内容，不要凭记忆假设文件状态。')}',
+          targets.commits.isEmpty
+              ? '已回滚对话到检查点（该区间未修改工作区文件）'
+              : '已回滚对话到检查点 $ckpt（工作区文件未变）\n'
+                    '${modelNoteMarker('用户把对话回滚到了更早的检查点，之后的对话已删除，但工作区文件保持回滚前的样子，可能包含那段被删对话里做过的修改。继续之前先重新读取相关文件确认当前内容，不要凭记忆假设文件状态。')}',
         AgentRollbackMode.filesOnly =>
-          '已回滚工作区到检查点 $ckpt'
+          '已${isPartialFileSelection ? '选择性' : ''}回滚工作区到检查点 $ckpt'
               '${_fileSummary(result!.files)}'
               '（回滚前状态已保存为新检查点，可再回滚回来）\n'
-              '${modelNoteMarker('用户把工作区文件还原到了检查点 $ckpt（对话保留）。上面对话里你做过的文件修改${result.files.isEmpty ? '' : '（涉及：$fileNames${result.files.length > 8 ? ' 等' : ''}）'}已经不在了，继续之前先重新读取相关文件，不要假设之前的修改还在。')}',
+              '${modelNoteMarker('用户把工作区文件${isPartialFileSelection ? '（部分）' : ''}还原到了检查点 $ckpt（对话保留）。上面对话里你做过的文件修改${result.files.isEmpty ? '' : '（涉及：$fileNames${result.files.length > 8 ? ' 等' : ''}）'}已经不在了，继续之前先重新读取相关文件，不要假设之前的修改还在。')}',
         AgentRollbackMode.filesAndMessages =>
-          '已回滚对话与工作区到检查点 $ckpt'
+          '已回滚对话与${isPartialFileSelection ? '部分' : ''}工作区到检查点 $ckpt'
               '${_fileSummary(result!.files)}'
-              '（回滚前状态已保存为新检查点，可再回滚回来）',
+              '（回滚前状态已保存为新检查点，可再回滚回来）$partialHint',
       });
       return result;
     });
   }
 
-  /// 对话截断后按存活白名单清理僵尸 ref：保留所有存活检查点与刚落盘的
-  /// `safetyCommits` 引用的 commit，清理仅被已删除事件引用的 ref。
   Future<void> _pruneTruncatedRefs({
     required String taskId,
     required String? workspaceId,
@@ -392,8 +553,6 @@ class AgentCheckpointService {
     );
   }
 
-  /// 回滚截断后的级联清理：删除被截断工具事件的大输出落盘文件，
-  /// 以及由被截断 spawn_subagent 派生的隐藏子任务（含其事件流）。
   Future<void> _cleanupTruncatedEvents(List<AgentEvent> removed) async {
     final ref = _ref;
     final tasks = ref?.read(agentTasksProvider) ?? const <AgentTask>[];
@@ -412,32 +571,62 @@ class AgentCheckpointService {
     }
   }
 
-  /// 回滚预览：该检查点 vs 当前工作区会触达的文件清单（不改状态）。
-  Future<List<RollbackFileChange>> previewRollback(
+  /// 回滚预览：基于跨轮最早写前快照计算差异、HEAD 偏移与截断/跳过信息（不改状态）。
+  Future<AgentRollbackPreview> previewRollback(
     AgentTask task,
     CheckpointEvent checkpoint, {
     Future<void>? cancelSignal,
   }) => _serialized(task.id, () async {
+    final events = await _store().getEvents(task.id);
+    final targets = resolveEffectiveRollbackTargets(events, checkpoint);
+    if (targets.commits.isEmpty) {
+      return const AgentRollbackPreview(files: [], conversationOnly: true);
+    }
     final res = await _backend.previewRollback(
       workspaceId: task.workspaceId.isEmpty ? null : task.workspaceId,
-      commits: checkpoint.commits,
+      commits: targets.commits,
+      skippedFiles: targets.skippedFiles,
       cancelSignal: cancelSignal,
     );
-    return res.files;
+    final driftedRepos = <String>[];
+    for (final MapEntry(key: repo, value: baseHead)
+        in targets.headCommits.entries) {
+      final currentHead = res.headCommits[repo];
+      if (currentHead != null &&
+          currentHead.isNotEmpty &&
+          currentHead != baseHead) {
+        driftedRepos.add(_repoDisplayName(repo));
+      }
+    }
+    return AgentRollbackPreview(
+      files: res.files,
+      driftedRepos: driftedRepos,
+      truncatedRepos: res.truncatedRepos,
+      skippedFiles: targets.skippedFiles,
+      conversationOnly: false,
+    );
   });
 
-  /// 预览面板里单文件的文本 diff（检查点 vs 当前工作区）。
+  /// 预览面板里单文件的文本 diff（检查点 vs 当前工作区，含新增未跟踪文本预览）。
   Future<String> rollbackFileDiff(
     AgentTask task,
     CheckpointEvent checkpoint,
     RollbackFileChange file, {
     Future<void>? cancelSignal,
-  }) => _backend.loadFileDiff(
-    workspaceId: task.workspaceId.isEmpty ? null : task.workspaceId,
-    commits: checkpoint.commits,
-    file: file,
-    cancelSignal: cancelSignal,
-  );
+  }) async {
+    final events = await _store().getEvents(task.id);
+    final targets = resolveEffectiveRollbackTargets(events, checkpoint);
+    return _backend.loadFileDiff(
+      workspaceId: task.workspaceId.isEmpty ? null : task.workspaceId,
+      commits: targets.commits,
+      file: file,
+      cancelSignal: cancelSignal,
+    );
+  }
+
+  static String _repoDisplayName(String repoRoot) => repoRoot.contains('/')
+      ? repoRoot.substring(repoRoot.lastIndexOf('/') + 1)
+      : repoRoot;
 
   static String _fileSummary(List<RollbackFileChange> files) {
     if (files.isEmpty) return '';
@@ -446,8 +635,8 @@ class AgentCheckpointService {
     return '，还原 ${files.length} 个文件：$names$more';
   }
 
-  /// 检查点的短摘要：首个 commit 短哈希，多仓库时附仓库数。
   static String _checkpointSummary(Map<String, String> commits) {
+    if (commits.isEmpty) return '';
     final first = commits.values.firstOrNull ?? '';
     final short = first.length > 8 ? first.substring(0, 8) : first;
     return commits.length > 1 ? '$short 等 ${commits.length} 个仓库' : short;

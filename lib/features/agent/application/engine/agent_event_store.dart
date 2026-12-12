@@ -99,15 +99,21 @@ abstract class AgentEventStore {
   Future<CheckpointEvent> appendCheckpoint(
     String taskId, {
     required Map<String, String> commits,
+    Map<String, String> headCommits = const {},
+    Map<String, List<String>> skippedFiles = const {},
+    bool conversationOnly = false,
     String label = '',
   });
 
-  /// 检查点 commits 原位补写（id/seq 不变）：占位检查点先落库让用户
-  /// 消息立即显示，耗时的 git 快照完成后回填。
+  /// 检查点原位补写（id/seq 不变）：懒触发锚点在首次工作区写工具前
+  /// 按仓库增量补拍并升级。
   Future<CheckpointEvent> updateCheckpoint(
     String taskId,
     CheckpointEvent event, {
     required Map<String, String> commits,
+    Map<String, String>? headCommits,
+    Map<String, List<String>>? skippedFiles,
+    bool? conversationOnly,
   });
 
   /// 占位检查点快照失败/不可用时原位降级为状态行（沿用 id/seq），
@@ -161,8 +167,7 @@ class DriftAgentEventStore implements AgentEventStore {
     final prev = _seqLocks[taskId] ?? Future<void>.value();
     final next = prev.then((_) async {
       final cached = _seqCache[taskId];
-      final value =
-          cached != null ? cached + 1 : await _dao.maxSeq(taskId) + 1;
+      final value = cached != null ? cached + 1 : await _dao.maxSeq(taskId) + 1;
       _seqCache[taskId] = value;
       return value;
     });
@@ -414,6 +419,9 @@ class DriftAgentEventStore implements AgentEventStore {
   Future<CheckpointEvent> appendCheckpoint(
     String taskId, {
     required Map<String, String> commits,
+    Map<String, String> headCommits = const {},
+    Map<String, List<String>> skippedFiles = const {},
+    bool conversationOnly = false,
     String label = '',
   }) async {
     final event = CheckpointEvent(
@@ -421,6 +429,9 @@ class DriftAgentEventStore implements AgentEventStore {
       seq: await _nextSeq(taskId),
       at: DateTime.now(),
       commits: commits,
+      headCommits: headCommits,
+      skippedFiles: skippedFiles,
+      conversationOnly: conversationOnly,
       label: label,
     );
     await _dao.upsertEvents(taskId, [event]);
@@ -432,12 +443,18 @@ class DriftAgentEventStore implements AgentEventStore {
     String taskId,
     CheckpointEvent event, {
     required Map<String, String> commits,
+    Map<String, String>? headCommits,
+    Map<String, List<String>>? skippedFiles,
+    bool? conversationOnly,
   }) async {
     final updated = CheckpointEvent(
       id: event.id,
       seq: event.seq,
       at: event.at,
       commits: commits,
+      headCommits: headCommits ?? event.headCommits,
+      skippedFiles: skippedFiles ?? event.skippedFiles,
+      conversationOnly: conversationOnly ?? event.conversationOnly,
       label: event.label,
     );
     await _dao.upsertEvents(taskId, [updated]);

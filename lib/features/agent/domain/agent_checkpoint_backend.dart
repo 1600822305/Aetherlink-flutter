@@ -3,10 +3,17 @@ import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models
 /// 智能体检查点后端抽象（domain 层，零框架依赖）。
 abstract class AgentCheckpointBackend {
   /// 为指定任务的工作区拍一次批量快照（返回各仓库 root → commit）。
+  ///
+  /// - [targetPaths] 非空时仅按路径最长前缀匹配目标仓库按需拍快照；若存在路径
+  ///   无法匹配任何已知仓库则保守回退全量仓库。
+  /// - [alreadySnapshottedRepos] 为本轮检查点已拍过的仓库集合；目标仓库全部命中
+  ///   时直接返回空 commits（0 次 exec）。
   Future<AgentCheckpointResult> createCheckpoint({
     required String taskId,
     required String? workspaceId,
     Map<String, String> previous = const {},
+    List<String>? targetPaths,
+    Set<String> alreadySnapshottedRepos = const {},
     Future<void>? cancelSignal,
   });
 
@@ -27,6 +34,7 @@ abstract class AgentCheckpointBackend {
   });
 
   /// 执行回滚：第 1 步校验全部目标提交并拍安全快照；第 2 步仅还原有差异仓库。
+  /// [selectedFilesByRepo] 非空时仅还原选中的仓库与相对路径（选择性回滚）。
   /// 若第 2 步部分失败，抛出 [CheckpointRollbackPartialFailure] 并附带已落盘的
   /// `safetyCommits`，供服务层落为恢复锚点。
   Future<AgentRollbackResult> rollback({
@@ -35,6 +43,7 @@ abstract class AgentCheckpointBackend {
     required Map<String, String> commits,
     Map<String, String> latestCommits = const {},
     Map<String, List<String>> skippedFiles = const {},
+    Map<String, List<String>>? selectedFilesByRepo,
     Future<void>? cancelSignal,
   });
 

@@ -18,6 +18,7 @@ import 'package:aetherlink_flutter/app/di/skills_access.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_permission_rules.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_skill_visibility.dart';
+import 'package:aetherlink_flutter/features/agent/application/agent_tool_detail.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/context_breakdown.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_approval_registry.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_cancellation.dart';
@@ -32,6 +33,7 @@ import 'package:aetherlink_flutter/features/agent/application/engine/agent_subag
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_system_prompt.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_tool_executor.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/approval_gate.dart';
+import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_hooks.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_profile.dart';
@@ -1403,6 +1405,28 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
   bool isConcurrencySafe(AgentToolCallRequest call) {
     final route = _catalog.routes[call.name];
     return route != null && toolRouteIsReadOnly(route);
+  }
+
+  @override
+  ToolCheckpointScope checkpointScope(AgentToolCallRequest call) {
+    final route = _catalog.routes[call.name];
+    if (route == null) return const ToolCheckpointScope.none();
+    return switch (route) {
+      FileEditorToolRoute() || PptxToolRoute() || TerminalToolRoute() =>
+        resolveToolCheckpointScope(route.toolName, call.argsJson),
+      StdioToolRoute() => const ToolCheckpointScope.allRepos(),
+      KnowledgeToolRoute() ||
+      SettingsToolRoute() ||
+      BuiltinToolRoute() ||
+      SkillReadToolRoute() ||
+      McpToolsLoadToolRoute() ||
+      BridgeToolRoute() ||
+      WebSearchToolRoute() ||
+      MemorySearchToolRoute() ||
+      GenerateImageToolRoute() ||
+      GenerateVideoToolRoute() ||
+      RemoteToolRoute() => const ToolCheckpointScope.none(),
+    };
   }
 
   @override

@@ -28,7 +28,14 @@ import 'package:aetherlink_flutter/shared/services/mobile_background.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_live_text.dart';
 
 export 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart'
-    show AgentRollbackResult, RollbackFileChange, RollbackFileKind;
+    show
+        AgentRollbackPreview,
+        AgentRollbackResult,
+        CheckpointStats,
+        RollbackFileChange,
+        RollbackFileKind,
+        ToolCheckpointScope,
+        ToolCheckpointScopeKind;
 export 'package:aetherlink_flutter/features/agent/application/agent_checkpoint_service.dart'
     show AgentRollbackMode;
 
@@ -95,8 +102,14 @@ class AgentTaskRunner extends _$AgentTaskRunner {
       };
       _finishBackgroundTask(taskId);
     },
-    beforeMutatingTool: (parentTaskId) =>
-        _checkpoints.awaitPendingSnapshot(parentTaskId),
+    beforeMutatingTool: (parentTaskId, call, scope) async {
+      final parent = ref
+          .read(agentTasksProvider)
+          .where((t) => t.id == parentTaskId)
+          .firstOrNull;
+      if (parent == null) return;
+      await _checkpoints.ensureSnapshotForTool(parent, call, scope);
+    },
   );
 
   late final AgentManualCompactService _manualCompact =
@@ -359,20 +372,41 @@ class AgentTaskRunner extends _$AgentTaskRunner {
     AgentTask task,
     CheckpointEvent checkpoint, {
     AgentRollbackMode mode = AgentRollbackMode.filesAndMessages,
-  }) => _checkpoints.rollbackToCheckpoint(task, checkpoint, mode: mode);
+    Map<String, List<String>>? selectedFilesByRepo,
+    bool isPartialFileSelection = false,
+    Future<void>? cancelSignal,
+  }) => _checkpoints.rollbackToCheckpoint(
+    task,
+    checkpoint,
+    mode: mode,
+    selectedFilesByRepo: selectedFilesByRepo,
+    isPartialFileSelection: isPartialFileSelection,
+    cancelSignal: cancelSignal,
+  );
 
-  /// 回滚预览：该检查点 vs 当前工作区会触达的文件清单（不改状态）。
-  Future<List<RollbackFileChange>> previewRollback(
+  /// 回滚预览：该检查点 vs 当前工作区会触达的文件清单、HEAD 偏移与截断信息（不改状态）。
+  Future<AgentRollbackPreview> previewRollback(
     AgentTask task,
-    CheckpointEvent checkpoint,
-  ) => _checkpoints.previewRollback(task, checkpoint);
+    CheckpointEvent checkpoint, {
+    Future<void>? cancelSignal,
+  }) => _checkpoints.previewRollback(
+    task,
+    checkpoint,
+    cancelSignal: cancelSignal,
+  );
 
-  /// 预览面板里单文件的文本 diff（检查点 vs 当前工作区）。
+  /// 预览面板里单文件的文本 diff（检查点 vs 当前工作区，含新增未跟踪文本预览）。
   Future<String> rollbackFileDiff(
     AgentTask task,
     CheckpointEvent checkpoint,
-    RollbackFileChange file,
-  ) => _checkpoints.rollbackFileDiff(task, checkpoint, file);
+    RollbackFileChange file, {
+    Future<void>? cancelSignal,
+  }) => _checkpoints.rollbackFileDiff(
+    task,
+    checkpoint,
+    file,
+    cancelSignal: cancelSignal,
+  );
 
   /// 每条用户消息落地前都落检查点：详见 [AgentCheckpointService.checkpoint]。
   Future<void> _checkpoint(AgentTask task, String text) =>
@@ -622,8 +656,9 @@ class AgentTaskRunner extends _$AgentTaskRunner {
       onCompactionFailed: () =>
           ref.read(agentCompactionProgressProvider.notifier).finish(task.id),
       manualCompactSignal: () => _manualCompact.consumeSignal(task.id),
-      // 快照与 LLM 首轮并行，只在第一次写操作前等它落地。
-      beforeMutatingTool: () => _checkpoints.awaitPendingSnapshot(task.id),
+      // Lazy-on-Mutation：仅在首个本地工作区写工具前按 scope 单仓/全仓按需补拍。
+      beforeMutatingTool: (call, scope) =>
+          _checkpoints.ensureSnapshotForTool(task, call, scope),
     );
     // fileChanged hooks 的工作区文件 watcher：与本次运行同生命周期
     // （无配置时 start 内部不订阅）。

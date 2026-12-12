@@ -113,11 +113,10 @@ class UserQuestionEvent extends AgentEvent {
 UserMessageEvent? userQuestionAnswer(
   UserQuestionEvent question,
   Iterable<AgentEvent> events,
-) =>
-    events
-        .whereType<UserMessageEvent>()
-        .where((event) => event.replyToQuestionId == question.id)
-        .firstOrNull;
+) => events
+    .whereType<UserMessageEvent>()
+    .where((event) => event.replyToQuestionId == question.id)
+    .firstOrNull;
 
 UserQuestionEvent? latestPendingUserQuestion(Iterable<AgentEvent> events) {
   final list = events.toList();
@@ -258,21 +257,34 @@ class CompactionEvent extends AgentEvent {
   final bool revoked;
 }
 
-/// 检查点（初稿 §5.5 P2）：用户消息落地前对 git 工作区做的基线快照，
-/// 事件流上渲染为可「回滚」的标记行。仅 git 工作区产生。
+/// 检查点（初稿 §5.5 P2）：用户消息落地前落的锚点事件，
+/// 在本轮首次工作区写工具前按需补拍 git 快照；事件流上渲染为可「回滚」的标记行。
 class CheckpointEvent extends AgentEvent {
   const CheckpointEvent({
     required super.id,
     required super.seq,
     required super.at,
     required this.commits,
+    this.headCommits = const {},
+    this.skippedFiles = const {},
+    this.conversationOnly = false,
     this.label = '',
   });
 
   /// 仓库根 → 基线 commit 哈希（由 refs/aetherlink/checkpoints/… 保活，
-  /// 防 gc）。多仓库工作区每个仓库各一个快照；旧单仓库数据解码为
+  /// 防 gc）。多仓库工作区按需仅记录本轮触达的仓库；旧单仓库数据解码为
   /// `{'': commit}`——空键表示「回滚时从工作区根 rev-parse 解析仓库」。
   final Map<String, String> commits;
+
+  /// 仓库根 → 快照时的 HEAD commit 哈希（回滚预览用于检测分支/提交偏移）。
+  final Map<String, String> headCommits;
+
+  /// 仓库根 → 因超过大文件上限而被跳过的未跟踪相对路径列表（预览与回滚
+  /// 删除新增文件时同步排除，防止误删大文件）。
+  final Map<String, List<String>> skippedFiles;
+
+  /// true 表示仅对话锚点（Ask/Plan 或整轮未发生工作区写操作，0 次 git exec）。
+  final bool conversationOnly;
 
   /// 触发检查点的用户消息摘要（UI 标记行展示）。
   final String label;

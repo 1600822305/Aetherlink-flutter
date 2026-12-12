@@ -287,6 +287,9 @@ class InMemoryAgentEventStore implements AgentEventStore {
   Future<CheckpointEvent> appendCheckpoint(
     String taskId, {
     required Map<String, String> commits,
+    Map<String, String> headCommits = const {},
+    Map<String, List<String>> skippedFiles = const {},
+    bool conversationOnly = false,
     String label = '',
   }) async {
     final event = CheckpointEvent(
@@ -294,6 +297,9 @@ class InMemoryAgentEventStore implements AgentEventStore {
       seq: _nextSeq(taskId),
       at: DateTime.now(),
       commits: commits,
+      headCommits: headCommits,
+      skippedFiles: skippedFiles,
+      conversationOnly: conversationOnly,
       label: label,
     );
     _upsert(taskId, event);
@@ -305,12 +311,18 @@ class InMemoryAgentEventStore implements AgentEventStore {
     String taskId,
     CheckpointEvent event, {
     required Map<String, String> commits,
+    Map<String, String>? headCommits,
+    Map<String, List<String>>? skippedFiles,
+    bool? conversationOnly,
   }) async {
     final updated = CheckpointEvent(
       id: event.id,
       seq: event.seq,
       at: event.at,
       commits: commits,
+      headCommits: headCommits ?? event.headCommits,
+      skippedFiles: skippedFiles ?? event.skippedFiles,
+      conversationOnly: conversationOnly ?? event.conversationOnly,
       label: event.label,
     );
     _upsert(taskId, updated);
@@ -1651,11 +1663,7 @@ void main() {
     await engine.run(task, AgentCancellationToken());
 
     expect(gateway.last.status, AgentTaskStatus.done);
-    expect(
-      llm.seenModes.length,
-      6,
-      reason: '工具轮之后额度归零，后两次空 turn 仍能重试到 finish',
-    );
+    expect(llm.seenModes.length, 6, reason: '工具轮之后额度归零，后两次空 turn 仍能重试到 finish');
   });
 
   test('每轮都截断 → 自动续跑有界，耗尽后正常收尾不死循环', () async {

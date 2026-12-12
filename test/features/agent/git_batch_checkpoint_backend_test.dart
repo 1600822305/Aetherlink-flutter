@@ -337,6 +337,110 @@ void main() {
       expect(target.discoverCount, 0);
       expect(target.commands, hasLength(1));
     });
+
+    test('matchTargetRepos 支持相对路径、嵌套子仓最长前缀匹配、symlink 物理根归一化与越界兜底', () {
+      const repos = [
+        '/real/ws/repo-a',
+        '/real/ws/repo-a/sub-repo',
+        '/real/ws/repo-b',
+      ];
+
+      // 相对路径命中嵌套子仓（最长前缀）
+      expect(
+        GitBatchCheckpointBackend.matchTargetRepos(
+          repoRoots: repos,
+          workspaceRoot: '/link/ws',
+          physicalRoot: '/real/ws',
+          targetPaths: const ['repo-a/sub-repo/lib/x.dart'],
+        ),
+        ['/real/ws/repo-a/sub-repo'],
+      );
+
+      // 逻辑绝对路径经 symlink 归一化命中物理仓库根
+      expect(
+        GitBatchCheckpointBackend.matchTargetRepos(
+          repoRoots: repos,
+          workspaceRoot: '/link/ws',
+          physicalRoot: '/real/ws',
+          targetPaths: const ['/link/ws/repo-b/main.dart'],
+        ),
+        ['/real/ws/repo-b'],
+      );
+
+      // 任一路径落在已知仓库之外时返回 null（兜底全量仓库）
+      expect(
+        GitBatchCheckpointBackend.matchTargetRepos(
+          repoRoots: repos,
+          workspaceRoot: '/link/ws',
+          physicalRoot: '/real/ws',
+          targetPaths: const ['repo-a/a.dart', '/etc/hosts'],
+        ),
+        isNull,
+      );
+    });
+
+    test('单仓按需快照仅对匹配仓库发 1 次 exec；已拍仓命中时 0 次 exec', () async {
+      final target = _RecordingTarget(
+        workspaceId: 'ws-1',
+        workspaceRoot: '/ws',
+        repos: const ['/ws/repo-a', '/ws/repo-b', '/ws/repo-c'],
+        onExec: (cmd, _) async => const CheckpointExecResult(
+          stdout:
+              '${GitBatchCheckpointBackend.kRecordMagic}/ws/repo-b'
+              '${GitBatchCheckpointBackend.kFieldSep}OK:sha-b1\nHEAD:head-b1\n',
+          stderr: '',
+          exitCode: 0,
+        ),
+      );
+      final backend = GitBatchCheckpointBackend(
+        resolveTarget: (_) async => (target: target, unavailableReason: null),
+      );
+
+      final res1 = await backend.createCheckpoint(
+        taskId: 't1',
+        workspaceId: 'ws-1',
+        targetPaths: const ['repo-b/src/app.dart'],
+      );
+      expect(res1.commits, {'/ws/repo-b': 'sha-b1'});
+      expect(target.commands, hasLength(1));
+      expect(target.commands.single, contains('/ws/repo-b'));
+      expect(target.commands.single, isNot(contains('/ws/repo-a')));
+      expect(target.commands.single, isNot(contains('/ws/repo-c')));
+
+      // repo-b 已在本轮快照集合内：直接 0 次 exec 返回空 commits
+      final res2 = await backend.createCheckpoint(
+        taskId: 't1',
+        workspaceId: 'ws-1',
+        targetPaths: const ['repo-b/src/other.dart'],
+        alreadySnapshottedRepos: const {'/ws/repo-b'},
+      );
+      expect(res2.commits, isEmpty);
+      expect(target.commands, hasLength(1));
+    });
+
+    test('formatAddedFilePreview 正确格式化文本、超限截断与二进制提示', () {
+      expect(
+        GitBatchCheckpointBackend.formatAddedFilePreview(
+          path: 'bin/a.png',
+          stdout: 'BINARY',
+        ),
+        contains('二进制文件'),
+      );
+      final textPreview = GitBatchCheckpointBackend.formatAddedFilePreview(
+        path: 'lib/new.dart',
+        stdout: 'TEXT:12\nline1\nline2\n',
+      );
+      expect(textPreview, contains('--- /dev/null'));
+      expect(textPreview, contains('+++ b/lib/new.dart'));
+      expect(textPreview, contains('+line1\n+line2'));
+
+      final bigBody = List.generate(210, (i) => 'row-$i').join('\n');
+      final truncatedPreview = GitBatchCheckpointBackend.formatAddedFilePreview(
+        path: 'lib/big.txt',
+        stdout: 'TEXT:99999\n$bigBody',
+      );
+      expect(truncatedPreview, contains('仅展示前 200 行'));
+    });
   });
 
   group('真实 Git 仓库 POSIX 脚本端到端验证', () {
@@ -495,7 +599,85 @@ void main() {
         // 即使新增了文件，只读预览也对原 .git/objects/ 零写入！
         expect(countObjects(repoA), objCountBeforePreview);
 
-        // 6) 两阶段回滚：第 1 阶段预检+安全快照，第 2 阶段还原。
+        // 6) 两阶段回滚前先验证新增未跟踪文本/二进制文件预览命令！
+        File(
+          '${repoA.path}/added_bin.dat',
+        ).writeAsBytesSync([0, 1, 2, 0, 255, 65]);
+        final textPrevExec = await runSh(
+          GitBatchCheckpointBackend.buildAddedFilePreviewCommand(
+            'new_dir/sub/added.txt',
+          ),
+          cwd: repoA.path,
+        );
+        expect(textPrevExec.exitCode, 0, reason: '${textPrevExec.stderr}');
+        final formattedText = GitBatchCheckpointBackend.formatAddedFilePreview(
+          path: 'new_dir/sub/added.txt',
+          stdout: '${textPrevExec.stdout}',
+        );
+        expect(formattedText, contains('+++ b/new_dir/sub/added.txt'));
+        expect(formattedText, contains('+hello\n+world'));
+
+        final binPrevExec = await runSh(
+          GitBatchCheckpointBackend.buildAddedFilePreviewCommand(
+            'added_bin.dat',
+          ),
+          cwd: repoA.path,
+        );
+        expect(
+          GitBatchCheckpointBackend.formatAddedFilePreview(
+            path: 'added_bin.dat',
+            stdout: '${binPrevExec.stdout}',
+          ),
+          contains('二进制文件'),
+        );
+        File('${repoA.path}/added_bin.dat').deleteSync();
+
+        // 6.5) 验证选择性单文件回滚：仅勾选 new_dir/sub/added.txt，tracked.txt 保持修改态！
+        final selPreRes = await runSh(
+          GitBatchCheckpointBackend.buildRollbackPreflightAndSafetyCommand(
+            taskId: 'task-e2e',
+            repos: [(repoAPosix, snapA.commit!)],
+            latestCommits: {repoAPosix: snapA.commit!},
+            refTimestamp: '10015',
+            maxFileBytes: 1024,
+          ),
+        );
+        final selSafetyA =
+            GitBatchCheckpointBackend.parseRollbackPreflightOutput(
+              '${selPreRes.stdout}',
+            ).snapshots.single.commit!;
+        final selRestoreRes = await runSh(
+          GitBatchCheckpointBackend.buildBatchRestoreCommand(
+            repos: [(repoAPosix, snapA.commit!, selSafetyA)],
+            skippedFiles: {repoAPosix: snapA.skippedFiles},
+            selectedFilesByRepo: {
+              repoAPosix: const ['new_dir/sub/added.txt'],
+            },
+          ),
+        );
+        final selRestored = GitBatchCheckpointBackend.parseBatchRestoreOutput(
+          '${selRestoreRes.stdout}',
+        ).single;
+        expect(selRestored.error, isNull);
+        expect(selRestored.files.map((f) => f.path), ['new_dir/sub/added.txt']);
+        expect(
+          File('${repoA.path}/new_dir/sub/added.txt').existsSync(),
+          isFalse,
+        );
+        expect(Directory('${repoA.path}/new_dir').existsSync(), isFalse);
+        // 未勾选的 tracked.txt 仍保留修改后的内容！
+        expect(
+          File('${repoA.path}/tracked.txt').readAsStringSync(),
+          'line1\nline2\nline3\n',
+        );
+
+        // 重新建回 added.txt，继续验证全量两阶段回滚。
+        Directory('${repoA.path}/new_dir/sub').createSync(recursive: true);
+        File(
+          '${repoA.path}/new_dir/sub/added.txt',
+        ).writeAsStringSync('hello\nworld\n');
+
+        // 7) 全量两阶段回滚：第 1 阶段预检+安全快照，第 2 阶段还原。
         final preflightRes = await runSh(
           GitBatchCheckpointBackend.buildRollbackPreflightAndSafetyCommand(
             taskId: 'task-e2e',

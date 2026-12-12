@@ -23,6 +23,7 @@ import 'package:aetherlink_flutter/features/agent/application/engine/loop/stream
 import 'package:aetherlink_flutter/features/agent/application/engine/loop/streaming_tool_runner.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/loop/task_transition.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/loop/turn_stream_binder.dart';
+import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
 
@@ -133,9 +134,13 @@ class AgentEngine {
   /// 请求可携带用户关注点（升级计划 ⑦）；调用即消费（取后清除）。
   final ManualCompactRequest? Function()? manualCompactSignal;
 
-  /// 执行会改动工作区的工具（非只读）之前等待的闸门：用于等检查点快照
-  /// 落地。只读工具和 LLM 请求不受影响，快照与模型思考并行。
-  final Future<void> Function()? beforeMutatingTool;
+  /// 执行会改动本地工作区文件的工具之前触发的检查点闸门（按 [ToolCheckpointScope]
+  /// 按需单仓或全仓补拍快照；非工作区工具与只读工具不触发）。
+  final Future<void> Function(
+    AgentToolCallRequest call,
+    ToolCheckpointScope scope,
+  )?
+  beforeMutatingTool;
 
   /// 收尾防线（正文缺失拦截 + stop hook），状态随引擎实例生灭。
   late final FinishGuards _guards = FinishGuards(stopGuard: stopGuard);
@@ -349,11 +354,13 @@ class AgentEngine {
           );
           final gate = beforeMutatingTool;
           if (gate != null) {
-            var readOnly = false;
+            var scope = const ToolCheckpointScope.allRepos();
             try {
-              readOnly = tools.isConcurrencySafe(call);
+              scope = tools.checkpointScope(call);
             } catch (_) {}
-            if (!readOnly) await gate();
+            if (scope.kind != ToolCheckpointScopeKind.none) {
+              await gate(call, scope);
+            }
           }
           final stopwatch = Stopwatch()..start();
           var timeoutInterruptGen = 0;

@@ -10,6 +10,7 @@ import 'package:aetherlink_flutter/features/agent/application/engine/agent_llm_c
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_subagent.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_subagent_batch.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_tool_executor.dart';
+import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/approval_gate.dart';
 import 'package:aetherlink_flutter/features/agent/data/datasources/local/agent_converters.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
@@ -289,6 +290,7 @@ void main() {
     final task = newTask();
     final gate = Completer<void>();
     var gateTriggered = false;
+    ToolCheckpointScope? receivedScope;
     var launchedBeforeGateReleased = false;
     var launched = false;
 
@@ -312,14 +314,16 @@ void main() {
         ),
       ],
       cancel: AgentCancellationToken(),
-      beforeMutatingTool: () {
+      beforeMutatingTool: (call, scope) {
         gateTriggered = true;
+        receivedScope = scope;
         return gate.future;
       },
     );
 
     await Future<void>.delayed(Duration.zero);
     expect(gateTriggered, isTrue);
+    expect(receivedScope?.kind, ToolCheckpointScopeKind.allRepos);
     expect(launched, isFalse);
 
     gate.complete();
@@ -351,7 +355,7 @@ void main() {
         ),
       ],
       cancel: AgentCancellationToken(),
-      beforeMutatingTool: () async {
+      beforeMutatingTool: (call, scope) async {
         gateTriggered = true;
       },
     );

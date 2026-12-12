@@ -233,10 +233,20 @@ String encodeAgentEventPayload(AgentEvent event) {
           for (final f in restoredFiles) {'path': f.path, 'content': f.content},
         ],
       },
-    CheckpointEvent(:final commits, :final label) => {
-      'commits': commits,
-      'label': label,
-    },
+    CheckpointEvent(
+      :final commits,
+      :final headCommits,
+      :final skippedFiles,
+      :final conversationOnly,
+      :final label,
+    ) =>
+      {
+        'commits': commits,
+        if (headCommits.isNotEmpty) 'headCommits': headCommits,
+        if (skippedFiles.isNotEmpty) 'skippedFiles': skippedFiles,
+        if (conversationOnly) 'conversationOnly': true,
+        'label': label,
+      },
     StatusChangeEvent(:final description) => {'description': description},
   };
   return jsonEncode(payload);
@@ -373,6 +383,25 @@ AgentEvent decodeAgentEvent({
           },
           _ => legacy.isEmpty ? const {} : {'': legacy},
         },
+        headCommits: switch (p['headCommits']) {
+          final Map<String, dynamic> m => {
+            for (final MapEntry(:key, :value) in m.entries)
+              if (value is String && value.isNotEmpty) key: value,
+          },
+          _ => const {},
+        },
+        skippedFiles: switch (p['skippedFiles']) {
+          final Map<String, dynamic> m => {
+            for (final MapEntry(:key, :value) in m.entries)
+              if (value is List)
+                key: [
+                  for (final item in value)
+                    if (item is String && item.isNotEmpty) item,
+                ],
+          },
+          _ => const {},
+        },
+        conversationOnly: p['conversationOnly'] as bool? ?? false,
         label: p['label'] as String? ?? '',
       );
     case 'status_change':
