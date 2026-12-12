@@ -13,12 +13,13 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'package:aetherlink_flutter/features/workspace/application/workspace_view_providers.dart';
+import 'package:aetherlink_flutter/shared/services/content_addressed_blob_store.dart';
 
 /// Snapshots larger than this are not recorded (历史层针对文本源码，超大
 /// 文件既慢又占空间，直接跳过).
@@ -41,7 +42,8 @@ class FileHistorySnapshot {
   factory FileHistorySnapshot.fromJson(Map<String, dynamic> json) =>
       FileHistorySnapshot(
         path: (json['path'] ?? '').toString(),
-        savedAt: DateTime.tryParse((json['savedAt'] ?? '').toString()) ??
+        savedAt:
+            DateTime.tryParse((json['savedAt'] ?? '').toString()) ??
             DateTime.fromMillisecondsSinceEpoch(0),
         size: (json['size'] as num?)?.toInt() ?? 0,
         source: (json['source'] ?? '').toString(),
@@ -60,12 +62,12 @@ class FileHistorySnapshot {
   final String hash;
 
   Map<String, dynamic> toJson() => {
-        'path': path,
-        'savedAt': savedAt.toIso8601String(),
-        'size': size,
-        'source': source,
-        'hash': hash,
-      };
+    'path': path,
+    'savedAt': savedAt.toIso8601String(),
+    'size': size,
+    'source': source,
+    'hash': hash,
+  };
 }
 
 /// Decodes an index.json body; malformed input degrades to an empty list.
@@ -116,10 +118,16 @@ class WorkspaceFileHistoryStore {
   /// it at a temp dir.
   final Directory baseDir;
 
+  late final ContentAddressedBlobStore _blobs = ContentAddressedBlobStore(
+    baseDir: baseDir,
+  );
+
+  /// 共享底层对象存储（供检查点 pin 保护与空间统计复用）。
+  ContentAddressedBlobStore get blobStore => _blobs;
+
   Future<void> _queue = Future.value();
 
   File get _indexFile => File('${baseDir.path}/index.json');
-  Directory get _objectsDir => Directory('${baseDir.path}/objects');
 
   /// Serializes mutating ops so index read-modify-write can't interleave.
   Future<T> _locked<T>(Future<T> Function() op) {
@@ -143,22 +151,15 @@ class WorkspaceFileHistoryStore {
 
   /// Records [content] as the pre-overwrite version of [path]. No-ops when
   /// the content is oversized or identical to the path's latest snapshot.
-  Future<void> record(
-    String path,
-    String content, {
-    required String source,
-  }) {
-    final bytes = utf8.encode(content);
+  Future<void> record(String path, String content, {required String source}) {
+    final bytes = Uint8List.fromList(utf8.encode(content));
     if (bytes.length > kFileHistoryMaxBytes) return Future.value();
-    final hash = sha256.convert(bytes).toString();
     return _locked(() async {
+      final hash = await _blobs.putBytes(bytes, maxBytes: kFileHistoryMaxBytes);
+      if (hash == null) return;
       final index = await _readIndex();
       final latest = _latestFor(index, path);
       if (latest?.hash == hash) return;
-
-      await _objectsDir.create(recursive: true);
-      final object = File('${_objectsDir.path}/$hash');
-      if (!await object.exists()) await object.writeAsBytes(bytes);
 
       final next = pruneFileHistory([
         ...index,
@@ -186,16 +187,10 @@ class WorkspaceFileHistoryStore {
   }
 
   /// The stored content of [snapshot]; null when its object is missing.
-  Future<String?> read(FileHistorySnapshot snapshot) async {
-    try {
-      return await File('${_objectsDir.path}/${snapshot.hash}')
-          .readAsString();
-    } catch (_) {
-      return null;
-    }
-  }
+  Future<String?> read(FileHistorySnapshot snapshot) =>
+      _blobs.readUtf8(snapshot.hash);
 
-  /// Deletes one snapshot record (its object is swept when unreferenced).
+  /// Deletes one snapshot record (its object is swept when unreferenced and unpinned).
   Future<void> remove(FileHistorySnapshot snapshot) {
     return _locked(() async {
       final index = await _readIndex();
@@ -211,6 +206,12 @@ class WorkspaceFileHistoryStore {
     });
   }
 
+  /// 供外部清理完检查点 pin 后触发孤儿对象回收（同时保护当前活跃的文件历史索引）。
+  Future<void> sweepOrphansNow() => _locked(() async {
+    final index = await _readIndex();
+    await _sweepOrphans(index);
+  });
+
   static FileHistorySnapshot? _latestFor(
     List<FileHistorySnapshot> index,
     String path,
@@ -223,35 +224,24 @@ class WorkspaceFileHistoryStore {
     return latest;
   }
 
-  /// Deletes object files no snapshot references anymore.
-  Future<void> _sweepOrphans(List<FileHistorySnapshot> index) async {
-    final live = {for (final s in index) s.hash};
-    try {
-      await for (final entity in _objectsDir.list()) {
-        if (entity is! File) continue;
-        final name = entity.path.substring(entity.path.lastIndexOf('/') + 1);
-        if (!live.contains(name)) {
-          try {
-            await entity.delete();
-          } catch (_) {}
-        }
-      }
-    } catch (_) {}
-  }
+  /// Deletes object files neither referenced by [index] nor pinned by active checkpoints.
+  Future<void> _sweepOrphans(List<FileHistorySnapshot> index) =>
+      _blobs.sweepOrphans({for (final s in index) s.hash});
 }
 
 /// The history store for the currently opened workspace (null when none).
 /// Store instances are cheap — state lives on disk — so one per workspace
 /// switch is fine.
-final workspaceFileHistoryProvider =
-    FutureProvider<WorkspaceFileHistoryStore?>((ref) async {
-  final workspace = ref.watch(currentWorkspaceProvider);
-  if (workspace == null) return null;
-  final support = await getApplicationSupportDirectory();
-  return WorkspaceFileHistoryStore(
-    baseDir: Directory('${support.path}/file_history/${workspace.id}'),
-  );
-});
+final workspaceFileHistoryProvider = FutureProvider<WorkspaceFileHistoryStore?>(
+  (ref) async {
+    final workspace = ref.watch(currentWorkspaceProvider);
+    if (workspace == null) return null;
+    final support = await getApplicationSupportDirectory();
+    return WorkspaceFileHistoryStore(
+      baseDir: Directory('${support.path}/file_history/${workspace.id}'),
+    );
+  },
+);
 
 /// Best-effort snapshot hook for write paths: records [oldContent] as the
 /// pre-overwrite version of [path]. Never throws — 历史层挂掉不能影响正常

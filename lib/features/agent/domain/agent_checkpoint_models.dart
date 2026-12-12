@@ -10,6 +10,9 @@ const int kMaxCheckpointFileBytes = 10 * 1024 * 1024;
 /// 预览时单仓库最多回传的差异条目数，防止海量变更撑爆内存。
 const int kMaxPreviewFilesPerRepo = 2000;
 
+/// 非 Git / SAF 写前账本检查点在 `CheckpointEvent.commits` 中的专用键。
+const String kFileLedgerRepoKey = '__file_ledger__';
+
 /// 回滚对文件的动作：检查点之后新增的会被删除，被改的会还原，被删的会恢复。
 enum RollbackFileKind {
   /// 检查点之后新增 → 回滚将删除。
@@ -297,4 +300,38 @@ class CheckpointStats {
     isExpired,
     hasEffectiveFileSnapshot,
   );
+}
+
+/// 单个工作区的检查点存储占用统计（Git ref / 影子索引 + 本地写前账本对象库）。
+class CheckpointStorageSummary {
+  const CheckpointStorageSummary({
+    required this.workspaceId,
+    required this.workspaceName,
+    required this.canExec,
+    this.gitRepoCount = 0,
+    this.gitRefCount = 0,
+    this.gitIndexBytes = 0,
+    this.ledgerCount = 0,
+    this.ledgerObjectCount = 0,
+    this.ledgerBytes = 0,
+    this.error,
+  });
+
+  final String workspaceId;
+  final String workspaceName;
+  final bool canExec;
+  final int gitRepoCount;
+  final int gitRefCount;
+  final int gitIndexBytes;
+  final int ledgerCount;
+  final int ledgerObjectCount;
+  final int ledgerBytes;
+  final String? error;
+
+  int get totalBytes => gitIndexBytes + ledgerBytes;
+  bool get hasAnyData =>
+      gitRefCount > 0 ||
+      gitIndexBytes > 0 ||
+      ledgerCount > 0 ||
+      ledgerBytes > 0;
 }

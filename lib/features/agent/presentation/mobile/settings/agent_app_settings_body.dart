@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/settings/agent_checkpoint_storage_page.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/settings/agent_compaction_settings_page.dart';
 
 /// 智能体设置正文：入口列表。
@@ -19,9 +20,17 @@ class AgentAppSettingsBody extends StatelessWidget {
         _EntryTile(
           icon: LucideIcons.archive,
           title: '上下文压缩',
-          description: '自动压缩、轻量清理与手动压缩；只影响进入模型的上下文，'
+          description:
+              '自动压缩、轻量清理与手动压缩；只影响进入模型的上下文，'
               '事件流原文保留可审计',
           onTap: () => showAgentCompactionSettingsPage(context),
+        ),
+        const SizedBox(height: 10),
+        _EntryTile(
+          icon: LucideIcons.flag,
+          title: '检查点与缓存',
+          description: '查看各工作区 Git 检查点 Ref 与 SAF/非 Git 写前账本占用，一键清理历史缓存',
+          onTap: () => showAgentCheckpointStoragePage(context),
         ),
       ],
     );

@@ -54,6 +54,9 @@ class _FakeCheckpointBackend implements AgentCheckpointBackend {
     Map<String, String> previous = const {},
     List<String>? targetPaths,
     Set<String> alreadySnapshottedRepos = const {},
+    String? existingLedgerId,
+    String? toolName,
+    String? toolArgsJson,
     Future<void>? cancelSignal,
   }) async {
     snapshotCallCount++;
@@ -399,6 +402,24 @@ void main() {
       final t1 = resolveEffectiveRollbackTargets(events, c1);
       expect(t1.commits, {'/ws/a': 'a-before-2', '/ws/b': 'b-before-2'});
       expect(t1.headCommits, {'/ws/a': 'ha-2', '/ws/b': 'hb-2'});
+
+      // 文件账本跨轮合并：按 seq 升序收集区间内全部 ledgerId。
+      final l1 = CheckpointEvent(
+        id: 'lk-1',
+        seq: 1,
+        at: at,
+        commits: const {kFileLedgerRepoKey: 'ledger-1'},
+      );
+      final l2 = CheckpointEvent(
+        id: 'lk-2',
+        seq: 2,
+        at: at,
+        commits: const {kFileLedgerRepoKey: 'ledger-2'},
+      );
+      final lt1 = resolveEffectiveRollbackTargets([l1, l2], l1);
+      expect(lt1.commits[kFileLedgerRepoKey], 'ledger-1,ledger-2');
+      final lt2 = resolveEffectiveRollbackTargets([l1, l2], l2);
+      expect(lt2.commits[kFileLedgerRepoKey], 'ledger-2');
     });
 
     test('previewRollback 精准检测 HEAD 偏移并报告 driftedRepos', () async {

@@ -441,6 +441,35 @@ void main() {
       );
       expect(truncatedPreview, contains('仅展示前 200 行'));
     });
+
+    test('批量统计与一键清理命令构造/解析正确且顶层无 exit', () {
+      final measureCmd =
+          GitBatchCheckpointBackend.buildMeasureAllCheckpointsCommand(const [
+            '/ws/repo-a',
+            '/ws/repo-b',
+          ]);
+      expect(measureCmd, contains('refs/aetherlink/checkpoints/'));
+      expect(measureCmd.trimRight(), endsWith(');'));
+      expect(measureCmd, isNot(matches(RegExp(r'\)\s*;\s*exit\b'))));
+
+      final parsed = GitBatchCheckpointBackend.parseMeasureAllCheckpointsOutput(
+        'motd noise\n'
+        '${GitBatchCheckpointBackend.kRecordMagic}/ws/repo-a'
+        '${GitBatchCheckpointBackend.kFieldSep}3 4096'
+        '${GitBatchCheckpointBackend.kRecordMagic}/ws/repo-b'
+        '${GitBatchCheckpointBackend.kFieldSep}0 0',
+      );
+      expect(parsed.repoCount, 1);
+      expect(parsed.refCount, 3);
+      expect(parsed.indexBytes, 4096);
+
+      final clearCmd =
+          GitBatchCheckpointBackend.buildClearAllCheckpointsCommand(const [
+            '/ws/repo-a',
+          ]);
+      expect(clearCmd, contains('git update-ref -d'));
+      expect(clearCmd, contains('ckpt-index-*'));
+    });
   });
 
   group('真实 Git 仓库 POSIX 脚本端到端验证', () {

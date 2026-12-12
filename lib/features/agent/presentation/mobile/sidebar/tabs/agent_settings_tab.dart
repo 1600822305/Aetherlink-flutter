@@ -10,6 +10,7 @@ import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_profile.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/settings/agent_checkpoint_storage_page.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/settings/agent_compaction_settings_page.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/settings/agent_profile_edit_page.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
@@ -151,6 +152,18 @@ class AgentSettingsTab extends ConsumerWidget {
               onTap: () => context.push(AppRouter.workspaceManagementPath),
             ),
             const _StaticRow(title: '越界命令', value: '永远强制审批（不可关闭）'),
+          ],
+        ),
+        const _GroupDivider(),
+        _Group(
+          title: '检查点与缓存',
+          subtitle: 'Git 检查点 Ref 与 SAF / 非 Git 写前账本占用',
+          children: [
+            _EntryRow(
+              title: '检查点存储管理',
+              description: '查看各工作区检查点占用并一键清理历史缓存',
+              onTap: () => showAgentCheckpointStoragePage(context),
+            ),
           ],
         ),
       ],

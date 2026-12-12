@@ -2,18 +2,23 @@ import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models
 
 /// 智能体检查点后端抽象（domain 层，零框架依赖）。
 abstract class AgentCheckpointBackend {
-  /// 为指定任务的工作区拍一次批量快照（返回各仓库 root → commit）。
+  /// 为指定任务的工作区拍一次批量快照（返回各仓库 root → commit，或账本键 → ledgerId）。
   ///
   /// - [targetPaths] 非空时仅按路径最长前缀匹配目标仓库按需拍快照；若存在路径
   ///   无法匹配任何已知仓库则保守回退全量仓库。
   /// - [alreadySnapshottedRepos] 为本轮检查点已拍过的仓库集合；目标仓库全部命中
   ///   时直接返回空 commits（0 次 exec）。
+  /// - [existingLedgerId]、[toolName]、[toolArgsJson] 供非 Git / SAF 写前账本
+  ///   在同轮内增量追加新触达文件的写前快照（Git 后端忽略）。
   Future<AgentCheckpointResult> createCheckpoint({
     required String taskId,
     required String? workspaceId,
     Map<String, String> previous = const {},
     List<String>? targetPaths,
     Set<String> alreadySnapshottedRepos = const {},
+    String? existingLedgerId,
+    String? toolName,
+    String? toolArgsJson,
     Future<void>? cancelSignal,
   });
 
@@ -66,4 +71,16 @@ abstract class AgentCheckpointBackend {
 
   /// 作废仓库发现缓存（[workspaceId] 为 null 时清空全部）。
   void invalidateCache([String? workspaceId]);
+}
+
+/// 设置页检查点存储统计与一键清理管理接口（domain 层，零框架依赖）。
+abstract class AgentCheckpointStorageManager {
+  /// 扫描全部已配置工作区的 Git 检查点 ref / 影子索引及本地写前账本占用。
+  Future<List<CheckpointStorageSummary>> inspectAll();
+
+  /// 清理单个工作区的全部历史检查点 ref、影子索引与写前账本。
+  Future<void> clearWorkspace(String workspaceId);
+
+  /// 一键清理全部工作区的历史检查点缓存。
+  Future<void> clearAll();
 }

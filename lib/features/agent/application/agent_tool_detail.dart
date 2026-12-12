@@ -262,10 +262,7 @@ ToolCheckpointScope resolveToolCheckpointScope(
     if (toolName == 'pptx_edit' && _isTrue(args['dry_run'])) {
       return const ToolCheckpointScope.none();
     }
-    final paths = [
-      for (final path in toolChangedFilePaths(toolName, argsJson))
-        if (!path.contains('://')) path,
-    ];
+    final paths = toolChangedFilePaths(toolName, argsJson);
     return paths.isNotEmpty
         ? ToolCheckpointScope.paths(paths)
         : const ToolCheckpointScope.allRepos();

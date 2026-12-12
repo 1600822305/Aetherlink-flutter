@@ -950,6 +950,78 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
     return buf.toString();
   }
 
+  /// 构造批量统计工作区全部仓库检查点 ref 条数与影子索引字节数的命令（单次 exec，顶层无 exit）。
+  static String buildMeasureAllCheckpointsCommand(List<String> repoRoots) {
+    if (repoRoots.isEmpty) return '';
+    final buf = StringBuffer();
+    for (final repoRoot in repoRoots) {
+      if (repoRoot.isEmpty) continue;
+      final qRepo = shellQuoteArg(repoRoot);
+      buf
+        ..write("printf '$_kMagicShell%s$_kFieldSepShell' $qRepo; ")
+        ..write('( ')
+        ..write('cd $qRepo 2>/dev/null || { printf \'0 0\'; exit 0; }; ')
+        ..write(
+          'gd=\$(git rev-parse --git-dir 2>/dev/null) || { printf \'0 0\'; exit 0; }; ',
+        )
+        ..write(
+          '_refs=\$(git for-each-ref --format=\'%(refname)\' \'refs/aetherlink/checkpoints/\' 2>/dev/null | wc -l | tr -d \' \'); ',
+        )
+        ..write('_bytes=0; ')
+        ..write(
+          'if [ -d "\$gd/aetherlink" ]; then '
+          'for _f in "\$gd/aetherlink"/ckpt-index-*; do '
+          '[ -f "\$_f" ] || continue; '
+          '_sz=\$(stat -c %s "\$_f" 2>/dev/null || stat -f %z "\$_f" 2>/dev/null || echo 0); '
+          'case "\$_sz" in (*[!0-9]*|"") _sz=0 ;; esac; '
+          '_bytes=\$((_bytes + _sz)); '
+          'done; fi; ',
+        )
+        ..write('printf \'%s %s\' "\${_refs:-0}" "\${_bytes:-0}"; ')
+        ..write('); ');
+    }
+    return buf.toString();
+  }
+
+  /// 解析 [buildMeasureAllCheckpointsCommand] 输出。
+  static ({int repoCount, int refCount, int indexBytes})
+  parseMeasureAllCheckpointsOutput(String raw) {
+    var repoCount = 0;
+    var refCount = 0;
+    var indexBytes = 0;
+    final records = raw.split(kRecordMagic);
+    for (var i = 1; i < records.length; i++) {
+      final sep = records[i].indexOf(kFieldSep);
+      if (sep <= 0) continue;
+      final body = records[i].substring(sep + 1).trim();
+      final parts = body.split(RegExp(r'\s+'));
+      final refs = parts.isNotEmpty ? (int.tryParse(parts[0]) ?? 0) : 0;
+      final bytes = parts.length >= 2 ? (int.tryParse(parts[1]) ?? 0) : 0;
+      if (refs > 0 || bytes > 0) repoCount++;
+      refCount += refs;
+      indexBytes += bytes;
+    }
+    return (repoCount: repoCount, refCount: refCount, indexBytes: indexBytes);
+  }
+
+  /// 构造一键清理全部仓库 `refs/aetherlink/checkpoints/` 与影子索引的批量命令（单次 exec）。
+  static String buildClearAllCheckpointsCommand(List<String> repoRoots) {
+    if (repoRoots.isEmpty) return '';
+    final buf = StringBuffer();
+    for (final repoRoot in repoRoots) {
+      if (repoRoot.isEmpty) continue;
+      final qRepo = shellQuoteArg(repoRoot);
+      buf.write(
+        '( cd $qRepo 2>/dev/null || exit 0; '
+        'gd=\$(git rev-parse --git-dir 2>/dev/null) || exit 0; '
+        'git for-each-ref --format="%(refname)" \'refs/aetherlink/checkpoints/\' 2>/dev/null '
+        '| while IFS= read -r _r; do [ -n "\$_r" ] && git update-ref -d "\$_r" 2>/dev/null; done; '
+        'rm -f "\$gd/aetherlink"/ckpt-index-* 2>/dev/null; ); ',
+      );
+    }
+    return buf.toString();
+  }
+
   /// 解析 `git diff --name-status --no-renames -z` 输出（状态\0路径\0…）。
   static List<RollbackFileChange> parseNameStatusZ(String raw) {
     final parts = raw.split('\x00');
@@ -1064,6 +1136,9 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
     Map<String, String> previous = const {},
     List<String>? targetPaths,
     Set<String> alreadySnapshottedRepos = const {},
+    String? existingLedgerId,
+    String? toolName,
+    String? toolArgsJson,
     Future<void>? cancelSignal,
   }) async {
     final req = await _requireTarget(workspaceId);

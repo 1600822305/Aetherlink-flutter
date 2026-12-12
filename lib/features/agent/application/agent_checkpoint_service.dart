@@ -48,10 +48,30 @@ EffectiveRollbackTargets resolveEffectiveRollbackTargets(
   final commits = <String, String>{};
   final headCommits = <String, String>{};
   final skippedFiles = <String, List<String>>{};
+  final ledgerIds = <String>[];
+  final seenLedgers = <String>{};
 
   for (final ckpt in ckpts) {
     for (final MapEntry(key: repo, value: sha) in ckpt.commits.entries) {
-      if (sha.isEmpty || commits.containsKey(repo)) continue;
+      if (sha.isEmpty) continue;
+      if (repo == kFileLedgerRepoKey) {
+        for (final id in sha.split(',')) {
+          final trimmed = id.trim();
+          if (trimmed.isNotEmpty && seenLedgers.add(trimmed)) {
+            ledgerIds.add(trimmed);
+          }
+        }
+        final skipped = ckpt.skippedFiles[repo];
+        if (skipped != null && skipped.isNotEmpty) {
+          skippedFiles[repo] = [
+            ...?skippedFiles[repo],
+            for (final s in skipped)
+              if (!(skippedFiles[repo]?.contains(s) ?? false)) s,
+          ];
+        }
+        continue;
+      }
+      if (commits.containsKey(repo)) continue;
       commits[repo] = sha;
       final head = ckpt.headCommits[repo];
       if (head != null && head.isNotEmpty) {
@@ -62,6 +82,9 @@ EffectiveRollbackTargets resolveEffectiveRollbackTargets(
         skippedFiles[repo] = List<String>.unmodifiable(skipped);
       }
     }
+  }
+  if (ledgerIds.isNotEmpty) {
+    commits[kFileLedgerRepoKey] = ledgerIds.join(',');
   }
 
   return (
@@ -227,7 +250,7 @@ class AgentCheckpointService {
     final generation = _generationOf(task.id);
     final op = _serialized(
       task.id,
-      () => _ensureSnapshotSerialized(task, scope, generation),
+      () => _ensureSnapshotSerialized(task, call, scope, generation),
     );
     try {
       await op.timeout(_snapshotWaitTimeout);
@@ -248,6 +271,7 @@ class AgentCheckpointService {
 
   Future<void> _ensureSnapshotSerialized(
     AgentTask task,
+    AgentToolCallRequest call,
     ToolCheckpointScope scope,
     int generation,
   ) async {
@@ -263,7 +287,7 @@ class AgentCheckpointService {
 
     final alreadySnapshotted = {
       for (final root in anchor.commits.keys)
-        if (root.isNotEmpty) root,
+        if (root.isNotEmpty && root != kFileLedgerRepoKey) root,
     };
 
     final cancel = Completer<void>();
@@ -287,6 +311,9 @@ class AgentCheckpointService {
             ? scope.targetPaths
             : null,
         alreadySnapshottedRepos: alreadySnapshotted,
+        existingLedgerId: anchor.commits[kFileLedgerRepoKey],
+        toolName: call.name,
+        toolArgsJson: call.argsJson,
         cancelSignal: cancel.future,
       );
       if (generation != _generationOf(task.id)) return;
