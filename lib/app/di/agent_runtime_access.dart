@@ -1436,7 +1436,7 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
     // 覆盖模型显式传入的 workspace。话题切换工作区（A→B）后，历史上下文里
     // 残留的 `workspace: A` / A 的会话 ID 会让模型继续在 A 的终端里执行，
     // 而工作台终端 tab 只显示 B 的会话——两边错位。强制覆盖后 A 的会话 ID
-    // 在 B 池内查不到，会按名字在 B 里新建，行为与工作台一致。
+    // 在 B 池内查不到时会明确报告会话失效。
     final bound = _boundWorkspaceId;
     if (bound != null &&
         bound.isNotEmpty &&
@@ -1473,6 +1473,7 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
               args,
               cancelSignal: interrupted.future,
               isCanceled: () => interrupted.isCompleted,
+              invocation: call.invocation,
               onOutput: route is TerminalToolRoute
                   ? (chunk) {
                       _liveOutput

@@ -12,6 +12,7 @@ export 'package:aetherlink_flutter/features/workspace/application/workspace_sess
     show
         PooledWorkspaceSession,
         SessionOwner,
+        SessionRecovery,
         WorkspaceSessionException,
         WorkspaceSessionPoolManager;
 
@@ -76,7 +77,7 @@ Future<PooledWorkspaceSession> createAgentTerminalSession(
         greeting: workspace.backendType == WorkspaceBackendType.prootLocal
             ? buildProotGreeting(name: workspace.name, root: workspace.root)
             : null,
-        // 用户手动新建：AI 不指定 session 时不会复用它。
+        // 当前仍沿用共用终端策略，创建者不决定当前执行归属。
         owner: SessionOwner.user,
       );
 }

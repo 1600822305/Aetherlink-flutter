@@ -160,6 +160,7 @@ class _WorkspacePageState extends ConsumerState<WorkspacePage> {
                 );
               default:
                 return WorkspaceTerminalPage(
+                  active: _page == i,
                   topInset: _topBarHeight,
                   onBack: _onBack,
                 );

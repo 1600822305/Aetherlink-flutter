@@ -36,15 +36,20 @@ Future<void> copyTerminalSelection(
 /// 粘贴剪贴板（走 bracketed paste，多行命令不会被逐行执行）。
 Future<void> pasteClipboardToTerminal(
   BuildContext context,
-  Terminal terminal,
-) async {
+  Terminal terminal, {
+  required bool Function() canPaste,
+  required TerminalController controller,
+}) async {
+  if (!canPaste()) return;
   final data = await Clipboard.getData(Clipboard.kTextPlain);
+  if (!context.mounted || !canPaste()) return;
   final text = data?.text;
   if (text == null || text.isEmpty) {
-    if (context.mounted) AppToast.info(context, '剪贴板为空');
+    AppToast.info(context, '剪贴板为空');
     return;
   }
   terminal.paste(text);
+  controller.clearSelection();
 }
 
 /// 终端拖选期间临时锁住所在翻页容器的横滑（[PageSwipeLock]）。
@@ -135,27 +140,47 @@ class _TerminalSelectionPageLockState extends State<TerminalSelectionPageLock> {
   Widget build(BuildContext context) => widget.child;
 }
 
-/// 会话池会话的联动视图状态：接入会话回放历史缓冲 + 订阅实时输出，
-/// 键入直接写进会话 stdin（用户可接管）。detach 只断订阅，不关会话
-/// 本身（会话生命周期归会话池 / AI 管）。
+/// 预览仅订阅指定执行的输出，主视图在激活时取得 PTY 的输入和尺寸权限。
 class SessionTerminalAttachment {
   SessionTerminalAttachment(
     this.session, {
+    this.previewExecutionId,
+    this.canWrite,
+    bool active = true,
     String Function(String)? transform,
   }) {
-    final history = session.snapshot();
-    session.addViewer(this);
-    // 终端图标字体按需下载注册（已加载 / 下载中时无开销）。
-    unawaited(TerminalIconFont.instance.ensureLoaded());
-    _sub = session.chunks.listen(_onChunk);
-    terminal.onOutput = (data) {
-      if (session.alive) {
-        session.writeUserInput(transform == null ? data : transform(data));
+    final preview = previewExecutionId;
+    final String history;
+    if (preview == null) {
+      history = session.snapshot();
+      terminal.onOutput = (data) {
+        if (_canWrite) {
+          session.writeUserInput(transform == null ? data : transform(data));
+        }
+      };
+      terminal.onResize = (width, height, _, __) {
+        _hasSize = true;
+        if (_active) session.resizeFor(this, width, height);
+      };
+      setActive(active);
+    } else {
+      history = session.executionId == preview
+          ? session.outputSince(session.executionStartOffset).output
+          : '';
+    }
+    // xterm 未设置 onReply 时会回退到 onOutput，协议应答必须独立于用户键入。
+    terminal.onReply = (data) {
+      if (_replyEnabled && _canWrite) session.writeReply(data);
+    };
+    // 禁止历史和只读预览中的 OSC 52 覆盖系统剪贴板。
+    terminal.onClipboardStore = (_, text) {
+      if (_replyEnabled && _canWrite && focusNode.hasFocus) {
+        unawaited(Clipboard.setData(ClipboardData(text: text)));
       }
     };
-    // 多视图同时接入同一会话时取最小尺寸（见 resizeFor），不互相抢尺寸。
-    terminal.onResize = (width, height, _, __) =>
-        session.resizeFor(this, width, height);
+    // 终端图标字体按需下载注册（已加载 / 下载中时无开销）。
+    unawaited(TerminalIconFont.instance.ensureLoaded());
+    _sub = session.viewChunks.listen(_onChunk);
     // 历史可达数百 KB，构造常发生在 build 里：推迟到事件循环下一轮再
     // 回放，期间到达的实时输出先暂存，保证与历史的先后顺序。
     ready = Future<void>(() {
@@ -164,42 +189,102 @@ class SessionTerminalAttachment {
       if (pending == null) return;
       // 缓冲里就是 PTY 原始字节（含 \r\n 与 ANSI 序列），直接回放。
       // 历史按当时的窗口宽度排版，换了屏宽可能错位：先给一行分隔提示。
-      if (history.isNotEmpty) {
+      if (preview == null && history.isNotEmpty) {
         terminal.write('\x1b[2m── 历史输出（按当时窗口宽度排版）──\x1b[0m\r\n');
       }
       terminal.write(history);
-      pending.forEach(terminal.write);
+      pending.forEach(_writeLive);
     });
   }
 
   final PooledWorkspaceSession session;
+  final String? previewExecutionId;
+  final bool Function()? canWrite;
   final Terminal terminal = Terminal(maxLines: 10000);
   final TerminalController controller = TerminalController();
   final FocusNode focusNode = FocusNode();
-  StreamSubscription<String>? _sub;
-  List<String>? _pending = [];
+  StreamSubscription<SessionViewChunk>? _sub;
+  List<SessionViewChunk>? _pending = [];
+  bool _replyEnabled = false;
+  bool _hasSize = false;
+  bool _active = false;
+  bool _detached = false;
+  int _activation = 0;
+
+  bool get _canWrite =>
+      _active &&
+      session.alive &&
+      session.isActiveViewer(this) &&
+      (canWrite?.call() ?? true);
+
+  void setActive(bool active) {
+    if (_detached || previewExecutionId != null || active == _active) return;
+    _active = active;
+    _activation++;
+    if (active) {
+      session.addViewer(this);
+      session.activateViewer(this);
+      if (_hasSize) {
+        session.resizeFor(this, terminal.viewWidth, terminal.viewHeight);
+      }
+    } else {
+      session.removeViewer(this);
+      focusNode.unfocus();
+    }
+  }
+
+  Future<void> pasteClipboard(BuildContext context) {
+    final activation = _activation;
+    final generation = session.executionGeneration;
+    final executionId = session.executionId;
+    return pasteClipboardToTerminal(
+      context,
+      terminal,
+      controller: controller,
+      canPaste: () =>
+          _canWrite &&
+          activation == _activation &&
+          generation == session.executionGeneration &&
+          executionId == session.executionId,
+    );
+  }
 
   /// 历史回放完成（detach 早于回放时直接完成、不再回放）。
   late final Future<void> ready;
 
-  void _onChunk(String data) {
+  void _onChunk(SessionViewChunk chunk) {
+    if (_detached) return;
+    if (previewExecutionId != null && previewExecutionId != chunk.executionId) {
+      return;
+    }
     final pending = _pending;
     if (pending != null) {
-      pending.add(data);
+      pending.add(chunk);
     } else {
-      terminal.write(data);
+      _writeLive(chunk);
     }
   }
 
-  bool _detached = false;
+  void _writeLive(SessionViewChunk chunk) {
+    // 广播异步到达，期间主视图可能已经切换，同一查询只交给当时的应答者。
+    _replyEnabled =
+        identical(chunk.responder, this) &&
+        chunk.executionId == session.executionId;
+    try {
+      terminal.write(chunk.data);
+    } finally {
+      _replyEnabled = false;
+    }
+  }
 
   Future<void> detach() async {
-    if (!_detached) {
-      _detached = true;
-      session.removeViewer(this);
-    }
+    if (_detached) return;
+    setActive(false);
+    _detached = true;
     _pending = null;
     terminal.onOutput = null;
+    terminal.onReply = null;
+    terminal.onClipboardStore = null;
     terminal.onResize = null;
     final sub = _sub;
     _sub = null;
@@ -207,6 +292,7 @@ class SessionTerminalAttachment {
     SchedulerBinding.instance.addPostFrameCallback((_) {
       focusNode.dispose();
       controller.dispose();
+      terminal.dispose();
     });
     SchedulerBinding.instance.ensureVisualUpdate();
     await sub?.cancel();
@@ -216,9 +302,10 @@ class SessionTerminalAttachment {
 /// AI 会话围观视图顶部的状态条：实时显示会话是否被 AI 命令占用，
 /// 让用户知道此刻键入会不会打进 AI 正在跑的命令；忙时提供一键中断。
 class AiSessionStatusBar extends StatelessWidget {
-  const AiSessionStatusBar({required this.session, super.key});
+  const AiSessionStatusBar({required this.view, super.key});
 
-  final PooledWorkspaceSession session;
+  final SessionTerminalAttachment view;
+  PooledWorkspaceSession get session => view.session;
 
   @override
   Widget build(BuildContext context) {
@@ -230,6 +317,7 @@ class AiSessionStatusBar extends StatelessWidget {
   }
 
   Widget _status(BuildContext context, bool busy, SessionRecovery recovery) {
+    final executionId = session.executionId;
     return Container(
       height: 30,
       padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -258,9 +346,12 @@ class AiSessionStatusBar extends StatelessWidget {
               ),
             ),
           ),
-          if (busy && recovery == SessionRecovery.none)
+          if (busy && executionId != null && recovery == SessionRecovery.none)
             GestureDetector(
               onTap: () {
+                if (!view._canWrite || session.executionId != executionId) {
+                  return;
+                }
                 try {
                   session.interrupt();
                 } on WorkspaceSessionException catch (e) {
@@ -342,6 +433,8 @@ class SessionChip extends StatelessWidget {
 
   Future<void> _showMenu(BuildContext context, Offset at) async {
     HapticFeedback.selectionClick();
+    final generation = session.executionGeneration;
+    final executionId = session.executionId;
     final overlay =
         Overlay.of(context).context.findRenderObject()! as RenderBox;
     final action = await showMenu<String>(
@@ -362,7 +455,7 @@ class SessionChip extends StatelessWidget {
           ),
       ],
     );
-    if (!context.mounted) return;
+    if (!context.mounted || !session.alive) return;
     switch (action) {
       case 'output':
         final text = _plainText(session.snapshot());
@@ -373,12 +466,24 @@ class SessionChip extends StatelessWidget {
         await Clipboard.setData(ClipboardData(text: text));
         if (context.mounted) AppToast.info(context, '已复制全部输出');
       case 'close':
-        // 空闲直接关；有命令在跑时关会终止它，再确认一次。
-        if (session.busy) {
-          await _confirmClose(context);
-        } else {
-          onClose!();
+        bool unchanged() {
+          final current = context.widget;
+          return current is SessionChip &&
+              identical(current.session, session) &&
+              current.onClose != null &&
+              session.alive &&
+              session.executionGeneration == generation &&
+              session.executionId == executionId;
         }
+        if (unchanged() && session.busy && !await _confirmClose(context)) {
+          return;
+        }
+        if (!context.mounted) return;
+        if (!unchanged()) {
+          AppToast.info(context, '会话状态已变化，请重新确认关闭');
+          return;
+        }
+        onClose?.call();
     }
   }
 
@@ -390,7 +495,7 @@ class SessionChip extends StatelessWidget {
       .replaceAll('\r\n', '\n')
       .replaceAll('\r', '');
 
-  Future<void> _confirmClose(BuildContext context) async {
+  Future<bool> _confirmClose(BuildContext context) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -408,7 +513,7 @@ class SessionChip extends StatelessWidget {
         ],
       ),
     );
-    if (confirmed == true) onClose!();
+    return confirmed == true;
   }
 }
 

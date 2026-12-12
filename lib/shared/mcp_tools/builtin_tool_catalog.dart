@@ -1415,8 +1415,8 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
           '该终端里上一条命令还没结束（超时 / 等输入 / 全屏程序）时，本条命令不会执行也'
           '不会另开终端，而是返回错误：先用 terminal_session 的 output 等待、write 回答'
           '或 interrupt 中断，再重新执行。'
-          '构建 / 安装 / 测试套件 / 开发服务器等长任务传 background=true：在独立的后台'
-          '会话里运行并立即返回 sessionId，不占用共用终端。'
+          '长任务可传 background=true，提交后立即返回 sessionId。未指定 session 时新建'
+          '独立后台会话，指定时仍占用该会话直至命令结束。'
           '确实需要另一个独立 shell 时传 session 参数（会话名字），不存在会自动新建。'
           '默认目标是内置终端（应用内 Alpine Linux 沙箱）；传 workspace 参数可在'
           ' SSH / Termux 工作区的远端 shell 里执行。'
@@ -1434,7 +1434,7 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
           'command': {'type': 'string', 'description': '要执行的 shell 命令'},
           'session': {
             'type': 'string',
-            'description': '目标会话名字或 ID（可选；存在就复用、不存在自动新建；不传时复用默认会话）',
+            'description': '目标会话名字或 ID。新名字自动建会话，失效 ID 报错。省略时前台复用默认会话，后台新建独立会话。',
           },
           'workspace': {
             'type': 'string',

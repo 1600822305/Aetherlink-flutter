@@ -14,6 +14,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace_backend.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace_session_protocol.dart';
 import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
+import 'package:aetherlink_flutter/shared/domain/tool_invocation.dart';
 
 part 'workspace_session_execution.dart';
 part 'workspace_session_pool.g.dart';
@@ -106,6 +107,12 @@ class WorkspaceSessionExecResult {
   final String? stderr;
 }
 
+typedef SessionViewChunk = ({
+  String data,
+  String? executionId,
+  Object? responder,
+});
+
 /// 池内一个长驻 shell 会话。
 class PooledWorkspaceSession {
   PooledWorkspaceSession._({
@@ -116,7 +123,9 @@ class PooledWorkspaceSession {
     required WorkspaceShellSession shell,
     this.owner = SessionOwner.ai,
     required void Function() onClosed,
-  }) : _onClosed = onClosed,
+    required void Function()? onExecutionChanged,
+  }) : _onExecutionChanged = onExecutionChanged,
+       _onClosed = onClosed,
        _shell = shell,
        createdAt = DateTime.now(),
        lastUsedAt = DateTime.now() {
@@ -160,11 +169,11 @@ class PooledWorkspaceSession {
   int _viewers = 0;
   bool get hasViewers => _viewers > 0;
 
-  /// 各视图上报的窗口尺寸（[viewer] → 列/行）。同一会话同时开在工作台
-  /// tab 与终端页时取最小值：两边不再互相改尺寸导致另一边排版错乱。
-  final Map<Object, (int, int)> _viewerSizes = {};
+  // 最后激活的主视图独占 PTY。弹层退出时恢复下方仍可见的主视图。
+  final Map<Object, (int, int)?> _activeViewers = {};
+  Object? get _responder => _activeViewers.keys.lastOrNull;
+  bool isActiveViewer(Object viewer) => identical(viewer, _responder);
 
-  /// 终端视图接入 / 断开时调用（见 SessionTerminalAttachment）。
   void addViewer([Object? viewer]) {
     _viewers++;
     lastUsedAt = DateTime.now();
@@ -172,29 +181,38 @@ class PooledWorkspaceSession {
 
   void removeViewer([Object? viewer]) {
     if (_viewers > 0) _viewers--;
-    if (viewer != null && _viewerSizes.remove(viewer) != null) {
-      _applyViewerSize();
-    }
-    // 视图关闭重新计时，不因围观期间未输入而立刻被回收。
+    if (viewer != null) deactivateViewer(viewer);
     lastUsedAt = DateTime.now();
   }
 
-  /// 视图 [viewer] 的布局尺寸变化：按所有在场视图的最小尺寸同步 PTY。
-  void resizeFor(Object viewer, int columns, int rows) {
-    if (columns <= 0 || rows <= 0) return;
-    _viewerSizes[viewer] = (columns, rows);
-    _applyViewerSize();
+  void activateViewer(Object viewer) {
+    final size = _activeViewers.remove(viewer);
+    _activeViewers[viewer] = size;
+    if (size != null) resize(size.$1, size.$2);
   }
 
-  void _applyViewerSize() {
-    if (_viewerSizes.isEmpty) return;
-    var c = 1 << 30;
-    var r = 1 << 30;
-    for (final (vc, vr) in _viewerSizes.values) {
-      if (vc < c) c = vc;
-      if (vr < r) r = vr;
+  void deactivateViewer(Object viewer) {
+    final wasActive = isActiveViewer(viewer);
+    _activeViewers.remove(viewer);
+    final size = _activeViewers[_responder];
+    if (wasActive && size != null) resize(size.$1, size.$2);
+  }
+
+  void resizeFor(Object viewer, int columns, int rows) {
+    if (columns <= 0 || rows <= 0 || !_activeViewers.containsKey(viewer)) {
+      return;
     }
-    resize(c, r);
+    _activeViewers[viewer] = (columns, rows);
+    if (isActiveViewer(viewer)) resize(columns, rows);
+  }
+
+  void writeReply(String data) {
+    if (!_alive) return;
+    try {
+      _shell.write(utf8.encode(data));
+    } catch (_) {
+      _onOutputDone();
+    }
   }
 
   final WorkspaceShellSession _shell;
@@ -203,7 +221,15 @@ class PooledWorkspaceSession {
   final SentinelDisplayFilter _displayFilter = SentinelDisplayFilter();
 
   /// 显示流：已滤掉哨兵行，供终端页联动 / 回看缓冲。
-  final StreamController<String> _chunks = StreamController<String>.broadcast();
+  final _chunks = StreamController<SessionViewChunk>.broadcast();
+  Stream<SessionViewChunk> get viewChunks => _chunks.stream;
+
+  final void Function()? _onExecutionChanged;
+  ToolInvocation? get invocation => _execution?.invocation;
+  String? get executionId => _execution?.id;
+  int get executionGeneration => _executionSequence;
+  int get executionStartOffset => _execution?.startOffset ?? outputCursor;
+  bool get canMarkWaiting => _execution?.isWaitingForResult ?? false;
 
   _SessionExecution? _execution;
   int _executionSequence = 0;
@@ -223,14 +249,14 @@ class PooledWorkspaceSession {
     if (busyListenable.value == value) return;
     busyListenable.value = value;
     WorkspaceSessionPoolManager.busyChanges.value++;
+    _onExecutionChanged?.call();
   }
 
   /// 最近一条已结束命令的退出码（含超时/后台提交后才结束的）；
   /// 从未跑完过命令时为 null。配合 busy 可查后台命令是否结束。
   int? lastExitCode;
 
-  /// 当前（前台 / 后台）正在跑的 AI 命令原文；空闲时为 null。焦点 tab 据此
-  /// 把「执行中、结果里还没有 sessionId」的工具调用对到会话上看实况。
+  /// 命令原文仅用于展示。
   String? get currentCommand => _execution?.command;
 
   /// 回看缓冲开头在全量输出流中的偏移（截断丢弃的部分），
@@ -256,7 +282,7 @@ class PooledWorkspaceSession {
   bool markWaitingInput() => _execution?.markWaitingInput() ?? false;
 
   /// 实时输出流（PTY 合并流，含 ANSI 序列，已滤掉哨兵行），供终端页联动渲染。
-  Stream<String> get chunks => _chunks.stream;
+  Stream<String> get chunks => viewChunks.map((chunk) => chunk.data);
 
   static const _truncation = '\x1b[0m…（缓冲已截断，更早输出已丢弃）\r\n';
 
@@ -339,7 +365,13 @@ class PooledWorkspaceSession {
         ..clear()
         ..write(text.substring(cut));
     }
-    if (!_chunks.isClosed) _chunks.add(visible);
+    if (!_chunks.isClosed) {
+      _chunks.add((
+        data: visible,
+        executionId: executionId,
+        responder: _responder,
+      ));
+    }
   }
 
   /// 在本会话里跑 [command]，等哨兵回来或超时。超时不杀会话——命令继续在
@@ -360,6 +392,7 @@ class PooledWorkspaceSession {
     void Function(String chunk)? onOutput,
     bool background = false,
     bool splitStderr = false,
+    ToolInvocation? invocation,
     bool Function()? isCanceled,
   }) async {
     _SessionExecution? submitted;
@@ -407,11 +440,16 @@ class PooledWorkspaceSession {
         '之后再重新执行本条命令。长任务请用 background=true。',
       );
     }
+    if (invocation != null && invocation.workspaceId != workspaceId) {
+      throw const WorkspaceSessionException('任务工作区与终端会话不匹配，命令未执行');
+    }
+    _emitVisible(_displayFilter.flush());
     final execution = _SessionExecution(
       this,
       command,
       onOutput,
       ++_executionSequence,
+      invocation,
     );
     _execution = submitted = execution;
     lastUsedAt = DateTime.now();
@@ -556,7 +594,9 @@ class WorkspaceSessionPool {
     this.workspaceId,
     this.configKey,
     void Function()? onChanged,
+    void Function()? onExecutionChanged,
   }) : _nextId = nextId,
+       _onExecutionChanged = onExecutionChanged,
        _onChanged = onChanged;
 
   final WorkspaceBackend _backend;
@@ -564,6 +604,7 @@ class WorkspaceSessionPool {
 
   /// 会话集合变化（新建 / 关闭 / 回收）时通知，供终端页联动刷新。
   final void Function()? _onChanged;
+  final void Function()? _onExecutionChanged;
 
   /// 池所属工作区的展示名，赋给新建的会话（工作区改名后由管理器更新）。
   String workspaceLabel;
@@ -637,6 +678,7 @@ class WorkspaceSessionPool {
       workspaceId: workspaceId,
       shell: shell,
       onClosed: () => _remove(id),
+      onExecutionChanged: _onExecutionChanged,
       owner: owner,
     );
     _sessions[id] = session;
@@ -721,6 +763,9 @@ class WorkspaceSessionPoolManager extends ChangeNotifier {
   /// 任一会话 busy 变化时 +1（终端后台保持运行据此判断 AI 命令是否在跑）。
   static final ValueNotifier<int> busyChanges = ValueNotifier(0);
 
+  // 会话集合变化与执行变化分开，避免每次命令切换都刷新工作区管理页面。
+  final ValueNotifier<int> executionChanges = ValueNotifier(0);
+
   final Map<Object, WorkspaceSessionPool> _pools = {};
   int _nextId = 1;
 
@@ -768,6 +813,7 @@ class WorkspaceSessionPoolManager extends ChangeNotifier {
       workspaceId: workspaceId,
       configKey: configKey,
       onChanged: notifyListeners,
+      onExecutionChanged: () => executionChanges.value++,
     );
     _pools[key] = pool;
     return pool;
@@ -805,23 +851,24 @@ class WorkspaceSessionPoolManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 把正在等命令结果的会话标记为「在等交互输入」（工具卡片上用户
-  /// 手动兜底的入口），返回命中数。传 [sessionRef]（ID 或名称）时只标记
-  /// 对应会话，避免并行任务时把无关的长命令也提前打断；不传时标记全部。
-  ///
-  /// [workspaceId] 非空时只在该工作区的会话里找（同名会话跨工作区不误伤）。
-  int markWaitingInputAll({String? sessionRef, String? workspaceId}) {
-    var count = 0;
-    for (final session in allSessions()) {
-      if (workspaceId != null && session.workspaceId != workspaceId) continue;
-      if (sessionRef != null &&
-          session.id != sessionRef &&
-          session.name != sessionRef) {
+  /// 在活动执行上查找绑定。执行结束时绑定随执行对象一起释放。
+  PooledWorkspaceSession? executionFor(ToolInvocation invocation) {
+    if (invocation.workspaceId.isEmpty ||
+        invocation.taskId.isEmpty ||
+        invocation.eventId.isEmpty) {
+      return null;
+    }
+    final pool = _pools[invocation.workspaceId];
+    if (pool == null) return null;
+    PooledWorkspaceSession? match;
+    for (final session in pool._sessions.values) {
+      if (!session.alive || !session.busy || session.invocation != invocation) {
         continue;
       }
-      if (session.markWaitingInput()) count++;
+      if (match != null) return null;
+      match = session;
     }
-    return count;
+    return match;
   }
 
   /// 跨池按 ID 关会话；找不到返回 false。

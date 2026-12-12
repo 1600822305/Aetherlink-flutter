@@ -344,6 +344,13 @@ class AgentEngine {
           AgentToolCallRequest call,
           ToolCallEvent event,
         ) async {
+          call = call.copyWith(
+            invocation: (
+              workspaceId: current.workspaceId,
+              taskId: current.id,
+              eventId: event.id,
+            ),
+          );
           final gate = beforeMutatingTool;
           if (gate != null) {
             var readOnly = false;

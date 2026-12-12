@@ -25,6 +25,7 @@ import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace_backend.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace_session_protocol.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
+import 'package:aetherlink_flutter/shared/domain/tool_invocation.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
 
 /// The built-in MCP server name this router serves.
@@ -130,6 +131,7 @@ Future<McpToolResult> runTerminalTool(
   Map<String, Object?> args, {
   Future<void>? cancelSignal,
   bool Function()? isCanceled,
+  ToolInvocation? invocation,
   void Function(String chunk)? onOutput,
 }) async {
   var signaled = false;
@@ -150,6 +152,7 @@ Future<McpToolResult> runTerminalTool(
           args,
           cancelSignal: cancelSignal,
           canceled: canceled,
+          invocation: invocation,
           onOutput: onOutput,
         );
       case 'terminal_session':
@@ -320,6 +323,7 @@ Future<McpToolResult> _execute(
   Map<String, Object?> args, {
   Future<void>? cancelSignal,
   required bool Function() canceled,
+  ToolInvocation? invocation,
   void Function(String chunk)? onOutput,
 }) async {
   final command = requireString(args, 'command');
@@ -388,6 +392,7 @@ Future<McpToolResult> _execute(
     timeout: Duration(milliseconds: timeoutMs),
     cancelSignal: cancelSignal,
     isCanceled: canceled,
+    invocation: invocation,
     onOutput: onOutput,
     background: background,
     splitStderr: splitStderr,
@@ -408,8 +413,8 @@ Future<McpToolResult> _execute(
     if (result.background) 'background': true,
     if (result.background)
       'hint':
-          '命令已在独立的后台会话 ${session.id} 里运行，共用终端不受影响，'
-          '可以继续执行其他命令。用 terminal_session action=output '
+          '${sessionRef == null ? '命令已在独立的后台会话' : '命令已在指定会话'} ${session.id} 里运行，'
+          '该会话在命令结束前保持占用。用 terminal_session action=output '
           'session_id=${session.id} 查看进度（busy=false 且 lastExitCode 非空即'
           '已结束），不再需要时 action=close 关掉它。'
     else if (result.fullScreen)

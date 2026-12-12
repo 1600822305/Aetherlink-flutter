@@ -2,6 +2,7 @@ import 'package:aetherlink_flutter/features/agent/application/engine/agent_cance
 import 'package:aetherlink_flutter/features/agent/application/engine/compaction/agent_microcompact.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
+import 'package:aetherlink_flutter/shared/domain/tool_invocation.dart';
 
 /// 模型发起的一次工具调用请求（function calling 的最小映射）。
 class AgentToolCallRequest {
@@ -10,7 +11,21 @@ class AgentToolCallRequest {
     required this.name,
     required this.argsJson,
     required this.argSummary,
+    this.invocation,
   });
+
+  final ToolInvocation? invocation;
+
+  AgentToolCallRequest copyWith({
+    String? argsJson,
+    ToolInvocation? invocation,
+  }) => AgentToolCallRequest(
+    id: id,
+    name: name,
+    argsJson: argsJson ?? this.argsJson,
+    argSummary: argSummary,
+    invocation: invocation ?? this.invocation,
+  );
 
   final String id;
   final String name;

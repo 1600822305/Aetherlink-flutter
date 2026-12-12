@@ -2,12 +2,22 @@ part of 'workspace_session_pool.dart';
 
 /// 工具只能返回一次。返回之后，执行仍由会话持有，直到收到哨兵或断连。
 class _SessionExecution {
-  _SessionExecution(this.session, this.command, this.onOutput, int sequence)
-    : nonce =
+  _SessionExecution(
+    this.session,
+    this.command,
+    this.onOutput,
+    int sequence,
+    this.invocation,
+  ) : id = '${session.id}:$sequence',
+      startOffset = session.outputCursor,
+      nonce =
           '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}x$sequence';
 
   final PooledWorkspaceSession session;
   final String command;
+  final ToolInvocation? invocation;
+  final String id;
+  final int startOffset;
   final String nonce;
   void Function(String chunk)? onOutput;
   final _reply = Completer<WorkspaceSessionExecResult>();
@@ -51,6 +61,9 @@ class _SessionExecution {
   void _respond(WorkspaceSessionExecResult result) {
     _stopWaiting();
     _reply.complete(result);
+    if (session.busy && (result.waitingInput || result.timedOut)) {
+      session._onExecutionChanged?.call();
+    }
   }
 
   void _stopWaiting() {
@@ -149,12 +162,14 @@ class _SessionExecution {
     final probeNonce = 'p$nonce';
     _probe = RegExp('__AETHER_DONE_${probeNonce}_\\d+__');
     session.recovery.value = SessionRecovery.confirming;
+    session._onExecutionChanged?.call();
     _recovery = Timer(kInterruptSettleTimeout, () {
       _recovery = Timer(
         kSessionIdleTimeout,
         () => session._expireUnknown(this),
       );
       session.recovery.value = SessionRecovery.unknown;
+      session._onExecutionChanged?.call();
     });
     session._displayFilter.beginEcho(':', show: false);
     session._shell.write(utf8.encode(buildSentinelInput(':', probeNonce)));

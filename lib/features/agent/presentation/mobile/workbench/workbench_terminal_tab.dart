@@ -5,6 +5,7 @@ import 'package:xterm3/xterm.dart';
 import 'package:xterm3/flutter.dart';
 
 import 'package:aetherlink_flutter/app/di/agent_terminal_access.dart';
+import 'package:aetherlink_flutter/features/agent/application/agent_task_selectors.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_terminal_focus.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/session_terminal.dart';
@@ -17,7 +18,13 @@ import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 /// 会话 chip），并支持手动新建 / 关闭会话；关闭视图只断订阅不关会话
 /// （会话生命周期归会话池 / AI 管）。
 class WorkbenchTerminalTab extends ConsumerStatefulWidget {
-  const WorkbenchTerminalTab({required this.task, super.key});
+  const WorkbenchTerminalTab({
+    required this.task,
+    required this.active,
+    super.key,
+  });
+
+  final bool active;
 
   final AgentTask task;
 
@@ -29,54 +36,51 @@ class WorkbenchTerminalTab extends ConsumerStatefulWidget {
 class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
   final Map<String, SessionTerminalAttachment> _views = {};
   String? _activeId;
-  WorkspaceSessionPoolManager? _manager;
+  AgentTerminalTarget? _follow;
+  bool _visible = false;
   final TerminalExtraKeysController _extraKeys = TerminalExtraKeysController();
   bool _creating = false;
 
   @override
   void initState() {
     super.initState();
-    final manager = ref.read(agentSessionPoolManagerProvider);
-    manager.addListener(_onPoolChanged);
-    _manager = manager;
-    // 终端 tab 是被「终端」跳转首次创建的：取走还没消费的请求。
     final pending = ref.read(agentTerminalFocusProvider);
-    if (pending != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _applyFocus(pending));
+    if (pending != null && pending.fresh && pending.taskId == widget.task.id) {
+      _selectTarget(pending);
     }
   }
 
-  /// 选中跳转请求指向的会话：按 ID / 名称在本任务工作区内匹配；没给会话
-  /// 时选正在忙的 AI 会话（默认会话的命令还在跑）。会话已关闭时提示。
-  void _applyFocus(AgentTerminalFocusRequest request) {
-    if (!mounted || request.taskId != widget.task.id || !request.fresh) return;
-    ref.read(agentTerminalFocusProvider.notifier).consume(request);
-    final manager = _manager;
-    if (manager == null) return;
-    final sessions = agentAliveSessions(manager, widget.task.workspaceId);
-    final target = request.sessionRef;
-    PooledWorkspaceSession? match;
-    if (target != null) {
-      match =
-          sessions.where((s) => s.id == target).firstOrNull ??
-          sessions.where((s) => s.name == target).firstOrNull;
-      if (match == null) {
-        AppToast.info(context, '会话 $target 已关闭（空闲回收、App 重启或已手动关闭）');
-        return;
+  void _selectTarget(AgentTerminalFocusRequest request) {
+    _follow = request.target;
+    _activeId = request.target.session.id;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        ref.read(agentTerminalFocusProvider.notifier).consume(request);
       }
-    } else {
-      final busy = sessions
-          .where((s) => s.busy && s.owner == SessionOwner.ai)
-          .toList()
-        ..sort((a, b) => b.lastUsedAt.compareTo(a.lastUsedAt));
-      match = busy.firstOrNull;
-    }
-    if (match != null) setState(() => _activeId = match!.id);
+    });
   }
+
+  void _selectSession(String id) {
+    setState(() {
+      _follow = null;
+      _activeId = id;
+    });
+  }
+
+  bool _inScope(PooledWorkspaceSession session) =>
+      mounted &&
+      widget.active &&
+      session.alive &&
+      session.workspaceId == widget.task.workspaceId &&
+      ref.read(agentTaskProvider(widget.task.id))?.workspaceId ==
+          session.workspaceId &&
+      identical(
+        ref.read(agentSessionPoolManagerProvider).find(session.id),
+        session,
+      );
 
   @override
   void dispose() {
-    _manager?.removeListener(_onPoolChanged);
     for (final view in _views.values) {
       view.detach();
     }
@@ -84,30 +88,19 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
     super.dispose();
   }
 
-  /// 会话池变化（新建 / 关闭 / 回收）：刷新 chips，剔除已死会话的视图。
-  /// 池的 _prune 可能在 build 期间触发通知，延到帧末再 setState。
-  void _onPoolChanged() {
-    if (!mounted) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      setState(() {
-        _views.removeWhere((id, view) {
-          if (view.session.alive) return false;
-          view.detach();
-          return true;
-        });
-        if (_activeId != null && !_views.containsKey(_activeId)) {
-          _activeId = null;
-        }
-      });
-    });
-  }
-
   SessionTerminalAttachment _viewFor(PooledWorkspaceSession session) =>
       _views.putIfAbsent(
         session.id,
-        () =>
-            SessionTerminalAttachment(session, transform: _extraKeys.transform),
+        () => SessionTerminalAttachment(
+          session,
+          active: false,
+          transform: _extraKeys.transform,
+          canWrite: () =>
+              _visible &&
+              _activeId == session.id &&
+              _inScope(session) &&
+              (_follow?.isCurrent ?? true),
+        ),
       );
 
   Future<void> _createSession() async {
@@ -118,7 +111,7 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
         ref,
         widget.task.workspaceId,
       );
-      if (mounted) setState(() => _activeId = session.id);
+      if (_inScope(session)) _selectSession(session.id);
     } on WorkspaceSessionException catch (e) {
       if (mounted) AppToast.info(context, e.message);
     } catch (e) {
@@ -129,7 +122,7 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
   }
 
   Future<void> _closeSession(PooledWorkspaceSession session) async {
-    await _manager?.close(session.id);
+    if (_inScope(session)) await session.close();
   }
 
   void _toggleKeyboard(FocusNode node) {
@@ -143,16 +136,26 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
   @override
   Widget build(BuildContext context) {
     ref.listen(agentTerminalFocusProvider, (_, next) {
-      if (next != null) _applyFocus(next);
+      if (next != null && next.taskId == widget.task.id && next.fresh) {
+        setState(() => _selectTarget(next));
+      }
     });
-    final manager = ref.watch(agentSessionPoolManagerProvider);
-    final sessions = agentAliveSessions(manager, widget.task.workspaceId);
-    if (sessions.isEmpty) {
-      return _empty(context);
+    _visible = widget.active && (ModalRoute.isCurrentOf(context) ?? true);
+    final sessions = ref.watch(agentTerminalSessionsProvider(widget.task.id));
+    _views.removeWhere((id, view) {
+      if (sessions.contains(view.session)) return false;
+      view.detach();
+      return true;
+    });
+    if (sessions.isEmpty) return _empty(context);
+
+    _activeId ??= sessions.first.id;
+    final active = sessions.where((s) => s.id == _activeId).firstOrNull;
+    final valid = active != null && (_follow?.matches(ref) ?? true);
+    final view = valid ? _viewFor(active) : null;
+    for (final candidate in _views.values) {
+      candidate.setActive(_visible && identical(candidate, view));
     }
-    final active =
-        sessions.where((s) => s.id == _activeId).firstOrNull ?? sessions.first;
-    final view = _viewFor(active);
     // 与工作区终端页共用「终端字号」设置。
     final fontSize = ref.watch(terminalFontSizeProvider);
     return Container(
@@ -176,9 +179,8 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
                       separatorBuilder: (_, __) => const SizedBox(width: 6),
                       itemBuilder: (context, index) => SessionChip(
                         session: sessions[index],
-                        selected: sessions[index].id == active.id,
-                        onTap: () =>
-                            setState(() => _activeId = sessions[index].id),
+                        selected: identical(sessions[index], view?.session),
+                        onTap: () => _selectSession(sessions[index].id),
                         onClose: () => _closeSession(sessions[index]),
                       ),
                     ),
@@ -195,39 +197,52 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
                 ],
               ),
             ),
-            AiSessionStatusBar(session: active),
-            Expanded(
-              child: TerminalSelectionPageLock(
-                controller: view.controller,
-                child: MediaQuery.removePadding(
-                  // xterm 用 MediaQuery.padding 当内边距（为全屏终端设计）；嵌在页面中
-                  // 时会把状态栏高度算进来，顶部留白、底部行被挤出可视区。
-                  context: context,
-                  removeTop: true,
-                  removeBottom: true,
-                  removeLeft: true,
-                  removeRight: true,
-                  child: TerminalView(
-                  view.terminal,
+            if (view == null)
+              const Expanded(
+                child: Center(
+                  child: Text(
+                    '原命令已结束或会话已变化，请选择会话',
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                ),
+              )
+            else ...[
+              AiSessionStatusBar(view: view),
+              Expanded(
+                child: TerminalSelectionPageLock(
                   controller: view.controller,
-                  focusNode: view.focusNode,
-                  textStyle: TerminalStyle(fontSize: fontSize),
-                  padding: const EdgeInsets.all(8),
-                ),
+                  child: MediaQuery.removePadding(
+                    // xterm 用 MediaQuery.padding 当内边距（为全屏终端设计）；嵌在页面中
+                    // 时会把状态栏高度算进来，顶部留白、底部行被挤出可视区。
+                    context: context,
+                    removeTop: true,
+                    removeBottom: true,
+                    removeLeft: true,
+                    removeRight: true,
+                    child: TerminalView(
+                      view.terminal,
+                      key: ObjectKey(view),
+                      onPaste: () => view.pasteClipboard(context),
+                      controller: view.controller,
+                      focusNode: view.focusNode,
+                      textStyle: TerminalStyle(fontSize: fontSize),
+                      padding: const EdgeInsets.all(8),
+                    ),
+                  ),
                 ),
               ),
-            ),
-            TerminalExtraKeysBar(
-              controller: _extraKeys,
-              terminal: view.terminal,
-              onCopy: () => copyTerminalSelection(
-                context,
-                view.terminal,
-                view.controller,
+              TerminalExtraKeysBar(
+                controller: _extraKeys,
+                terminal: view.terminal,
+                onCopy: () => copyTerminalSelection(
+                  context,
+                  view.terminal,
+                  view.controller,
+                ),
+                onPaste: () => view.pasteClipboard(context),
+                onToggleKeyboard: () => _toggleKeyboard(view.focusNode),
               ),
-              onPaste: () => pasteClipboardToTerminal(context, view.terminal),
-              onToggleKeyboard: () => _toggleKeyboard(view.focusNode),
-            ),
+            ],
           ],
         ),
       ),

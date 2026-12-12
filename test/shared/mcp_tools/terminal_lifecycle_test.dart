@@ -50,6 +50,68 @@ void main() {
     container.dispose();
   });
 
+  test('相同命令带 cwd 仍按真实事件定位，后台中断不影响前台', () async {
+    const a = (workspaceId: 'test', taskId: 't', eventId: 'a');
+    const b = (workspaceId: 'test', taskId: 't', eventId: 'b');
+    const args = {
+      'workspace': 'test',
+      'command': 'make',
+      'cwd': '/project',
+      'eventId': 'untrusted',
+      'taskId': 'untrusted',
+    };
+    final first = await runTerminalTool(ref, 'terminal_execute', {
+      ...args,
+      'background': true,
+    }, invocation: a);
+    expect(first.text, contains('独立的后台会话'));
+    final second = runTerminalTool(
+      ref,
+      'terminal_execute',
+      args,
+      invocation: b,
+    );
+    await Future<void>.delayed(Duration.zero);
+    final background = manager.executionFor(a)!;
+    final foreground = manager.executionFor(b)!;
+    expect(foreground, isNot(same(background)));
+    expect(foreground.currentCommand, "cd '/project' && make");
+    expect(background.currentCommand, foreground.currentCommand);
+    expect(
+      manager.executionFor((
+        workspaceId: 'test',
+        taskId: 'untrusted',
+        eventId: 'untrusted',
+      )),
+      isNull,
+    );
+    background.interrupt();
+    expect(backend.shells.first.written.toString(), contains('\x03'));
+    expect(backend.shells.last.written.toString(), isNot(contains('\x03')));
+    expect(foreground.markWaitingInput(), isTrue);
+    expect(jsonDecode((await second).text)['data']['waitingInput'], isTrue);
+    expect(manager.executionFor(b), same(foreground));
+    expect(foreground.canMarkWaiting, isFalse);
+    await foreground.close();
+    expect(manager.executionFor(b), isNull);
+  });
+
+  test('指定会话后台提交保持占用，模型参数不能创建执行绑定', () async {
+    final result = await runTerminalTool(ref, 'terminal_execute', {
+      'workspace': 'test',
+      'command': 'make',
+      'session': 'named',
+      'background': true,
+      'invocation': {'workspaceId': 'test', 'eventId': 'a', 'taskId': 't'},
+    });
+    expect(result.text, contains('指定会话'));
+    expect(result.text, isNot(contains('独立的后台会话')));
+    final session = manager.allSessions().single;
+    expect(session.busy, isTrue);
+    expect(session.invocation, isNull);
+    expect(session.name, 'named');
+  });
+
   for (final background in [false, true]) {
     test('terminal_execute 取消尚未提交的命令，background=$background', () async {
       final gate = backend.connectGate = Completer<void>();

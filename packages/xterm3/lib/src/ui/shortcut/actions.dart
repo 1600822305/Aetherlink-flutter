@@ -37,6 +37,7 @@ class TerminalActions extends StatelessWidget {
     required this.getLineHeight,
     required this.child,
     this.beforePaste,
+    this.onPaste,
     this.readOnly = false,
   });
 
@@ -52,6 +53,8 @@ class TerminalActions extends StatelessWidget {
   /// still holding back reaches the terminal ahead of what is pasted.
   final VoidCallback? beforePaste;
 
+  final Future<void> Function()? onPaste;
+
   /// True if pasting should do nothing.
   final bool readOnly;
 
@@ -65,7 +68,19 @@ class TerminalActions extends StatelessWidget {
           onInvoke: (intent) async {
             if (readOnly) return null;
             beforePaste?.call();
+            final paste = onPaste;
+            if (paste != null) {
+              await paste();
+              return null;
+            }
             final data = await Clipboard.getData(Clipboard.kTextPlain);
+            if (!context.mounted) return null;
+            final current = context.widget as TerminalActions;
+            if (current.readOnly ||
+                current.terminal != terminal ||
+                current.controller != controller) {
+              return null;
+            }
             final text = data?.text;
             if (text != null) {
               terminal.paste(text);

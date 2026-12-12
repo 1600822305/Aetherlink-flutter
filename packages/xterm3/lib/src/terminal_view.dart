@@ -126,6 +126,7 @@ class TerminalView extends StatefulWidget {
     this.alwaysShowCursor = false,
     this.deleteDetection = false,
     this.shortcuts,
+    this.onPaste,
     this.onKeyEvent,
     this.readOnly = false,
     this.hardwareKeyboardOnly = false,
@@ -217,6 +218,10 @@ class TerminalView extends StatefulWidget {
   /// Shortcuts for this terminal. This has higher priority than input handler
   /// of the terminal If not provided, [defaultTerminalShortcuts] will be used.
   final Map<ShortcutActivator, Intent>? shortcuts;
+
+  /// Allows the host to validate the input target across an async clipboard read.
+  /// Held input is committed before this callback runs.
+  final Future<void> Function()? onPaste;
 
   /// Keyboard event handler of the terminal. This has higher priority than
   /// [shortcuts] and input handler of the terminal.
@@ -544,6 +549,7 @@ class TerminalViewState extends State<TerminalView> {
       getScrollPosition: () => _scrollableKey.currentState?.position,
       getLineHeight: () => renderTerminal.lineHeight,
       beforePaste: () => _customTextEditKey.currentState?.commitHeld(),
+      onPaste: widget.onPaste,
       readOnly: widget.readOnly,
       child: child,
     );

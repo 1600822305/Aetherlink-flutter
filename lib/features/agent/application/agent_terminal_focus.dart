@@ -1,62 +1,200 @@
-// 事件流终端命令 → 工作台终端 tab 的联动跳转请求。
-//
-// 工具行点「终端」：写入一条请求 → 任务壳翻到工作台页、工作台切到终端
-// tab、终端 tab 选中对应会话 chip。终端 tab 首次进入时才创建（离屏保活
-// 前不存在），所以请求保留到被消费，由终端 tab 在 initState / 监听里取走。
-
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-/// 一次跳转请求。[sessionRef] 为会话 ID 或名称；null 表示「不知道是哪个
-/// 会话」（如默认会话的命令仍在运行、结果里还没有 sessionId），由终端 tab
-/// 选正在忙的 AI 会话兜底。
-class AgentTerminalFocusRequest {
-  AgentTerminalFocusRequest({required this.taskId, this.sessionRef})
-    : at = DateTime.now();
+import 'package:aetherlink_flutter/app/di/agent_terminal_access.dart';
+import 'package:aetherlink_flutter/features/agent/application/agent_task_selectors.dart';
+import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
+
+/// 仅监听会话集合与执行状态，命令输出由视图单独订阅。
+final agentTerminalSessionsProvider = Provider.autoDispose
+    .family<List<PooledWorkspaceSession>, String>((ref, taskId) {
+      final workspaceId = ref.watch(
+        agentTaskProvider(taskId).select((t) => t?.workspaceId),
+      );
+      if (workspaceId == null || workspaceId.isEmpty) return const [];
+      final manager = ref.watch(agentSessionPoolManagerProvider);
+      void changed() => ref.invalidateSelf();
+      manager.addListener(changed);
+      manager.executionChanges.addListener(changed);
+      ref.onDispose(() {
+        manager.removeListener(changed);
+        manager.executionChanges.removeListener(changed);
+      });
+      return agentAliveSessions(manager, workspaceId);
+    });
+
+/// 点击时冻结会话与执行身份。用户在列表中主动选中的会话也要防止跳转途中换代。
+class AgentTerminalTarget {
+  AgentTerminalTarget(this.taskId, this.session, {this.eventId})
+    : executionId = session.executionId,
+      generation = session.executionGeneration;
 
   final String taskId;
-  final String? sessionRef;
-  final DateTime at;
+  final PooledWorkspaceSession session;
+  final String? eventId;
+  final String? executionId;
+  final int generation;
 
-  /// 过期的请求不再生效（避免很久之后首次打开终端 tab 被旧请求劫持）。
-  bool get fresh => DateTime.now().difference(at) < const Duration(seconds: 5);
+  bool get isCurrent =>
+      session.alive &&
+      session.executionGeneration == generation &&
+      session.executionId == executionId;
+
+  bool matches(WidgetRef ref) =>
+      isCurrent &&
+      ref.read(agentTaskProvider(taskId))?.workspaceId == session.workspaceId &&
+      identical(
+        ref.read(agentSessionPoolManagerProvider).find(session.id),
+        session,
+      );
+
+  bool get canControl =>
+      isCurrent &&
+      executionId != null &&
+      eventId != null &&
+      session.invocation ==
+          (
+            taskId: taskId,
+            workspaceId: session.workspaceId,
+            eventId: eventId,
+          ) &&
+      session.recovery.value == SessionRecovery.none;
+
+  bool markWaiting() => canControl && session.markWaitingInput();
+
+  bool interrupt() {
+    if (!canControl) return false;
+    session.interrupt();
+    return true;
+  }
+}
+
+final agentTerminalTargetProvider = Provider.autoDispose
+    .family<AgentTerminalTarget?, ({String taskId, ToolCallEvent event})>((
+      ref,
+      key,
+    ) {
+      final sessions = ref.watch(agentTerminalSessionsProvider(key.taskId));
+      if (sessions.isEmpty) return null;
+      final workspaceId = ref.watch(
+        agentTaskProvider(key.taskId).select((t) => t?.workspaceId),
+      );
+      if (workspaceId == null) return null;
+      return resolveTerminalTarget(
+        ref.watch(agentSessionPoolManagerProvider),
+        workspaceId: workspaceId,
+        taskId: key.taskId,
+        event: key.event,
+      );
+    });
+
+AgentTerminalTarget? resolveTerminalTarget(
+  WorkspaceSessionPoolManager manager, {
+  required String workspaceId,
+  required String taskId,
+  required ToolCallEvent event,
+}) {
+  if (workspaceId.isEmpty || taskId.isEmpty || event.id.isEmpty) return null;
+  if (event.toolName == 'terminal_execute') {
+    final session = manager.executionFor((
+      workspaceId: workspaceId,
+      taskId: taskId,
+      eventId: event.id,
+    ));
+    if (session != null) {
+      return AgentTerminalTarget(taskId, session, eventId: event.id);
+    }
+  }
+  // 旧卡片只能跳到空闲会话，不能借历史 ID 进入另一条正在运行的命令。
+  final id = terminalToolSessionId(event);
+  if (id == null) return null;
+  final session = manager.find(id);
+  if (session == null ||
+      !session.alive ||
+      session.workspaceId != workspaceId ||
+      session.busy) {
+    return null;
+  }
+  return AgentTerminalTarget(taskId, session);
+}
+
+Map<String, dynamic>? _object(String? text) {
+  if (text == null || text.isEmpty) return null;
+  try {
+    final value = jsonDecode(text);
+    return value is Map<String, dynamic> ? value : null;
+  } on FormatException {
+    return null;
+  }
+}
+
+bool isTerminalSessionList(ToolCallEvent event) =>
+    event.toolName == 'terminal_session' &&
+    _object(event.argsDetail)?['action'] == 'list';
+
+Set<String> terminalListIds(ToolCallEvent event) {
+  if (!isTerminalSessionList(event) ||
+      event.state != AgentToolCallState.success) {
+    return {};
+  }
+  final result = _object(event.resultDetail);
+  final data = result?['data'];
+  if (result?['success'] != true || data is! Map) return {};
+  final entries = data['sessions'];
+  if (entries is! List) return {};
+  return {
+    for (final entry in entries)
+      if (entry is Map && entry['sessionId'] is String)
+        entry['sessionId'] as String,
+  };
+}
+
+/// 只接受成功结果的单一会话 ID。截断结果、参数中的名称和输出正文均不参与匹配。
+String? terminalToolSessionId(ToolCallEvent event) {
+  if (event.state != AgentToolCallState.success) return null;
+  if (event.toolName == 'terminal_session') {
+    final action = _object(event.argsDetail)?['action'];
+    if (!const {'output', 'write', 'interrupt'}.contains(action)) return null;
+  } else if (event.toolName != 'terminal_execute') {
+    return null;
+  }
+  final result = _object(event.resultDetail);
+  final data = result?['data'];
+  if (result?['success'] != true ||
+      data is! Map ||
+      data.containsKey('sessions')) {
+    return null;
+  }
+  final id = data['sessionId'];
+  return id is String && id.isNotEmpty ? id : null;
+}
+
+class AgentTerminalFocusRequest {
+  AgentTerminalFocusRequest(this.target);
+
+  final AgentTerminalTarget target;
+  String get taskId => target.taskId;
+  final DateTime _at = DateTime.now();
+
+  bool get fresh => DateTime.now().difference(_at) < const Duration(seconds: 5);
 }
 
 final agentTerminalFocusProvider =
-    NotifierProvider<AgentTerminalFocusNotifier, AgentTerminalFocusRequest?>(
-      AgentTerminalFocusNotifier.new,
-    );
+    NotifierProvider.autoDispose<
+      AgentTerminalFocusNotifier,
+      AgentTerminalFocusRequest?
+    >(AgentTerminalFocusNotifier.new);
 
 class AgentTerminalFocusNotifier extends Notifier<AgentTerminalFocusRequest?> {
   @override
   AgentTerminalFocusRequest? build() => null;
 
-  void request(String taskId, {String? sessionRef}) =>
-      state = AgentTerminalFocusRequest(taskId: taskId, sessionRef: sessionRef);
+  void request(AgentTerminalTarget target) {
+    if (target.isCurrent) state = AgentTerminalFocusRequest(target);
+  }
 
-  /// 终端 tab 选中会话后调用。
   void consume(AgentTerminalFocusRequest request) {
     if (identical(state, request)) state = null;
-  }
-}
-
-/// 终端工具调用的目标会话：优先结果里的 `sessionId`（默认会话也有），
-/// 其次参数里的 `session` / `session_id`。都没有返回 null。
-String? terminalToolSessionRef({String? argsDetail, String? resultDetail}) {
-  final result = resultDetail;
-  if (result != null && result.isNotEmpty) {
-    final m = RegExp(r'"sessionId"\s*:\s*"([^"]+)"').firstMatch(result);
-    if (m != null) return m.group(1);
-  }
-  final raw = argsDetail;
-  if (raw == null || raw.isEmpty) return null;
-  try {
-    final args = jsonDecode(raw);
-    if (args is! Map) return null;
-    final ref = (args['session'] ?? args['session_id'])?.toString().trim();
-    return (ref == null || ref.isEmpty) ? null : ref;
-  } on FormatException {
-    return null;
   }
 }

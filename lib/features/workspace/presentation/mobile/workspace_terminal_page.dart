@@ -111,12 +111,14 @@ class WorkspaceTerminalPage extends ConsumerStatefulWidget {
   const WorkspaceTerminalPage({
     required this.topInset,
     required this.onBack,
+    this.active = true,
     this.initialDirectory,
     super.key,
   });
 
   final double topInset;
   final VoidCallback onBack;
+  final bool active;
 
   /// 首个 tab 的初始工作目录；null ⇒ workspace root。
   final String? initialDirectory;
@@ -167,11 +169,12 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
 
   /// 消费聊天「在终端中查看」的请求：找到对应 AI 会话并打开其联动 tab。
   void _consumeFocusRequest() {
+    if (!mounted) return;
     final id = ref.read(terminalFocusSessionProvider);
     if (id == null) return;
     ref.read(terminalFocusSessionProvider.notifier).clear();
     final session = _poolManager?.find(id);
-    if (session != null && session.alive) {
+    if (session != null && _canAccess(session)) {
       _openAiSession(session);
     } else {
       AppToast.info(context, '该 AI 会话已结束或已回收');
@@ -218,20 +221,39 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
   List<PooledWorkspaceSession> _aiSessions(Workspace? workspace) {
     final manager = _poolManager;
     if (manager == null || workspace == null) return const [];
-    final isProot = workspace.backendType == WorkspaceBackendType.prootLocal;
     return [
       for (final s in manager.allSessions())
-        if (s.workspaceId == workspace.id || (s.workspaceId == null && isProot))
-          s,
+        if (_inWorkspace(s, workspace)) s,
     ];
   }
 
+  bool _inWorkspace(PooledWorkspaceSession session, Workspace? workspace) =>
+      workspace != null &&
+      session.alive &&
+      (session.workspaceId == workspace.id ||
+          (session.workspaceId == null &&
+              workspace.backendType == WorkspaceBackendType.prootLocal));
+
+  bool _canAccess(PooledWorkspaceSession session) =>
+      mounted &&
+      _inWorkspace(session, ref.read(currentWorkspaceProvider)) &&
+      identical(_poolManager?.find(session.id), session);
+
   void _openAiSession(PooledWorkspaceSession session) {
+    if (!_canAccess(session)) return;
     setState(() {
       _aiViews.putIfAbsent(
         session.id,
-        () =>
-            SessionTerminalAttachment(session, transform: _extraKeys.transform),
+        () => SessionTerminalAttachment(
+          session,
+          active: false,
+          canWrite: () =>
+              mounted &&
+              widget.active &&
+              _activeAi == session.id &&
+              _canAccess(session),
+          transform: _extraKeys.transform,
+        ),
       );
       _activeAi = session.id;
     });
@@ -274,6 +296,7 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
       // 输入先过额外按键条的 Ctrl / Alt 粘滞转换再写进 PTY。
       tab.terminal.onOutput = (data) =>
           session.write(utf8.encode(_extraKeys.transform(data)));
+      tab.terminal.onReply = (data) => session.write(utf8.encode(data));
       tab.terminal.onResize = (w, h, _, __) => session.resize(w, h);
       // cast 到 List<int>：Utf8Decoder 的 StreamTransformer 反化是
       // <List<int>, String>，Stream<Uint8List>.transform 在运行时泛型检查下
@@ -499,6 +522,16 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
     final workspace = ref.watch(currentWorkspaceProvider);
     final backend = ref.watch(workspacePreviewBackendProvider);
     final canExec = backend?.capabilities.canExec ?? false;
+    final visible = widget.active && ModalRoute.isCurrentOf(context) != false;
+    _aiViews.removeWhere((id, view) {
+      if (_inWorkspace(view.session, workspace)) {
+        view.setActive(visible && canExec && id == _activeAi);
+        return false;
+      }
+      unawaited(view.detach());
+      if (id == _activeAi) _activeAi = null;
+      return true;
+    });
     final isProot = workspace?.backendType == WorkspaceBackendType.prootLocal;
     final topPad = MediaQuery.paddingOf(context).top + widget.topInset;
     final tab = _tab;
@@ -663,6 +696,7 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
   }
 
   Future<void> _closeAiSession(PooledWorkspaceSession session) async {
+    if (!widget.active || !_canAccess(session)) return;
     await _poolManager?.close(session.id);
     if (mounted) _refreshAiViews();
   }
@@ -731,7 +765,7 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
     if (aiView != null) {
       return Column(
         children: [
-          AiSessionStatusBar(session: aiView.session),
+          AiSessionStatusBar(view: aiView),
           Expanded(
             child: TerminalSelectionPageLock(
               controller: aiView.controller,
@@ -744,13 +778,15 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
                 removeLeft: true,
                 removeRight: true,
                 child: TerminalView(
-                aiView.terminal,
-                controller: aiView.controller,
-                focusNode: aiView.focusNode,
-                textStyle: textStyle,
-                padding: const EdgeInsets.all(8),
-              ),
+                  aiView.terminal,
+                  key: ObjectKey(aiView),
+                  onPaste: () => aiView.pasteClipboard(context),
+                  controller: aiView.controller,
+                  focusNode: aiView.focusNode,
+                  textStyle: textStyle,
+                  padding: const EdgeInsets.all(8),
                 ),
+              ),
             ),
           ),
           TerminalExtraKeysBar(
@@ -761,7 +797,7 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
               aiView.terminal,
               aiView.controller,
             ),
-            onPaste: () => pasteClipboardToTerminal(context, aiView.terminal),
+            onPaste: () => aiView.pasteClipboard(context),
             onFontAdjust: ref.read(terminalFontSizeProvider.notifier).adjust,
             onJumpToFile: () => _jumpToFileLink(aiView.terminal),
             onToggleKeyboard: () => _toggleKeyboard(aiView.focusNode),
@@ -771,6 +807,23 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
     }
     final tab = _tab;
     if (tab.connected && tab.session != null) {
+      Future<void> paste(_TerminalTab target) {
+        final session = target.session;
+        return pasteClipboardToTerminal(
+          context,
+          target.terminal,
+          controller: target.controller,
+          canPaste: () =>
+              mounted &&
+              widget.active &&
+              ModalRoute.of(context)?.isCurrent != false &&
+              _activeAi == null &&
+              identical(_tab, target) &&
+              target.connected &&
+              identical(target.session, session),
+        );
+      }
+
       // 不自动聚焦：进终端页不弹输入法；点按终端时 TerminalView 会自行
       // requestFocus 呼出键盘。IndexedStack 保活所有 tab 的渲染状态。
       return Column(
@@ -785,18 +838,20 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
                 removeLeft: true,
                 removeRight: true,
                 child: IndexedStack(
-                index: _active,
-                children: [
-                  for (final t in _tabs)
-                    TerminalView(
-                      t.terminal,
-                      controller: t.controller,
-                      focusNode: t.focusNode,
-                      textStyle: textStyle,
-                      padding: const EdgeInsets.all(8),
-                    ),
-                ],
-              ),
+                  index: _active,
+                  children: [
+                    for (final t in _tabs)
+                      TerminalView(
+                        t.terminal,
+                        key: ObjectKey(t),
+                        onPaste: () => paste(t),
+                        controller: t.controller,
+                        focusNode: t.focusNode,
+                        textStyle: textStyle,
+                        padding: const EdgeInsets.all(8),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -805,7 +860,7 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
             terminal: tab.terminal,
             onCopy: () =>
                 copyTerminalSelection(context, tab.terminal, tab.controller),
-            onPaste: () => pasteClipboardToTerminal(context, tab.terminal),
+            onPaste: () => paste(tab),
             onFontAdjust: ref.read(terminalFontSizeProvider.notifier).adjust,
             onJumpToFile: () => _jumpToFileLink(tab.terminal),
             onToggleKeyboard: () => _toggleKeyboard(tab.focusNode),

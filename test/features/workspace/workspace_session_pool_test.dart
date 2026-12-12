@@ -107,7 +107,14 @@ void main() {
   test('没有正在等结果的 exec 时手动标记返回 false', () async {
     final session = await pool.create();
     expect(session.markWaitingInput(), isFalse);
-    expect(WorkspaceSessionPoolManager().markWaitingInputAll(), 0);
+    expect(
+      WorkspaceSessionPoolManager().executionFor((
+        workspaceId: 'w',
+        taskId: 'task',
+        eventId: 'missing',
+      )),
+      isNull,
+    );
   });
 
   test('超时占用中的会话拒绝新 exec', () async {
@@ -704,15 +711,20 @@ void main() {
     ]);
   });
 
-  test('markWaitingInputAll 传 sessionRef 只标记目标会话', () async {
+  test('仅标记同工作区内指定事件，不受相同命令影响', () async {
     final manager = WorkspaceSessionPoolManager();
-    final p = manager.poolFor(backend);
+    final p = manager.poolFor(backend, workspaceId: 'w');
+    addTearDown(p.closeAll);
+    const first = (workspaceId: 'w', taskId: 't', eventId: 'a');
+    const second = (workspaceId: 'w', taskId: 't', eventId: 'b');
     final a = await p.create(name: 'build');
     final b = await p.create(name: 'ask');
-    final futureA = a.exec('make -j');
-    final futureB = b.exec('npx create-app');
+    final futureA = a.exec('make', invocation: first);
+    final futureB = b.exec('make', invocation: second);
     await Future<void>.delayed(Duration.zero);
-    expect(manager.markWaitingInputAll(sessionRef: 'ask'), 1);
+    expect(manager.executionFor(second)?.markWaitingInput(), isTrue);
+    expect(manager.executionFor(first)?.canMarkWaiting, isTrue);
+    expect(manager.executionFor(second), same(b));
     final resultB = await futureB;
     expect(resultB.waitingInput, isTrue);
     // 未命中的会话不受影响，仍在等哨兵。
@@ -820,7 +832,7 @@ void main() {
       expect(s.name, s.id);
     });
 
-    test('markWaitingInputAll 传 workspaceId 只标记该工作区的同名会话', () async {
+    test('工作区和任务必须都匹配，错误工作区在写入前拒绝', () async {
       final manager = WorkspaceSessionPoolManager();
       final a = await manager
           .poolFor(backend, workspaceId: 'ws-a')
@@ -828,13 +840,28 @@ void main() {
       final b = await manager
           .poolFor(backend, workspaceId: 'ws-b')
           .create(name: 'build');
-      final futureA = a.exec('make');
-      final futureB = b.exec('make');
+      addTearDown(a.close);
+      addTearDown(b.close);
+      const first = (workspaceId: 'ws-a', taskId: 't', eventId: 'e');
+      const second = (workspaceId: 'ws-b', taskId: 't', eventId: 'e');
+      await expectLater(
+        a.exec('make', invocation: second),
+        throwsA(isA<WorkspaceSessionException>()),
+      );
+      expect(backend.shells.first.written.isEmpty, isTrue);
+      final futureA = a.exec('make', invocation: first);
+      final futureB = b.exec('make', invocation: second);
       await Future<void>.delayed(Duration.zero);
       expect(
-        manager.markWaitingInputAll(sessionRef: 'build', workspaceId: 'ws-b'),
-        1,
+        manager.executionFor((
+          workspaceId: 'ws-b',
+          taskId: 'other',
+          eventId: 'e',
+        )),
+        isNull,
       );
+      expect(manager.executionFor(second)?.markWaitingInput(), isTrue);
+      expect(manager.executionFor(first)?.canMarkWaiting, isTrue);
       expect((await futureB).waitingInput, isTrue);
       expect(a.busy, isTrue);
       a.markWaitingInput();

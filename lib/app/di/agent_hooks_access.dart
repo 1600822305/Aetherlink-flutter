@@ -636,12 +636,7 @@ class HookedAgentToolExecutor extends AgentToolExecutor {
     // 改用新入参执行；改写事实落时间线告知用户。
     var effectiveCall = call;
     if (preVerdict != null && preVerdict.updatedArgsJson.isNotEmpty) {
-      effectiveCall = AgentToolCallRequest(
-        id: call.id,
-        name: call.name,
-        argsJson: preVerdict.updatedArgsJson,
-        argSummary: call.argSummary,
-      );
+      effectiveCall = call.copyWith(argsJson: preVerdict.updatedArgsJson);
       final sink = timeline;
       if (sink != null) {
         try {

@@ -19,12 +19,14 @@ import 'package:aetherlink_flutter/features/agent/presentation/mobile/workbench/
 class WorkbenchPage extends ConsumerStatefulWidget {
   const WorkbenchPage({
     required this.task,
+    this.active = true,
     this.onBackToChat,
     this.initialFilePath,
     super.key,
   });
 
   final AgentTask task;
+  final bool active;
   final String? initialFilePath;
 
   /// 顶栏左侧返回键：滑回事件流页（不会横滑的用户的退路）。
@@ -39,9 +41,17 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage>
   /// 各任务上次选中的 tab（内存级记忆：切回聊天再进工作台不丢选中态）。
   static final Map<String, int> _lastTabByTask = {};
 
-  late int _tab = widget.initialFilePath != null
-      ? 2
-      : _lastTabByTask[widget.task.id] ?? 0;
+  late int _tab = _initialTab();
+
+  int _initialTab() {
+    final request = ref.read(agentTerminalFocusProvider);
+    if (request != null && request.taskId == widget.task.id && request.fresh) {
+      return 0;
+    }
+    return widget.initialFilePath != null
+        ? 2
+        : _lastTabByTask[widget.task.id] ?? 0;
+  }
 
   /// 终端 tab 首次进入后常驻（离屏保活），切回时复用已有视图与滚动位置。
   late bool _hasShownTerminal = _tab == 0;
@@ -173,8 +183,15 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage>
                   child: TickerMode(
                     enabled: _tab == 0,
                     child: ExcludeFocus(
-                      excluding: _tab != 0,
-                      child: WorkbenchTerminalTab(task: widget.task),
+                      excluding: !widget.active || _tab != 0,
+                      child: WorkbenchTerminalTab(
+                        key: ValueKey((
+                          widget.task.id,
+                          widget.task.workspaceId,
+                        )),
+                        task: widget.task,
+                        active: widget.active && _tab == 0,
+                      ),
                     ),
                   ),
                 ),

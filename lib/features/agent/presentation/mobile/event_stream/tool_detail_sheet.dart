@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import 'package:aetherlink_flutter/app/di/agent_terminal_access.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_terminal_focus.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_tool_detail.dart';
@@ -126,7 +125,8 @@ class _ToolDetailSheetState extends ConsumerState<_ToolDetailSheet> {
   }
 
   void _openDiff(String path) {
-    final task = ref.read(agentTasksProvider)
+    final task = ref
+        .read(agentTasksProvider)
         .where((task) => task.id == widget.taskId)
         .firstOrNull;
     if (task == null) {
@@ -177,10 +177,14 @@ class _ToolDetailSheetState extends ConsumerState<_ToolDetailSheet> {
     final cs = theme.colorScheme;
     final muted = cs.onSurface.withValues(alpha: 0.55);
     final bottomPad = MediaQuery.paddingOf(context).bottom;
-    final argsText = ref.watch(
-      agentToolStreamProvider.select((m) => m[event.id]?.argsText),
-    ) ?? event.argsDetail ?? event.argSummary;
-    final outputText = _fullText ??
+    final argsText =
+        ref.watch(
+          agentToolStreamProvider.select((m) => m[event.id]?.argsText),
+        ) ??
+        event.argsDetail ??
+        event.argSummary;
+    final outputText =
+        _fullText ??
         ((event.resultDetail?.isNotEmpty ?? false)
             ? event.resultDetail!
             : (event.resultSummary.isEmpty ? '（暂无输出）' : event.resultSummary));
@@ -281,7 +285,10 @@ class _ToolDetailSheetState extends ConsumerState<_ToolDetailSheet> {
                                     TextButton(
                                       onPressed: () => _copy(command),
                                       style: _headerButtonStyle,
-                                      child: Text('复制命令', style: theme.textTheme.labelSmall),
+                                      child: Text(
+                                        '复制命令',
+                                        style: theme.textTheme.labelSmall,
+                                      ),
                                     ),
                                   _CopyButton(
                                     tooltip: '复制参数',
@@ -301,7 +308,9 @@ class _ToolDetailSheetState extends ConsumerState<_ToolDetailSheet> {
                               ),
                               const SizedBox(height: 6),
                               ConstrainedBox(
-                                constraints: const BoxConstraints(maxHeight: 120),
+                                constraints: const BoxConstraints(
+                                  maxHeight: 120,
+                                ),
                                 child: SingleChildScrollView(
                                   child: Column(
                                     children: [
@@ -309,15 +318,30 @@ class _ToolDetailSheetState extends ConsumerState<_ToolDetailSheet> {
                                         InkWell(
                                           onTap: () => _openDiff(path),
                                           child: Padding(
-                                            padding: const EdgeInsets.symmetric(vertical: 6),
+                                            padding: const EdgeInsets.symmetric(
+                                              vertical: 6,
+                                            ),
                                             child: Row(
                                               children: [
-                                                Icon(LucideIcons.fileText, size: 14, color: muted),
+                                                Icon(
+                                                  LucideIcons.fileText,
+                                                  size: 14,
+                                                  color: muted,
+                                                ),
                                                 const SizedBox(width: 6),
                                                 Expanded(
-                                                  child: Text(path, style: theme.textTheme.labelSmall),
+                                                  child: Text(
+                                                    path,
+                                                    style: theme
+                                                        .textTheme
+                                                        .labelSmall,
+                                                  ),
                                                 ),
-                                                Icon(LucideIcons.chevronRight, size: 14, color: muted),
+                                                Icon(
+                                                  LucideIcons.chevronRight,
+                                                  size: 14,
+                                                  color: muted,
+                                                ),
                                               ],
                                             ),
                                           ),
@@ -341,7 +365,8 @@ class _ToolDetailSheetState extends ConsumerState<_ToolDetailSheet> {
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (event.resultOverflowPath != null && _fullText == null)
+                          if (event.resultOverflowPath != null &&
+                              _fullText == null)
                             TextButton(
                               onPressed: _loadingFull ? null : _loadFullText,
                               style: _headerButtonStyle,
@@ -399,7 +424,10 @@ class _ToolDetailSheetState extends ConsumerState<_ToolDetailSheet> {
                                     child: IconButton(
                                       tooltip: '跳到底部',
                                       onPressed: _jumpToBottom,
-                                      icon: const Icon(LucideIcons.arrowDown, size: 18),
+                                      icon: const Icon(
+                                        LucideIcons.arrowDown,
+                                        size: 18,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -410,14 +438,9 @@ class _ToolDetailSheetState extends ConsumerState<_ToolDetailSheet> {
                       ),
                     ),
                     // 终端命令：跳到工作台终端 tab 里这条命令所在的会话。
-                    if (_isTerminalTool(event.toolName) && widget.taskId != null)
-                      _OpenInTerminalBar(
-                        taskId: widget.taskId!,
-                        sessionRef: terminalToolSessionRef(
-                          argsDetail: argsText,
-                          resultDetail: event.resultDetail,
-                        ),
-                      ),
+                    if (_isTerminalTool(event.toolName) &&
+                        widget.taskId != null)
+                      _OpenInTerminalBar(taskId: widget.taskId!, event: event),
                   ],
                 ),
               ),
@@ -437,30 +460,55 @@ bool _isTerminalTool(String name) =>
 /// 会跳去哪），点击关面板并发出跳转请求（任务壳翻页 → 工作台切终端 tab
 /// → 终端 tab 选中会话）。
 class _OpenInTerminalBar extends ConsumerWidget {
-  const _OpenInTerminalBar({required this.taskId, this.sessionRef});
+  const _OpenInTerminalBar({required this.taskId, required this.event});
 
   final String taskId;
-  final String? sessionRef;
+  final ToolCallEvent event;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final muted = theme.colorScheme.onSurface.withValues(alpha: 0.55);
-    final manager = ref.watch(agentSessionPoolManagerProvider);
-    final target = sessionRef;
-    final session = target == null
-        ? null
-        : manager.allSessions().where((s) => s.id == target).firstOrNull ??
-              manager.allSessions().where((s) => s.name == target).firstOrNull;
-    final String label;
-    if (target == null) {
-      label = '默认会话';
-    } else if (session == null || !session.alive) {
-      label = '会话 $target · 已关闭';
-    } else {
-      label = '会话 ${session.id} · ${session.busy ? '运行中' : '空闲'}';
+    void open(AgentTerminalTarget selection) {
+      if (!context.mounted) return;
+      if (!selection.matches(ref)) {
+        AppToast.info(context, '会话已发生变化，请重新选择');
+        return;
+      }
+      ref.read(agentTerminalFocusProvider.notifier).request(selection);
+      Navigator.of(context).pop();
     }
-    final closed = target != null && (session == null || !session.alive);
+
+    if (isTerminalSessionList(event)) {
+      final ids = terminalListIds(event);
+      final choices = [
+        for (final session in ref.watch(agentTerminalSessionsProvider(taskId)))
+          if (ids.contains(session.id)) AgentTerminalTarget(taskId, session),
+      ];
+      if (choices.isEmpty) return const SizedBox.shrink();
+      return PopupMenuButton<AgentTerminalTarget>(
+        onSelected: open,
+        itemBuilder: (_) => [
+          for (final choice in choices)
+            PopupMenuItem(
+              value: choice,
+              child: Text('${choice.session.name} · ${choice.session.id}'),
+            ),
+        ],
+        child: const ListTile(
+          leading: Icon(LucideIcons.terminal),
+          title: Text('选择要查看的终端会话'),
+          trailing: Icon(LucideIcons.chevronDown),
+        ),
+      );
+    }
+
+    final target = ref.watch(
+      agentTerminalTargetProvider((taskId: taskId, event: event)),
+    );
+    if (target == null) return const SizedBox.shrink();
+    final session = target.session;
+    final label = '会话 ${session.id} · ${session.busy ? '运行中' : '空闲'}';
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Row(
@@ -479,14 +527,7 @@ class _OpenInTerminalBar extends ConsumerWidget {
             ),
           ),
           FilledButton(
-            onPressed: closed
-                ? null
-                : () {
-                    Navigator.of(context).pop();
-                    ref
-                        .read(agentTerminalFocusProvider.notifier)
-                        .request(taskId, sessionRef: target);
-                  },
+            onPressed: () => open(target),
             style: FilledButton.styleFrom(
               visualDensity: VisualDensity.compact,
               textStyle: theme.textTheme.labelMedium,

@@ -882,6 +882,7 @@ class InterruptDuringWaitApprovalGate implements ApprovalGate {
 /// 记录执行时刻的打断标记状态（真实执行器会据此瞬间中断命令）。
 class InterruptFlagRecordingExecutor extends AgentToolExecutor {
   final List<bool> interruptFlagsAtExecute = [];
+  late AgentToolCallRequest executed;
 
   @override
   bool isConcurrencySafe(AgentToolCallRequest call) => false;
@@ -891,6 +892,7 @@ class InterruptFlagRecordingExecutor extends AgentToolExecutor {
     AgentToolCallRequest call,
     AgentCancellationToken cancel,
   ) async {
+    executed = call;
     interruptFlagsAtExecute.add(cancel.toolInterruptRequested);
     return const AgentToolResult(ok: true, summary: 'ok ✓');
   }
@@ -1111,10 +1113,21 @@ void main() {
     expect(gateway.last.status, AgentTaskStatus.done);
     // 批准后的这一次调用必须执行，且执行时刻打断标记已被消费。
     expect(executor.interruptFlagsAtExecute, [false]);
-    final toolEvent = (await store.getEvents(
-      task.id,
-    )).whereType<ToolCallEvent>().single;
+    final toolEvent = (await store.getEvents(task.id))
+        .whereType<ToolCallEvent>()
+        .singleWhere((e) => e.toolName == 'terminal_execute');
     expect(toolEvent.state, AgentToolCallState.success);
+    expect(executor.executed.id, 'call-1');
+    expect(toolEvent.id, isNot(executor.executed.id));
+    expect(executor.executed.invocation, (
+      workspaceId: task.workspaceId,
+      taskId: task.id,
+      eventId: toolEvent.id,
+    ));
+    expect(
+      executor.executed.copyWith(argsJson: '{}').invocation,
+      executor.executed.invocation,
+    );
   });
 
   test('同轮连续只读调用并发执行并全部落库成功', () async {

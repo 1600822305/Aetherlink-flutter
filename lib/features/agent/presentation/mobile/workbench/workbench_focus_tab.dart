@@ -77,7 +77,11 @@ class _FocusHistory {
 
 _FocusHistory _historyOf(List<AgentEvent> events) {
   final out = <AgentEvent>[];
-  for (var i = events.length - 1; i >= 0 && out.length < _kFocusHistoryLimit; i--) {
+  for (
+    var i = events.length - 1;
+    i >= 0 && out.length < _kFocusHistoryLimit;
+    i--
+  ) {
     if (_isFocusable(events[i])) out.add(events[i]);
   }
   return _FocusHistory(out);
@@ -154,7 +158,6 @@ class _WorkbenchFocusTabState extends ConsumerState<WorkbenchFocusTab> {
               key: ValueKey(focus.id),
               event: focus,
               taskId: task.id,
-              workspaceId: task.workspaceId,
             ),
           ),
           _FocusActionDock(task: task, focus: focus, history: history),
@@ -719,26 +722,16 @@ List<DiffLine> _diffRowsOf(
 
 /// 当前活动的单一全屏视图：头部（活动类型/状态）+ 占满余下高度的产物区。
 class _FocusView extends StatelessWidget {
-  const _FocusView({
-    required this.event,
-    required this.taskId,
-    required this.workspaceId,
-    super.key,
-  });
+  const _FocusView({required this.event, required this.taskId, super.key});
 
   final AgentEvent event;
   final String taskId;
-  final String workspaceId;
 
   @override
   Widget build(BuildContext context) {
     final e = event;
     return switch (e) {
-      final ToolCallEvent t => _ToolFocus(
-        event: t,
-        taskId: taskId,
-        workspaceId: workspaceId,
-      ),
+      final ToolCallEvent t => _ToolFocus(event: t, taskId: taskId),
       final ReasoningEvent r => _TextFocus(
         icon: LucideIcons.brain,
         title: r.streaming
@@ -817,20 +810,15 @@ class _FocusHeader extends StatelessWidget {
 /// 参数仍在流式生成时直接消费内存实时通道（每个 delta 都刷新），
 /// 不依赖落库节流。点头部打开完整详情抽屉。
 class _ToolFocus extends ConsumerWidget {
-  const _ToolFocus({
-    required this.event,
-    required this.taskId,
-    required this.workspaceId,
-  });
+  const _ToolFocus({required this.event, required this.taskId});
 
   final ToolCallEvent event;
   final String taskId;
-  final String workspaceId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final (label, color) = _stateLabel(context, event.state);
+    var (label, color) = _stateLabel(context, event.state);
     final live = ref.watch(agentToolStreamProvider.select((m) => m[event.id]));
     final args = live?.argsText ?? event.argsDetail;
 
@@ -841,16 +829,30 @@ class _ToolFocus extends ConsumerWidget {
         final c = _partialStringField(args, 'command');
         if (c != null && c.isNotEmpty) cmd = c;
       }
-      if (event.state == AgentToolCallState.running) {
-        // 执行中：直接接会话 PTY 看实况（ANSI 颜色原样渲染、自动跟随底部）。
-        body = _LiveTerminalPane(
-          workspaceId: workspaceId,
-          command: cmd,
-          sessionRef: terminalToolSessionRef(
-            argsDetail: args,
-            resultDetail: event.resultDetail,
+      final target = event.toolName == 'terminal_execute'
+          ? ref.watch(
+              agentTerminalTargetProvider((taskId: taskId, event: event)),
+            )
+          : null;
+      if (target != null &&
+          target.executionId != null &&
+          target.eventId != null) {
+        // 后台提交、超时或等待输入后，工具状态不再代表 Shell 的执行状态。
+        (label, color) = switch (target.session.recovery.value) {
+          SessionRecovery.confirming => ('已请求中断', theme.colorScheme.primary),
+          SessionRecovery.unknown => ('终端状态未知', theme.colorScheme.error),
+          SessionRecovery.none => (
+            target.session.canMarkWaiting ? '执行中…' : '命令仍在运行',
+            theme.colorScheme.primary,
           ),
+        };
+        body = _SessionLiveView(
+          key: ValueKey(target.executionId),
+          session: target.session,
+          executionId: target.executionId!,
         );
+      } else if (event.state == AgentToolCallState.running) {
+        body = _MonoPane(text: '\$ $cmd\n（等待工具结果…）', dark: true);
       } else {
         final out = _tailLines(
           event.resultDetail == null
@@ -1197,55 +1199,15 @@ String cleanTerminalText(String text) {
       .join('\n');
 }
 
-/// 执行中的终端命令：找到它所在的会话，直接挂会话 PTY 视图（只读）。
-/// 优先按结果 / 参数里的会话 ID / 名称，其次找本工作区里正在跑同一条
-/// 命令的 AI 会话；都找不到时显示等待提示。
-class _LiveTerminalPane extends ConsumerWidget {
-  const _LiveTerminalPane({
-    required this.workspaceId,
-    required this.command,
-    this.sessionRef,
+class _SessionLiveView extends ConsumerStatefulWidget {
+  const _SessionLiveView({
+    required this.session,
+    required this.executionId,
+    super.key,
   });
 
-  final String workspaceId;
-  final String command;
-  final String? sessionRef;
-
-  PooledWorkspaceSession? _resolve(WorkspaceSessionPoolManager manager) {
-    final sessions = agentAliveSessions(manager, workspaceId);
-    final ref = sessionRef;
-    if (ref != null) {
-      final hit =
-          sessions.where((s) => s.id == ref).firstOrNull ??
-          sessions.where((s) => s.name == ref).firstOrNull;
-      if (hit != null) return hit;
-    }
-    final cmd = command.trim();
-    return sessions
-        .where((s) => s.busy && s.currentCommand?.trim() == cmd)
-        .firstOrNull;
-  }
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final manager = ref.watch(agentSessionPoolManagerProvider);
-    return ListenableBuilder(
-      listenable: manager,
-      builder: (context, _) {
-        final session = _resolve(manager);
-        if (session == null) {
-          return _MonoPane(text: '\$ $command\n（等待会话输出…）', dark: true);
-        }
-        return _SessionLiveView(key: ValueKey(session.id), session: session);
-      },
-    );
-  }
-}
-
-class _SessionLiveView extends ConsumerStatefulWidget {
-  const _SessionLiveView({required this.session, super.key});
-
   final PooledWorkspaceSession session;
+  final String executionId;
 
   @override
   ConsumerState<_SessionLiveView> createState() => _SessionLiveViewState();
@@ -1254,6 +1216,7 @@ class _SessionLiveView extends ConsumerStatefulWidget {
 class _SessionLiveViewState extends ConsumerState<_SessionLiveView> {
   late final SessionTerminalAttachment _view = SessionTerminalAttachment(
     widget.session,
+    previewExecutionId: widget.executionId,
   );
 
   @override
@@ -1328,10 +1291,14 @@ class _FocusActionDock extends ConsumerWidget {
       final question = ref.watch(
         agentTimelineProvider(task.id).select((v) => v.pendingQuestion),
       );
-      if (question != null) return _QuestionDock(task: task, question: question);
+      if (question != null) {
+        return _QuestionDock(task: task, question: question);
+      }
     }
     final f = focus;
-    if (f is ToolCallEvent && f.state == AgentToolCallState.running) {
+    if (f is ToolCallEvent &&
+        (f.state == AgentToolCallState.running ||
+            f.toolName == 'terminal_execute')) {
       return _RunningToolDock(task: task, event: f);
     }
     return const SizedBox.shrink();
@@ -1353,7 +1320,9 @@ class _DockShell extends StatelessWidget {
         color: accent?.withValues(alpha: 0.06) ?? cs.surface,
         border: Border(
           top: BorderSide(
-            color: accent?.withValues(alpha: 0.45) ?? Theme.of(context).dividerColor,
+            color:
+                accent?.withValues(alpha: 0.45) ??
+                Theme.of(context).dividerColor,
           ),
         ),
       ),
@@ -1586,32 +1555,33 @@ class _RunningToolDock extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final terminal = _isTerminalTool(event.toolName) &&
-        event.toolName != 'run_command';
-    final sessionRef = terminal
-        ? terminalToolSessionRef(
-            argsDetail: ref.watch(
-                  agentToolStreamProvider.select((m) => m[event.id]?.argsText),
-                ) ??
-                event.argsDetail,
-            resultDetail: event.resultDetail,
+    if (event.toolName == 'terminal_session') return const SizedBox.shrink();
+    final terminal = event.toolName == 'terminal_execute';
+    final target = terminal
+        ? ref.watch(
+            agentTerminalTargetProvider((taskId: task.id, event: event)),
           )
         : null;
+    if (terminal && (target == null || target.eventId == null)) {
+      return const SizedBox.shrink();
+    }
 
     void markWaiting() {
-      final count = ref
-          .read(agentSessionPoolManagerProvider)
-          .markWaitingInputAll(
-            sessionRef: sessionRef,
-            workspaceId: task.workspaceId.isEmpty ? null : task.workspaceId,
-          );
-      AppToast.info(
-        context,
-        count > 0 ? '已告知 AI：命令在等交互输入' : '当前没有正在等结果的命令',
-      );
+      final marked =
+          target != null && target.matches(ref) && target.markWaiting();
+      AppToast.info(context, marked ? '已告知 AI，命令在等交互输入' : '当前没有正在等结果的命令');
     }
 
     void interrupt() {
+      if (target != null) {
+        try {
+          final sent = target.matches(ref) && target.interrupt();
+          AppToast.info(context, sent ? '已请求中断该命令' : '命令已结束或发生变化');
+        } on WorkspaceSessionException catch (e) {
+          AppToast.info(context, e.message);
+        }
+        return;
+      }
       ref.read(agentTaskRunnerProvider.notifier).interruptTool(task.id);
       AppToast.info(context, '已中断当前操作，AI 会根据结果继续');
     }
@@ -1619,25 +1589,31 @@ class _RunningToolDock extends ConsumerWidget {
     return _DockShell(
       child: Row(
         children: [
-          if (terminal) ...[
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: markWaiting,
-                icon: const Icon(LucideIcons.keyboard, size: 14),
-                label: const Text('在等输入'),
-                style: OutlinedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
+          if (target != null) ...[
+            if (target.canControl && target.session.canMarkWaiting) ...[
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: markWaiting,
+                  icon: const Icon(LucideIcons.keyboard, size: 14),
+                  label: const Text('在等输入'),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
+              const SizedBox(width: 8),
+            ],
             Expanded(
               child: OutlinedButton.icon(
-                onPressed: () => ref
-                    .read(agentTerminalFocusProvider.notifier)
-                    .request(task.id, sessionRef: sessionRef),
+                onPressed: () {
+                  if (target.matches(ref)) {
+                    ref
+                        .read(agentTerminalFocusProvider.notifier)
+                        .request(target);
+                  }
+                },
                 icon: const Icon(LucideIcons.terminal, size: 14),
-                label: const Text('终端'),
+                label: Text(target.session.canMarkWaiting ? '终端' : '在终端中查看'),
                 style: OutlinedButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
@@ -1647,14 +1623,16 @@ class _RunningToolDock extends ConsumerWidget {
           ] else
             const Spacer(),
           OutlinedButton.icon(
-            onPressed: interrupt,
+            onPressed: target == null || target.canControl ? interrupt : null,
             icon: const Icon(LucideIcons.octagonX, size: 14),
             label: const Text('中断'),
             style: OutlinedButton.styleFrom(
               visualDensity: VisualDensity.compact,
               foregroundColor: Theme.of(context).colorScheme.error,
               side: BorderSide(
-                color: Theme.of(context).colorScheme.error.withValues(alpha: 0.5),
+                color: Theme.of(
+                  context,
+                ).colorScheme.error.withValues(alpha: 0.5),
               ),
             ),
           ),

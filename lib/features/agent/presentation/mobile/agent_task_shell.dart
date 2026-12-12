@@ -82,15 +82,15 @@ class _AgentTaskShellState extends ConsumerState<AgentTaskShell> {
       );
       _page.value = 1;
     });
-    ref.listen(
-      agentTaskProvider(widget.taskId).select((t) => t?.status),
-      (prev, next) {
-        if (next == AgentTaskStatus.waitingInput &&
-            prev != AgentTaskStatus.waitingInput) {
-          _returnToEventStream();
-        }
-      },
-    );
+    ref.listen(agentTaskProvider(widget.taskId).select((t) => t?.status), (
+      prev,
+      next,
+    ) {
+      if (next == AgentTaskStatus.waitingInput &&
+          prev != AgentTaskStatus.waitingInput) {
+        _returnToEventStream();
+      }
+    });
     final theme = Theme.of(context);
     return Column(
       children: [
@@ -99,43 +99,50 @@ class _AgentTaskShellState extends ConsumerState<AgentTaskShell> {
           child: PageSwipeLockScope(
             lock: _swipeLock,
             child: ListenableBuilder(
-            listenable: _swipeLock,
-            builder: (context, _) {
-              return PageView(
-                controller: _controller,
-                physics: _swipeLock.locked
-                    ? const NeverScrollableScrollPhysics()
-                    : null,
-                onPageChanged: (i) => _page.value = i,
-                // 两页都保活：PageView 默认销毁滑出视口的页，下次滑入要在
-                // 拖动途中整页重建（事件流列表 / 终端挂接 / diff 加载）。
-                children: [
-                  KeepAlivePage(
-                    child: Column(
-                      children: [
-                        if (widget.topBar != null) widget.topBar!,
-                        Expanded(child: EventStreamPage(taskId: widget.taskId)),
-                      ],
+              listenable: _swipeLock,
+              builder: (context, _) {
+                return PageView(
+                  controller: _controller,
+                  physics: _swipeLock.locked
+                      ? const NeverScrollableScrollPhysics()
+                      : null,
+                  onPageChanged: (i) => _page.value = i,
+                  // 两页都保活：PageView 默认销毁滑出视口的页，下次滑入要在
+                  // 拖动途中整页重建（事件流列表 / 终端挂接 / diff 加载）。
+                  children: [
+                    KeepAlivePage(
+                      child: Column(
+                        children: [
+                          if (widget.topBar != null) widget.topBar!,
+                          Expanded(
+                            child: EventStreamPage(taskId: widget.taskId),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  KeepAlivePage(
-                    child: Consumer(
-                      builder: (context, ref, _) {
-                        final task = ref.watch(
-                          agentTaskProvider(widget.taskId),
-                        );
-                        if (task == null) return const SizedBox.shrink();
-                        return WorkbenchPage(
-                          task: task,
-                          onBackToChat: _backToChat,
-                        );
-                      },
+                    KeepAlivePage(
+                      child: Consumer(
+                        builder: (context, ref, _) {
+                          final task = ref.watch(
+                            agentTaskProvider(widget.taskId),
+                          );
+                          if (task == null) return const SizedBox.shrink();
+                          return ValueListenableBuilder<int>(
+                            valueListenable: _page,
+                            builder: (context, page, _) => WorkbenchPage(
+                              key: ValueKey((task.id, task.workspaceId)),
+                              task: task,
+                              active: page == 1,
+                              onBackToChat: _backToChat,
+                            ),
+                          );
+                        },
+                      ),
                     ),
-                  ),
-                ],
-              );
-            },
-          ),
+                  ],
+                );
+              },
+            ),
           ),
         ),
         // 页指示器（工作区页同款的两点样式）。
