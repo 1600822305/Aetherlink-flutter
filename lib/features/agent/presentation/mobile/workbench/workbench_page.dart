@@ -181,7 +181,7 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage>
                 Offstage(
                   offstage: _tab != 0,
                   child: TickerMode(
-                    enabled: _tab == 0,
+                    enabled: widget.active && _tab == 0,
                     child: ExcludeFocus(
                       excluding: !widget.active || _tab != 0,
                       child: WorkbenchTerminalTab(
@@ -197,7 +197,10 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage>
                 ),
               if (_tab != 0)
                 switch (_tab) {
-                  1 => WorkbenchFocusTab(task: widget.task),
+                  1 => WorkbenchFocusTab(
+                    task: widget.task,
+                    active: widget.active && _tab == 1,
+                  ),
                   2 => WorkbenchDiffTab(
                     task: widget.task,
                     initialFilePath: widget.initialFilePath,

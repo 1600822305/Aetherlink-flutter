@@ -108,6 +108,7 @@ class WorkspaceSessionExecResult {
 
 typedef SessionViewChunk = ({
   String data,
+  int endCursor,
   String? executionId,
   Object? responder,
 });
@@ -238,6 +239,7 @@ class PooledWorkspaceSession {
   String? get executionId => _execution?.id;
   int get executionGeneration => _executionSequence;
   int get executionStartOffset => _execution?.startOffset ?? outputCursor;
+  DateTime? get executionStartedAt => _execution?.startedAt;
   bool get canMarkWaiting => _execution?.isWaitingForResult ?? false;
 
   _SessionExecution? _execution;
@@ -247,7 +249,9 @@ class PooledWorkspaceSession {
   bool _keepAliveExpired = false;
   bool get needsKeepAlive => alive && busy && !_keepAliveExpired;
 
-  bool _alive = true;
+  final ValueNotifier<bool> aliveListenable = ValueNotifier<bool>(true);
+  bool get _alive => aliveListenable.value;
+  set _alive(bool value) => aliveListenable.value = value;
 
   /// busy 变化可监听（终端页的 AI 会话状态条据此实时刷新）。
   final ValueNotifier<bool> busyListenable = ValueNotifier<bool>(false);
@@ -408,6 +412,7 @@ class PooledWorkspaceSession {
     if (!_chunks.isClosed) {
       _chunks.add((
         data: visible,
+        endCursor: outputCursor,
         executionId: executionId,
         responder: _responder,
       ));

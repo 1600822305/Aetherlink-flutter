@@ -141,6 +141,7 @@ class _TerminalSelectionPageLockState extends State<TerminalSelectionPageLock> {
 }
 
 /// 预览仅订阅指定执行的输出，主视图在激活时取得 PTY 的输入和尺寸权限。
+/// 隐藏的主视图暂停订阅以停止解析输出，重新激活时按游标补齐增量并保留滚动位置。
 class SessionTerminalAttachment {
   SessionTerminalAttachment(
     this.session, {
@@ -149,25 +150,7 @@ class SessionTerminalAttachment {
     bool active = true,
     String Function(String)? transform,
   }) {
-    final preview = previewExecutionId;
-    final String history;
-    if (preview == null) {
-      history = session.snapshot();
-      terminal.onOutput = (data) {
-        if (_canWrite) {
-          session.writeUserInput(transform == null ? data : transform(data));
-        }
-      };
-      terminal.onResize = (width, height, _, __) {
-        _hasSize = true;
-        if (_active) session.resizeFor(this, width, height);
-      };
-      setActive(active);
-    } else {
-      history = session.executionId == preview
-          ? session.outputSince(session.executionStartOffset).output
-          : '';
-    }
+    scrollController.addListener(_onScroll);
     // xterm 未设置 onReply 时会回退到 onOutput，协议应答必须独立于用户键入。
     terminal.onReply = (data) {
       if (_replyEnabled && _canWrite) session.writeReply(data);
@@ -180,21 +163,33 @@ class SessionTerminalAttachment {
     };
     // 终端图标字体按需下载注册（已加载 / 下载中时无开销）。
     unawaited(TerminalIconFont.instance.ensureLoaded());
-    _sub = session.viewChunks.listen(_onChunk);
-    // 历史可达数百 KB，构造常发生在 build 里：推迟到事件循环下一轮再
-    // 回放，期间到达的实时输出先暂存，保证与历史的先后顺序。
-    ready = Future<void>(() {
-      final pending = _pending;
-      _pending = null;
-      if (pending == null) return;
-      // 缓冲里就是 PTY 原始字节（含 \r\n 与 ANSI 序列），直接回放。
-      // 历史按当时的窗口宽度排版，换了屏宽可能错位：先给一行分隔提示。
-      if (preview == null && history.isNotEmpty) {
-        terminal.write('\x1b[2m── 历史输出（按当时窗口宽度排版）──\x1b[0m\r\n');
+
+    final preview = previewExecutionId;
+    if (preview == null) {
+      terminal.onOutput = (data) {
+        if (_canWrite) {
+          session.writeUserInput(transform == null ? data : transform(data));
+        }
+      };
+      terminal.onResize = (width, height, _, __) {
+        _hasSize = true;
+        if (_active && session.alive) session.resizeFor(this, width, height);
+      };
+      if (active) {
+        setActive(true);
+      } else {
+        _completeReady();
       }
-      terminal.write(history);
-      pending.forEach(_writeLive);
-    });
+    } else {
+      final history = session.executionId == preview
+          ? session.outputSince(session.executionStartOffset).output
+          : '';
+      _cursor = session.outputCursor;
+      _pending = [];
+      _sub = session.viewChunks.listen(_onChunk);
+      final epoch = ++_replayEpoch;
+      Future<void>(() => _flushInitial(epoch, history, withHeader: false));
+    }
   }
 
   final PooledWorkspaceSession session;
@@ -202,14 +197,26 @@ class SessionTerminalAttachment {
   final bool Function()? canWrite;
   final Terminal terminal = Terminal(maxLines: 10000);
   final TerminalController controller = TerminalController();
+  final ScrollController scrollController = ScrollController();
   final FocusNode focusNode = FocusNode();
+  final ValueNotifier<bool> followingOutput = ValueNotifier(true);
+  final ValueNotifier<bool> activeListenable = ValueNotifier(false);
   StreamSubscription<SessionViewChunk>? _sub;
-  List<SessionViewChunk>? _pending = [];
+  List<SessionViewChunk>? _pending;
+  final Completer<void> _readyCompleter = Completer<void>();
   bool _replyEnabled = false;
   bool _hasSize = false;
   bool _active = false;
+  bool _viewerRegistered = false;
+  bool _previewVisible = true;
   bool _detached = false;
+  bool _replayed = false;
+  int _cursor = 0;
+  int _replayEpoch = 0;
   int _activation = 0;
+
+  bool get isActive => _active;
+  bool get isSubscribed => _sub != null;
 
   bool get _canWrite =>
       _active &&
@@ -217,19 +224,170 @@ class SessionTerminalAttachment {
       session.isActiveViewer(this) &&
       (canWrite?.call() ?? true);
 
+  /// 历史回放完成（detach 或隐藏早于回放时直接完成、不再回放）。
+  Future<void> get ready => _readyCompleter.future;
+
+  void _completeReady() {
+    if (!_readyCompleter.isCompleted) _readyCompleter.complete();
+  }
+
+  void _onScroll() {
+    if (_detached || !scrollController.hasClients) return;
+    final pos = scrollController.position;
+    final atBottom = (pos.maxScrollExtent - pos.pixels) <= 24;
+    if (followingOutput.value != atBottom) {
+      followingOutput.value = atBottom;
+    }
+  }
+
+  void scrollToBottom() {
+    if (_detached) return;
+    followingOutput.value = true;
+    if (!scrollController.hasClients) return;
+    final pos = scrollController.position;
+    if (pos.pixels != pos.maxScrollExtent) {
+      pos.jumpTo(pos.maxScrollExtent);
+    }
+  }
+
+  void _startInitialReplay() {
+    if (_pending != null) return;
+    final epoch = ++_replayEpoch;
+    final history = session.snapshot();
+    _cursor = session.outputCursor;
+    _pending = [];
+    if (session.alive) {
+      _sub = session.viewChunks.listen(_onChunk);
+    }
+    Future<void>(() => _flushInitial(epoch, history, withHeader: true));
+  }
+
+  void _flushInitial(int epoch, String history, {required bool withHeader}) {
+    if (_detached || epoch != _replayEpoch) {
+      _completeReady();
+      return;
+    }
+    if ((previewExecutionId == null && !_active) ||
+        (previewExecutionId != null && !_previewVisible)) {
+      _pending = null;
+      _completeReady();
+      return;
+    }
+    final pending = _pending;
+    _pending = null;
+    if (pending == null) {
+      _completeReady();
+      return;
+    }
+    _replayed = true;
+    // 缓冲里就是 PTY 原始字节（含 \r\n 与 ANSI 序列），直接回放。
+    // 历史按当时的窗口宽度排版，换了屏宽可能错位：先给一行分隔提示。
+    if (withHeader && history.isNotEmpty) {
+      terminal.write('\x1b[2m── 历史输出（按当时窗口宽度排版）──\x1b[0m\r\n');
+    }
+    if (history.isNotEmpty) {
+      terminal.write(history);
+    }
+    pending.forEach(_writeLive);
+    _completeReady();
+  }
+
+  /// 补齐暂停期间积累的增量输出（已关闭会话也可安全调用以展示退出前的尾部输出）。
+  void catchUp() {
+    if (_detached || previewExecutionId != null) return;
+    if (!_replayed) {
+      final history = session.snapshot();
+      _cursor = session.outputCursor;
+      _replayed = true;
+      if (history.isNotEmpty) {
+        terminal.write('\x1b[2m── 历史输出（按当时窗口宽度排版）──\x1b[0m\r\n');
+        terminal.write(history);
+      }
+      return;
+    }
+    final delta = session.outputSince(_cursor);
+    _cursor = delta.cursor;
+    if (delta.output.isEmpty) return;
+    terminal.write(delta.output);
+    if (followingOutput.value) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!_detached && followingOutput.value) scrollToBottom();
+      });
+    }
+  }
+
   void setActive(bool active) {
     if (_detached || previewExecutionId != null || active == _active) return;
     _active = active;
+    activeListenable.value = active;
     _activation++;
     if (active) {
-      session.addViewer(this);
-      session.activateViewer(this);
-      if (_hasSize) {
-        session.resizeFor(this, terminal.viewWidth, terminal.viewHeight);
+      if (session.alive && !_viewerRegistered) {
+        _viewerRegistered = true;
+        session.addViewer(this);
+        session.activateViewer(this);
+        if (_hasSize) {
+          session.resizeFor(this, terminal.viewWidth, terminal.viewHeight);
+        }
+      }
+      if (!_replayed) {
+        _startInitialReplay();
+      } else {
+        catchUp();
+        if (session.alive && _sub == null) {
+          _sub = session.viewChunks.listen(_onChunk);
+        }
       }
     } else {
-      session.removeViewer(this);
+      _replayEpoch++;
+      if (!_replayed) {
+        _pending = null;
+        _completeReady();
+      }
+      final sub = _sub;
+      _sub = null;
+      unawaited(sub?.cancel());
+      if (_viewerRegistered) {
+        _viewerRegistered = false;
+        session.removeViewer(this);
+      }
       focusNode.unfocus();
+    }
+  }
+
+  /// 焦点预览在工作台整体隐藏（如滑回聊天）时暂停订阅，切回可见时按游标补齐本次执行。
+  void setPreviewVisible(bool visible) {
+    final preview = previewExecutionId;
+    if (_detached || preview == null || visible == _previewVisible) return;
+    _previewVisible = visible;
+    if (!visible) {
+      _replayEpoch++;
+      if (!_replayed) {
+        _pending = null;
+        _completeReady();
+      }
+      final sub = _sub;
+      _sub = null;
+      unawaited(sub?.cancel());
+      return;
+    }
+    if (session.executionId != preview) return;
+    if (!_replayed) {
+      final history = session.outputSince(session.executionStartOffset).output;
+      _cursor = session.outputCursor;
+      _replayed = true;
+      if (history.isNotEmpty) {
+        terminal.write(history);
+      }
+    } else {
+      final delta = session.outputSince(_cursor);
+      _cursor = delta.cursor;
+      if (delta.output.isNotEmpty) {
+        terminal.write(delta.output);
+      }
+    }
+    if (session.alive && _sub == null) {
+      _sub = session.viewChunks.listen(_onChunk);
     }
   }
 
@@ -249,9 +407,6 @@ class SessionTerminalAttachment {
     );
   }
 
-  /// 历史回放完成（detach 早于回放时直接完成、不再回放）。
-  late final Future<void> ready;
-
   void _onChunk(SessionViewChunk chunk) {
     if (_detached) return;
     if (previewExecutionId != null && previewExecutionId != chunk.executionId) {
@@ -266,12 +421,18 @@ class SessionTerminalAttachment {
   }
 
   void _writeLive(SessionViewChunk chunk) {
+    if (chunk.endCursor <= _cursor) return;
+    final startCursor = chunk.endCursor - chunk.data.length;
+    final data = startCursor < _cursor
+        ? chunk.data.substring(_cursor - startCursor)
+        : chunk.data;
+    _cursor = chunk.endCursor;
     // 广播异步到达，期间主视图可能已经切换，同一查询只交给当时的应答者。
     _replyEnabled =
         identical(chunk.responder, this) &&
         chunk.executionId == session.executionId;
     try {
-      terminal.write(chunk.data);
+      terminal.write(data);
     } finally {
       _replyEnabled = false;
     }
@@ -281,17 +442,23 @@ class SessionTerminalAttachment {
     if (_detached) return;
     setActive(false);
     _detached = true;
+    _replayEpoch++;
     _pending = null;
+    _completeReady();
+    scrollController.removeListener(_onScroll);
     terminal.onOutput = null;
     terminal.onReply = null;
     terminal.onClipboardStore = null;
     terminal.onResize = null;
     final sub = _sub;
     _sub = null;
-    // 当前帧的 TerminalView 可能仍持有 focusNode / controller，帧末再释放。
+    // 当前帧的 TerminalView 可能仍持有 focusNode / controller / scrollController，帧末再释放。
     SchedulerBinding.instance.addPostFrameCallback((_) {
       focusNode.dispose();
       controller.dispose();
+      scrollController.dispose();
+      followingOutput.dispose();
+      activeListenable.dispose();
       terminal.dispose();
     });
     SchedulerBinding.instance.ensureVisualUpdate();
@@ -299,62 +466,201 @@ class SessionTerminalAttachment {
   }
 }
 
-/// AI 会话围观视图顶部的状态条：实时显示会话是否被 AI 命令占用，
-/// 让用户知道此刻键入会不会打进 AI 正在跑的命令；忙时提供一键中断。
-class AiSessionStatusBar extends StatelessWidget {
-  const AiSessionStatusBar({required this.view, super.key});
+/// AI 会话围观视图顶部的状态条：实时显示会话是否被 AI 命令占用、耗时、
+/// 手动输入保护、已关闭只读提示及跟随输出入口；忙时提供一键中断。
+class AiSessionStatusBar extends StatefulWidget {
+  const AiSessionStatusBar({
+    required this.view,
+    this.onDismissClosed,
+    super.key,
+  });
 
   final SessionTerminalAttachment view;
-  PooledWorkspaceSession get session => view.session;
+  final VoidCallback? onDismissClosed;
+
+  @override
+  State<AiSessionStatusBar> createState() => _AiSessionStatusBarState();
+}
+
+class _AiSessionStatusBarState extends State<AiSessionStatusBar> {
+  Timer? _elapsedTimer;
+
+  PooledWorkspaceSession get _session => widget.view.session;
+
+  @override
+  void initState() {
+    super.initState();
+    _attachListeners(widget.view);
+    _syncTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant AiSessionStatusBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.view, widget.view)) {
+      _detachListeners(oldWidget.view);
+      _attachListeners(widget.view);
+      _syncTimer();
+    }
+  }
+
+  @override
+  void dispose() {
+    _elapsedTimer?.cancel();
+    _detachListeners(widget.view);
+    super.dispose();
+  }
+
+  void _attachListeners(SessionTerminalAttachment view) {
+    view.session.busyListenable.addListener(_onStateChanged);
+    view.session.recovery.addListener(_onStateChanged);
+    view.session.aliveListenable.addListener(_onStateChanged);
+    view.activeListenable.addListener(_onStateChanged);
+  }
+
+  void _detachListeners(SessionTerminalAttachment view) {
+    view.session.busyListenable.removeListener(_onStateChanged);
+    view.session.recovery.removeListener(_onStateChanged);
+    view.session.aliveListenable.removeListener(_onStateChanged);
+    view.activeListenable.removeListener(_onStateChanged);
+  }
+
+  void _onStateChanged() {
+    _syncTimer();
+  }
+
+  void _syncTimer() {
+    final shouldTick =
+        widget.view.isActive &&
+        _session.alive &&
+        _session.busy &&
+        _session.recovery.value == SessionRecovery.none;
+    if (shouldTick) {
+      _elapsedTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      _elapsedTimer?.cancel();
+      _elapsedTimer = null;
+    }
+  }
+
+  String _formatElapsed(DateTime? startedAt) {
+    if (startedAt == null) return '';
+    final elapsed = DateTime.now().difference(startedAt);
+    final total = elapsed.isNegative ? 0 : elapsed.inSeconds;
+    final mins = (total ~/ 60).toString().padLeft(2, '0');
+    final secs = (total % 60).toString().padLeft(2, '0');
+    return '$mins:$secs';
+  }
 
   @override
   Widget build(BuildContext context) {
+    final view = widget.view;
+    final session = view.session;
     return ListenableBuilder(
       listenable: Listenable.merge([
         session.busyListenable,
         session.recovery,
         session.userInput,
+        session.aliveListenable,
+        view.followingOutput,
+        view.activeListenable,
       ]),
-      builder: (context, _) =>
-          _status(context, session.busy, session.recovery.value),
+      builder: (context, _) => _status(
+        context,
+        alive: session.alive,
+        busy: session.busy,
+        recovery: session.recovery.value,
+        following: view.followingOutput.value,
+      ),
     );
   }
 
-  Widget _status(BuildContext context, bool busy, SessionRecovery recovery) {
+  Widget _status(
+    BuildContext context, {
+    required bool alive,
+    required bool busy,
+    required SessionRecovery recovery,
+    required bool following,
+  }) {
+    final view = widget.view;
+    final session = view.session;
     final executionId = session.executionId;
+    final elapsed = _formatElapsed(session.executionStartedAt);
+
+    final Color bg;
+    final IconData icon;
+    final Color iconColor;
+    final String label;
+    if (!alive) {
+      bg = const Color(0xFF23262F);
+      icon = LucideIcons.history;
+      iconColor = Colors.white54;
+      label = '会话已关闭 · 仅可查看历史';
+    } else if (busy) {
+      bg = const Color(0xFF3A2E12);
+      icon = LucideIcons.loader;
+      iconColor = Colors.amberAccent;
+      label = switch (recovery) {
+        SessionRecovery.confirming => '已请求中断 · 正在确认终端状态',
+        SessionRecovery.unknown => '终端状态未知 · 请查看输出或关闭并重建会话',
+        SessionRecovery.none =>
+          elapsed.isEmpty ? 'AI 执行中 · 可直接回答' : 'AI 执行中 · $elapsed · 可直接回答',
+      };
+    } else {
+      bg = const Color(0xFF16281B);
+      icon = LucideIcons.check;
+      iconColor = Colors.greenAccent;
+      label = session.hasUserInput ? '手动输入中 · AI 暂停写入' : '终端空闲 · 你和 AI 均可使用';
+    }
+
     return Container(
       height: 30,
       padding: const EdgeInsets.symmetric(horizontal: 10),
-      color: busy ? const Color(0xFF3A2E12) : const Color(0xFF16281B),
+      color: bg,
       child: Row(
         children: [
-          Icon(
-            busy ? LucideIcons.loader : LucideIcons.check,
-            size: 13,
-            color: busy ? Colors.amberAccent : Colors.greenAccent,
-          ),
+          Icon(icon, size: 13, color: iconColor),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              switch (recovery) {
-                SessionRecovery.confirming => '已请求中断 · 正在确认终端状态',
-                SessionRecovery.unknown => '终端状态未知 · 请查看输出或关闭并重建会话',
-                SessionRecovery.none =>
-                  busy
-                      ? 'AI 命令执行中 · 可直接回答'
-                      : session.hasUserInput
-                      ? '手动输入中 · AI 暂停写入'
-                      : '终端空闲 · 你和 AI 均可使用',
-              },
+              label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 12,
-                color: busy ? Colors.amberAccent : Colors.white60,
+                color: !alive
+                    ? Colors.white60
+                    : busy
+                    ? Colors.amberAccent
+                    : Colors.white60,
               ),
             ),
           ),
-          if (!busy && session.hasUserInput)
+          if (!following)
+            GestureDetector(
+              onTap: view.scrollToBottom,
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 6),
+                child: Text(
+                  '跟随输出',
+                  style: TextStyle(color: Colors.lightBlueAccent, fontSize: 12),
+                ),
+              ),
+            ),
+          if (!alive && widget.onDismissClosed != null)
+            GestureDetector(
+              onTap: widget.onDismissClosed,
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  '关闭视图',
+                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+              ),
+            ),
+          if (alive && !busy && session.hasUserInput)
             GestureDetector(
               onTap: () {
                 if (!view._canWrite || session.busy) return;
@@ -370,7 +676,10 @@ class AiSessionStatusBar extends StatelessWidget {
                 ),
               ),
             ),
-          if (busy && executionId != null && recovery == SessionRecovery.none)
+          if (alive &&
+              busy &&
+              executionId != null &&
+              recovery == SessionRecovery.none)
             GestureDetector(
               onTap: () {
                 if (!view._canWrite || session.executionId != executionId) {

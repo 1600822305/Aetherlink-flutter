@@ -24,6 +24,38 @@ final agentSessionPoolManagerProvider = Provider<WorkspaceSessionPoolManager>(
   (ref) => ref.watch(workspaceSessionPoolManagerProvider),
 );
 
+/// 任务绑定工作区的终端可执行能力（区分可执行、纯 SAF 不支持命令执行、工作区已移除）。
+typedef AgentTerminalCapability = ({bool canExec, String? unavailableReason});
+
+final agentTerminalCapabilityProvider = Provider.autoDispose
+    .family<AgentTerminalCapability, String>((ref, workspaceId) {
+      if (workspaceId.isEmpty) {
+        return (canExec: false, unavailableReason: '当前话题尚未绑定工作区，无法使用终端。');
+      }
+      final workspaces = ref.watch(workspaceStoreProvider).value;
+      if (workspaces == null) {
+        return (canExec: true, unavailableReason: null);
+      }
+      final workspace = workspaces
+          .where((w) => w.id == workspaceId)
+          .firstOrNull;
+      if (workspace == null) {
+        return (
+          canExec: false,
+          unavailableReason: '任务绑定的工作区已被移除\n请在侧栏切换工作区后再使用终端',
+        );
+      }
+      final backend = ref.watch(workspaceBackendProvider(workspace));
+      if (!backend.capabilities.canExec) {
+        return (
+          canExec: false,
+          unavailableReason:
+              '当前工作区不支持命令执行（纯 SAF 本地目录）\n请切换到内置终端（PRoot）、SSH 或 Termux 工作区',
+        );
+      }
+      return (canExec: true, unavailableReason: null);
+    });
+
 /// 终端池归智能体会话所有。工作区相同不意味着能看到另一话题的终端。
 List<PooledWorkspaceSession> agentAliveSessions(
   WorkspaceSessionPoolManager manager,

@@ -1,22 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:xterm3/xterm.dart';
 import 'package:xterm3/flutter.dart';
+import 'package:xterm3/xterm.dart';
 
 import 'package:aetherlink_flutter/app/di/agent_terminal_access.dart';
-import 'package:aetherlink_flutter/features/agent/application/agent_task_selectors.dart';
-import 'package:aetherlink_flutter/features/agent/application/agent_terminal_focus.dart';
+import 'package:aetherlink_flutter/features/agent/application/workbench_terminal_controller.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/session_terminal.dart';
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/terminal_extra_keys.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 
-/// 工作台「终端」tab（UI 稿 §4.3）：实时围观任务绑定工作区里的 AI 终端
-/// 会话——回放会话回看缓冲 + 订阅实时输出，键入直接写进会话 stdin
-/// （用户可接管）。与工作区终端页共用一套会话联动组件（状态条 / 按键条 /
-/// 会话 chip），并支持手动新建 / 关闭会话；关闭视图只断订阅不关会话
-/// （会话生命周期归会话池 / AI 管）。
+/// 工作台「终端」tab（UI 稿 §4.3）：实时围观任务绑定工作区里的终端会话，
+/// 状态（选中会话、跟随目标、可用性与已关闭只读回看）归
+/// [WorkbenchTerminalController] 管理，本 Widget 仅持有 xterm 视图与控制器。
 class WorkbenchTerminalTab extends ConsumerStatefulWidget {
   const WorkbenchTerminalTab({
     required this.task,
@@ -25,7 +24,6 @@ class WorkbenchTerminalTab extends ConsumerStatefulWidget {
   });
 
   final bool active;
-
   final AgentTask task;
 
   @override
@@ -33,56 +31,81 @@ class WorkbenchTerminalTab extends ConsumerStatefulWidget {
       _WorkbenchTerminalTabState();
 }
 
-class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
+class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab>
+    with WidgetsBindingObserver {
   final Map<String, SessionTerminalAttachment> _views = {};
-  String? _activeId;
-  AgentTerminalTarget? _follow;
-  bool _visible = false;
   final TerminalExtraKeysController _extraKeys = TerminalExtraKeysController();
-  bool _creating = false;
+  bool _visible = false;
+  late bool _appForeground = _isForeground(
+    WidgetsBinding.instance.lifecycleState,
+  );
+  SessionTerminalAttachment? _currentActiveView;
+  SessionTerminalAttachment? _currentClosedView;
+
+  static bool _isForeground(AppLifecycleState? state) => switch (state) {
+    AppLifecycleState.paused ||
+    AppLifecycleState.hidden ||
+    AppLifecycleState.detached => false,
+    _ => true,
+  };
+
+  WorkbenchTerminalController get _controller =>
+      ref.read(workbenchTerminalControllerProvider(widget.task.id).notifier);
 
   @override
   void initState() {
     super.initState();
-    final pending = ref.read(agentTerminalFocusProvider);
-    if (pending != null && pending.fresh && pending.taskId == widget.task.id) {
-      _selectTarget(pending);
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkbenchTerminalTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.task.id != widget.task.id ||
+        oldWidget.task.workspaceId != widget.task.workspaceId) {
+      _detachAllViews();
     }
   }
 
-  void _selectTarget(AgentTerminalFocusRequest request) {
-    _follow = request.target;
-    _activeId = request.target.session.id;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        ref.read(agentTerminalFocusProvider.notifier).consume(request);
-      }
-    });
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final fg = _isForeground(state);
+    if (fg == _appForeground) return;
+    _appForeground = fg;
+    _syncViewActivation();
   }
 
-  void _selectSession(String id) {
-    setState(() {
-      _follow = null;
-      _activeId = id;
-    });
-  }
-
-  bool _inScope(PooledWorkspaceSession session) =>
-      mounted &&
-      widget.active &&
-      session.belongsTo(widget.task.id, widget.task.workspaceId) &&
-      ref.read(agentTaskProvider(widget.task.id))?.workspaceId ==
-          session.workspaceId &&
-      identical(
-        ref.read(agentSessionPoolManagerProvider).find(session.id),
-        session,
+  void _syncViewActivation() {
+    if (!mounted) return;
+    _visible =
+        widget.active &&
+        _appForeground &&
+        (ModalRoute.isCurrentOf(context) ?? true);
+    if (_visible) {
+      _currentClosedView?.catchUp();
+    }
+    for (final candidate in _views.values) {
+      candidate.setActive(
+        _visible &&
+            identical(candidate, _currentActiveView) &&
+            candidate.session.alive,
       );
+    }
+  }
+
+  void _detachAllViews() {
+    _currentActiveView = null;
+    _currentClosedView = null;
+    for (final view in _views.values) {
+      unawaited(view.detach());
+    }
+    _views.clear();
+  }
 
   @override
   void dispose() {
-    for (final view in _views.values) {
-      view.detach();
-    }
+    WidgetsBinding.instance.removeObserver(this);
+    _detachAllViews();
     _extraKeys.dispose();
     super.dispose();
   }
@@ -95,34 +118,51 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
           active: false,
           transform: _extraKeys.transform,
           canWrite: () =>
+              mounted &&
               _visible &&
-              _activeId == session.id &&
-              _inScope(session) &&
-              (_follow?.isCurrent ?? true),
+              widget.task.id == session.taskId &&
+              widget.task.workspaceId == session.workspaceId &&
+              _controller.canWrite(session),
         ),
       );
 
   Future<void> _createSession() async {
-    if (_creating) return;
-    setState(() => _creating = true);
+    final current = ref.read(
+      workbenchTerminalControllerProvider(widget.task.id),
+    );
+    if (!current.canCreateSession) return;
+    final taskId = widget.task.id;
+    final workspaceId = widget.task.workspaceId;
+    final controller = _controller;
+    controller.setCreating(true);
     try {
       final session = await createAgentTerminalSession(
         ref,
-        widget.task.workspaceId,
-        taskId: widget.task.id,
+        workspaceId,
+        taskId: taskId,
       );
-      if (_inScope(session)) _selectSession(session.id);
+      if (mounted &&
+          widget.task.id == taskId &&
+          widget.task.workspaceId == workspaceId &&
+          controller.inScope(session)) {
+        controller.selectSession(session.id);
+      }
     } on WorkspaceSessionException catch (e) {
       if (mounted) AppToast.info(context, e.message);
     } catch (e) {
       if (mounted) AppToast.info(context, '新建会话失败：$e');
     } finally {
-      if (mounted) setState(() => _creating = false);
+      if (mounted && widget.task.id == taskId) {
+        controller.setCreating(false);
+      }
     }
   }
 
   Future<void> _closeSession(PooledWorkspaceSession session) async {
-    if (_inScope(session)) await session.close();
+    final controller = _controller;
+    if (!controller.inScope(session)) return;
+    controller.markExplicitClose(session.id);
+    await session.close();
   }
 
   void _toggleKeyboard(FocusNode node) {
@@ -135,27 +175,48 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(agentTerminalFocusProvider, (_, next) {
-      if (next != null && next.taskId == widget.task.id && next.fresh) {
-        setState(() => _selectTarget(next));
-      }
-    });
-    _visible = widget.active && (ModalRoute.isCurrentOf(context) ?? true);
-    final sessions = ref.watch(agentTerminalSessionsProvider(widget.task.id));
+    final state = ref.watch(
+      workbenchTerminalControllerProvider(widget.task.id),
+    );
+    final controller = _controller;
+
+    _visible =
+        widget.active &&
+        _appForeground &&
+        (ModalRoute.isCurrentOf(context) ?? true);
+
     _views.removeWhere((id, view) {
-      if (sessions.contains(view.session)) return false;
-      view.detach();
+      if (state.sessions.contains(view.session) ||
+          identical(state.closedSession, view.session)) {
+        return false;
+      }
+      unawaited(view.detach());
       return true;
     });
-    if (sessions.isEmpty) return _empty(context);
 
-    _activeId ??= sessions.first.id;
-    final active = sessions.where((s) => s.id == _activeId).firstOrNull;
-    final valid = active != null && (_follow?.matches(ref) ?? true);
-    final view = valid ? _viewFor(active) : null;
-    for (final candidate in _views.values) {
-      candidate.setActive(_visible && identical(candidate, view));
+    if (state.isEmpty) {
+      _currentActiveView = null;
+      _currentClosedView = null;
+      return _empty(context, state);
     }
+
+    final displayed = state.displayedSession;
+    final view = displayed == null ? null : _viewFor(displayed);
+    final isClosedHistory = state.isViewingClosedHistory && view != null;
+    _currentActiveView = isClosedHistory ? null : view;
+    _currentClosedView = isClosedHistory ? view : null;
+
+    if (isClosedHistory && _visible) {
+      view.catchUp();
+    }
+    for (final candidate in _views.values) {
+      candidate.setActive(
+        _visible &&
+            identical(candidate, _currentActiveView) &&
+            candidate.session.alive,
+      );
+    }
+
     // 与工作区终端页共用「终端字号」设置。
     final fontSize = ref.watch(terminalFontSizeProvider);
     return Container(
@@ -175,25 +236,36 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
                         horizontal: 8,
                         vertical: 4,
                       ),
-                      itemCount: sessions.length,
+                      itemCount:
+                          state.sessions.length + (isClosedHistory ? 1 : 0),
                       separatorBuilder: (_, __) => const SizedBox(width: 6),
-                      itemBuilder: (context, index) => SessionChip(
-                        session: sessions[index],
-                        selected: identical(sessions[index], view?.session),
-                        onTap: () => _selectSession(sessions[index].id),
-                        onClose: () => _closeSession(sessions[index]),
+                      itemBuilder: (context, index) {
+                        if (isClosedHistory && index == state.sessions.length) {
+                          return _ClosedSessionChip(
+                            name: displayed!.name,
+                            onDismiss: controller.dismissClosedHistory,
+                          );
+                        }
+                        final session = state.sessions[index];
+                        return SessionChip(
+                          session: session,
+                          selected: identical(session, view?.session),
+                          onTap: () => controller.selectSession(session.id),
+                          onClose: () => _closeSession(session),
+                        );
+                      },
+                    ),
+                  ),
+                  if (state.canExec)
+                    IconButton(
+                      tooltip: '新建当前话题的共享终端',
+                      icon: const Icon(
+                        LucideIcons.plus,
+                        size: 18,
+                        color: Colors.white70,
                       ),
+                      onPressed: state.canCreateSession ? _createSession : null,
                     ),
-                  ),
-                  IconButton(
-                    tooltip: '新建当前话题的共享终端',
-                    icon: const Icon(
-                      LucideIcons.plus,
-                      size: 18,
-                      color: Colors.white70,
-                    ),
-                    onPressed: _creating ? null : _createSession,
-                  ),
                 ],
               ),
             ),
@@ -207,7 +279,12 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
                 ),
               )
             else ...[
-              AiSessionStatusBar(view: view),
+              AiSessionStatusBar(
+                view: view,
+                onDismissClosed: isClosedHistory
+                    ? controller.dismissClosedHistory
+                    : null,
+              ),
               Expanded(
                 child: TerminalSelectionPageLock(
                   controller: view.controller,
@@ -222,8 +299,12 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
                     child: TerminalView(
                       view.terminal,
                       key: ObjectKey(view),
-                      onPaste: () => view.pasteClipboard(context),
+                      readOnly: isClosedHistory,
+                      onPaste: isClosedHistory
+                          ? null
+                          : () => view.pasteClipboard(context),
                       controller: view.controller,
+                      scrollController: view.scrollController,
                       focusNode: view.focusNode,
                       textStyle: TerminalStyle(fontSize: fontSize),
                       padding: const EdgeInsets.all(8),
@@ -231,17 +312,18 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
                   ),
                 ),
               ),
-              TerminalExtraKeysBar(
-                controller: _extraKeys,
-                terminal: view.terminal,
-                onCopy: () => copyTerminalSelection(
-                  context,
-                  view.terminal,
-                  view.controller,
+              if (!isClosedHistory)
+                TerminalExtraKeysBar(
+                  controller: _extraKeys,
+                  terminal: view.terminal,
+                  onCopy: () => copyTerminalSelection(
+                    context,
+                    view.terminal,
+                    view.controller,
+                  ),
+                  onPaste: () => view.pasteClipboard(context),
+                  onToggleKeyboard: () => _toggleKeyboard(view.focusNode),
                 ),
-                onPaste: () => view.pasteClipboard(context),
-                onToggleKeyboard: () => _toggleKeyboard(view.focusNode),
-              ),
             ],
           ],
         ),
@@ -249,9 +331,28 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
     );
   }
 
-  Widget _empty(BuildContext context) {
+  Widget _empty(BuildContext context, WorkbenchTerminalState state) {
     final theme = Theme.of(context);
     final muted = theme.colorScheme.onSurface.withValues(alpha: 0.35);
+    if (!state.canExec) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(LucideIcons.terminal, size: 40, color: muted),
+              const SizedBox(height: 12),
+              Text(
+                state.unavailableReason ?? '当前工作区不支持命令执行',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(color: muted),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -265,9 +366,44 @@ class _WorkbenchTerminalTabState extends ConsumerState<WorkbenchTerminalTab> {
           ),
           const SizedBox(height: 12),
           OutlinedButton.icon(
-            onPressed: _creating ? null : _createSession,
+            onPressed: state.canCreateSession ? _createSession : null,
             icon: const Icon(LucideIcons.plus, size: 16),
             label: const Text('新建会话'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ClosedSessionChip extends StatelessWidget {
+  const _ClosedSessionChip({required this.name, required this.onDismiss});
+
+  final String name;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.only(left: 10, right: 6),
+      decoration: BoxDecoration(
+        color: Colors.white12,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.white24),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(LucideIcons.history, size: 13, color: Colors.white54),
+          const SizedBox(width: 6),
+          Text(
+            '已关闭 · $name',
+            style: const TextStyle(fontSize: 13, color: Colors.white70),
+          ),
+          const SizedBox(width: 4),
+          GestureDetector(
+            onTap: onDismiss,
+            child: const Icon(LucideIcons.x, size: 13, color: Colors.white54),
           ),
         ],
       ),

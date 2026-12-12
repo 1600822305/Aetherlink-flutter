@@ -279,4 +279,142 @@ void main() {
     expect(closeCount, 1);
     await tester.runAsync(session.close);
   });
+
+  test('隐藏视图暂停订阅与解析，恢复可见时按游标补齐增量且不重复、不回写应答', () async {
+    final session = await pool.create();
+    final shell = backend.shells.single;
+    final view = SessionTerminalAttachment(session);
+    await view.ready;
+    expect(view.isSubscribed, isTrue);
+
+    shell.emit('line1\r\n');
+    await Future<void>.delayed(Duration.zero);
+    expect(view.terminal.buffer.getText(), contains('line1'));
+
+    view.setActive(false);
+    expect(view.isSubscribed, isFalse);
+    shell.emit('hidden1\x1b[6n\r\n');
+    shell.emit('hidden2\r\n');
+    await Future<void>.delayed(Duration.zero);
+    expect(view.terminal.buffer.getText(), isNot(contains('hidden1')));
+    expect(view.terminal.buffer.getText(), isNot(contains('hidden2')));
+
+    view.setActive(true);
+    expect(view.isSubscribed, isTrue);
+    expect(shell.written.isEmpty, isTrue);
+    shell.emit('live2\r\n');
+    await Future<void>.delayed(Duration.zero);
+
+    final text = view.terminal.buffer.getText();
+    expect(RegExp('line1').allMatches(text), hasLength(1));
+    expect(RegExp('hidden1').allMatches(text), hasLength(1));
+    expect(RegExp('hidden2').allMatches(text), hasLength(1));
+    expect(RegExp('live2').allMatches(text), hasLength(1));
+    expect(text.indexOf('line1'), lessThan(text.indexOf('hidden1')));
+    expect(text.indexOf('hidden1'), lessThan(text.indexOf('hidden2')));
+    expect(text.indexOf('hidden2'), lessThan(text.indexOf('live2')));
+
+    await view.detach();
+    await session.close();
+  });
+
+  test('隐藏期间输出超过缓冲上限后恢复可见，补齐截断提示与最新保留正文', () async {
+    final session = await pool.create();
+    final shell = backend.shells.single;
+    final view = SessionTerminalAttachment(session);
+    await view.ready;
+    shell.emit('start\r\n');
+    await Future<void>.delayed(Duration.zero);
+
+    view.setActive(false);
+    final big = 'x' * (kSessionBufferLimit ~/ 2);
+    shell.emit('$big\r\n');
+    shell.emit('$big\r\n');
+    shell.emit('tail-after-wrap\r\n');
+    await Future<void>.delayed(Duration.zero);
+    expect(view.terminal.buffer.getText(), isNot(contains('tail-after-wrap')));
+
+    view.setActive(true);
+    shell.emit('after-resume\r\n');
+    await Future<void>.delayed(Duration.zero);
+    final text = view.terminal.buffer.getText();
+    expect(text, contains('缓冲已截断'));
+    expect(RegExp('tail-after-wrap').allMatches(text), hasLength(1));
+    expect(RegExp('after-resume').allMatches(text), hasLength(1));
+
+    await view.detach();
+    await session.close();
+  });
+
+  test('焦点预览隐藏时暂停订阅，切回可见时只补齐本次执行输出', () async {
+    final session = await pool.create();
+    final shell = backend.shells.single;
+    await session.exec('run', background: true);
+    final id = session.executionId!;
+    final preview = SessionTerminalAttachment(session, previewExecutionId: id);
+    await preview.ready;
+    expect(preview.isSubscribed, isTrue);
+
+    shell.emit('part1\r\n');
+    await Future<void>.delayed(Duration.zero);
+    preview.setPreviewVisible(false);
+    expect(preview.isSubscribed, isFalse);
+
+    shell.emit('part2\r\n');
+    await Future<void>.delayed(Duration.zero);
+    expect(preview.terminal.buffer.getText(), isNot(contains('part2')));
+
+    preview.setPreviewVisible(true);
+    expect(preview.isSubscribed, isTrue);
+    shell.emit('part3\r\n');
+    await Future<void>.delayed(Duration.zero);
+
+    final text = preview.terminal.buffer.getText();
+    expect(RegExp('part1').allMatches(text), hasLength(1));
+    expect(RegExp('part2').allMatches(text), hasLength(1));
+    expect(RegExp('part3').allMatches(text), hasLength(1));
+
+    await preview.detach();
+    await session.close();
+  });
+
+  testWidgets('状态栏显示执行耗时、跟随输出入口与已关闭只读态', (tester) async {
+    final session = await pool.create();
+    final view = SessionTerminalAttachment(session);
+    await session.exec('run', background: true);
+    var dismissed = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AiSessionStatusBar(
+            view: view,
+            onDismissClosed: () => dismissed++,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('AI 执行中 · 00:00'), findsOneWidget);
+    expect(find.text('跟随输出'), findsNothing);
+
+    view.followingOutput.value = false;
+    await tester.pump();
+    expect(find.text('跟随输出'), findsOneWidget);
+    await tester.tap(find.text('跟随输出'));
+    await tester.pump();
+    expect(view.followingOutput.value, isTrue);
+    expect(find.text('跟随输出'), findsNothing);
+
+    await tester.runAsync(session.close);
+    await tester.pump();
+    expect(find.text('会话已关闭 · 仅可查看历史'), findsOneWidget);
+    expect(find.text('中断'), findsNothing);
+    await tester.tap(find.text('关闭视图'));
+    expect(dismissed, 1);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(view.detach);
+    await tester.pump(Duration.zero);
+  });
 }

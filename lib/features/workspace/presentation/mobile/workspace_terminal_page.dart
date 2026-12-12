@@ -784,6 +784,7 @@ class _WorkspaceTerminalPageState extends ConsumerState<WorkspaceTerminalPage> {
                   key: ObjectKey(aiView),
                   onPaste: () => aiView.pasteClipboard(context),
                   controller: aiView.controller,
+                  scrollController: aiView.scrollController,
                   focusNode: aiView.focusNode,
                   textStyle: textStyle,
                   padding: const EdgeInsets.all(8),

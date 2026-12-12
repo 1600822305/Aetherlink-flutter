@@ -41,14 +41,19 @@ class AgentTerminalTarget {
       session.executionGeneration == generation &&
       session.executionId == executionId;
 
-  bool matches(WidgetRef ref) =>
+  bool matchesIn(
+    WorkspaceSessionPoolManager manager,
+    String? currentWorkspaceId,
+  ) =>
       isCurrent &&
       session.taskId == taskId &&
-      ref.read(agentTaskProvider(taskId))?.workspaceId == session.workspaceId &&
-      identical(
-        ref.read(agentSessionPoolManagerProvider).find(session.id),
-        session,
-      );
+      currentWorkspaceId == session.workspaceId &&
+      identical(manager.find(session.id), session);
+
+  bool matches(WidgetRef ref) => matchesIn(
+    ref.read(agentSessionPoolManagerProvider),
+    ref.read(agentTaskProvider(taskId))?.workspaceId,
+  );
 
   bool get canControl =>
       isCurrent &&

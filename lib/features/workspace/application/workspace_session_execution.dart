@@ -18,6 +18,7 @@ class _SessionExecution {
   final ToolInvocation? invocation;
   final String id;
   final int startOffset;
+  final DateTime startedAt = DateTime.now();
   final String nonce;
   void Function(String chunk)? onOutput;
   final _reply = Completer<WorkspaceSessionExecResult>();

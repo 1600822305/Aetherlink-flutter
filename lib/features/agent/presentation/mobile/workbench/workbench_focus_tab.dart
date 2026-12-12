@@ -33,9 +33,10 @@ import 'package:aetherlink_flutter/features/workspace/presentation/mobile/editor
 /// 点某条即**锁定**到它，不再被新活动顶走；锁定条显示有几条更新的活动，
 /// 「回到最新」恢复跟随。
 class WorkbenchFocusTab extends ConsumerStatefulWidget {
-  const WorkbenchFocusTab({required this.task, super.key});
+  const WorkbenchFocusTab({required this.task, this.active = true, super.key});
 
   final AgentTask task;
+  final bool active;
 
   @override
   ConsumerState<WorkbenchFocusTab> createState() => _WorkbenchFocusTabState();
@@ -158,6 +159,7 @@ class _WorkbenchFocusTabState extends ConsumerState<WorkbenchFocusTab> {
               key: ValueKey(focus.id),
               event: focus,
               taskId: task.id,
+              active: widget.active,
             ),
           ),
           _FocusActionDock(task: task, focus: focus, history: history),
@@ -722,16 +724,26 @@ List<DiffLine> _diffRowsOf(
 
 /// 当前活动的单一全屏视图：头部（活动类型/状态）+ 占满余下高度的产物区。
 class _FocusView extends StatelessWidget {
-  const _FocusView({required this.event, required this.taskId, super.key});
+  const _FocusView({
+    required this.event,
+    required this.taskId,
+    required this.active,
+    super.key,
+  });
 
   final AgentEvent event;
   final String taskId;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
     final e = event;
     return switch (e) {
-      final ToolCallEvent t => _ToolFocus(event: t, taskId: taskId),
+      final ToolCallEvent t => _ToolFocus(
+        event: t,
+        taskId: taskId,
+        active: active,
+      ),
       final ReasoningEvent r => _TextFocus(
         icon: LucideIcons.brain,
         title: r.streaming
@@ -810,10 +822,15 @@ class _FocusHeader extends StatelessWidget {
 /// 参数仍在流式生成时直接消费内存实时通道（每个 delta 都刷新），
 /// 不依赖落库节流。点头部打开完整详情抽屉。
 class _ToolFocus extends ConsumerWidget {
-  const _ToolFocus({required this.event, required this.taskId});
+  const _ToolFocus({
+    required this.event,
+    required this.taskId,
+    required this.active,
+  });
 
   final ToolCallEvent event;
   final String taskId;
+  final bool active;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -850,6 +867,7 @@ class _ToolFocus extends ConsumerWidget {
           key: ValueKey(target.executionId),
           session: target.session,
           executionId: target.executionId!,
+          active: active,
         );
       } else if (event.state == AgentToolCallState.running) {
         body = _MonoPane(text: '\$ $cmd\n（等待工具结果…）', dark: true);
@@ -1203,11 +1221,13 @@ class _SessionLiveView extends ConsumerStatefulWidget {
   const _SessionLiveView({
     required this.session,
     required this.executionId,
+    this.active = true,
     super.key,
   });
 
   final PooledWorkspaceSession session;
   final String executionId;
+  final bool active;
 
   @override
   ConsumerState<_SessionLiveView> createState() => _SessionLiveViewState();
@@ -1218,6 +1238,20 @@ class _SessionLiveViewState extends ConsumerState<_SessionLiveView> {
     widget.session,
     previewExecutionId: widget.executionId,
   );
+
+  @override
+  void initState() {
+    super.initState();
+    _view.setPreviewVisible(widget.active);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SessionLiveView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) {
+      _view.setPreviewVisible(widget.active);
+    }
+  }
 
   @override
   void dispose() {
