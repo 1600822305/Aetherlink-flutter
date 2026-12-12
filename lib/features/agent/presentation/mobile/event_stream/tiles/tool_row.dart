@@ -303,12 +303,49 @@ String _meta(ToolCallEvent e) {
       .replaceAll(RegExp(r'\s*[✓✗]\s*'), ' ')
       .replaceFirst(RegExp(r'^(成功|失败)\s*·?\s*'), '')
       .trim();
+  if (summary == '{' || summary == '[' || summary == '}' || summary == ']') {
+    summary = _fallbackSummaryFromDetail(
+      e.resultDetail,
+      isError: e.state == AgentToolCallState.failure,
+    );
+  }
   if (e.state == AgentToolCallState.failure && summary.isEmpty) summary = '失败';
   final ms = e.elapsed?.inMilliseconds;
   final time = ms == null || summary.contains(RegExp(r'\d(\.\d)?m?s\b'))
       ? null
       : (ms < 1000 ? '${ms}ms' : '${(ms / 1000).toStringAsFixed(1)}s');
   return [if (summary.isNotEmpty) summary, if (time != null) time].join(' · ');
+}
+
+String _fallbackSummaryFromDetail(String? detail, {required bool isError}) {
+  if (detail == null || detail.trim().isEmpty) return '';
+  final trimmed = detail.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map) {
+        final err = decoded['error'] ?? decoded['message'];
+        if (isError && err is String && err.trim().isNotEmpty) {
+          final line = err.trim().split('\n').first.trim();
+          return line.length > 40 ? '${line.substring(0, 40)}…' : line;
+        }
+        final data = decoded['data'];
+        if (data is Map) {
+          if (data['waitingInput'] == true) return '等待输入';
+          if (data['background'] == true) return '已在后台运行';
+          if (data['timedOut'] == true) return '执行超时';
+          if (data['canceled'] == true) return '已取消';
+          if (data['exitCode'] is int) {
+            final code = data['exitCode'] as int;
+            return code == 0 ? '完成' : '退出码 $code';
+          }
+        }
+      }
+    } on FormatException {
+      return '';
+    }
+  }
+  return '';
 }
 
 /// 工具参数尚未提交或绑定失效时，不提供标记入口。

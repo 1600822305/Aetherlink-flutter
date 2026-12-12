@@ -505,6 +505,7 @@ const Map<String, String> kAgentNonInteractiveEnv = {
   'SYSTEMD_PAGER': 'cat',
   'LESS': 'FRX',
   'DEBIAN_FRONTEND': 'noninteractive',
+  'PS2': '',
 };
 
 /// ANSI CSI/OSC 序列（剥掉后再做交互提示匹配，PTY 输出常带颜色/光标控制）。

@@ -701,91 +701,93 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
       // 自动重试（对齐 kelivo）：首个数据块之前的网络断开 / 5xx / 限流等
       // 退避重发，最多 kLlmMaxRetries 次；已收到数据后的错误原样抛出。
       for (var attempt = 0; ; attempt++) {
-      var received = false;
-      try {
-      await for (final chunk in gateway.streamChat(
-        request,
-        cancelToken: llmCancel,
-      )) {
-        received = true;
-        switch (chunk) {
-          case LlmTextDelta(:final text):
-            buffer.write(text);
-            onTextDelta?.call(buffer.toString());
-          case LlmReasoningDelta(:final text):
-            reasoning.write(text);
-            onReasoningDelta?.call(reasoning.toString());
-          case LlmToolCallDelta(
-            :final key,
-            :final id,
-            :final name,
-            :final argsTextSoFar,
-          ):
-            deltaKeys[key] = (id: id, name: name);
-            if (onToolCallDelta != null) {
-              await onToolCallDelta(key, name, argsTextSoFar);
-            }
-          case LlmToolCallChunk(:final call):
-            calls.add(call);
-            if (onToolCall != null) {
-              String? streamKey;
-              for (final entry in deltaKeys.entries) {
-                final matchesId =
-                    call.id.isNotEmpty && entry.value.id == call.id;
-                final matchesName =
-                    entry.value.id == null && entry.value.name == call.name;
-                if (matchesId || matchesName) {
-                  streamKey = entry.key;
-                  break;
-                }
-              }
-              // 兜底：id/name 都对不上但只剩一个流 key（个别网关 id 在
-              // delta 与最终块间不一致），仍复用该预建事件，避免出现
-              // 一条永远停在部分参数的孤儿事件 + 一条重复事件。
-              streamKey ??= deltaKeys.length == 1 ? deltaKeys.keys.first : null;
-              if (streamKey != null) deltaKeys.remove(streamKey);
-              await onToolCall(
-                AgentToolCallRequest(
-                  id: call.id.isEmpty ? call.name : call.id,
-                  name: call.name,
-                  argsJson: call.arguments,
-                  argSummary: _summarizeArgs(call.name, call.arguments),
-                ),
-                streamKey,
-              );
-            }
-          case LlmDone(usage: final usage, finishReason: final reason):
-            if (usage != null) {
-              totalTokens = usage.totalTokens;
-              promptTokens = usage.promptTokens;
-            }
-            if (reason != null) finishReason = reason;
-        }
-      }
-      break;
-      } on Object catch (error) {
-        // 用户暂停/终止：取消中断流属预期，保留已产出的部分文本。
-        if (llmCancel.isCancelled) {
-          return AgentLlmTurn(text: buffer.toString());
-        }
-        if (received ||
-            attempt >= kLlmMaxRetries ||
-            !shouldRetryLlmError(error)) {
-          rethrow;
-        }
-        final delay = llmRetryDelay(attempt);
-        final retries = ref.read(llmRetryStatusProvider.notifier);
-        final retryKey = agentLlmRetryKey(context.task.id);
-        retries.begin(retryKey, attempt, delay, error);
+        var received = false;
         try {
-          await llmRetryWait(delay, cancelled: llmCancel.whenCancelled);
-        } finally {
-          retries.clear(retryKey);
+          await for (final chunk in gateway.streamChat(
+            request,
+            cancelToken: llmCancel,
+          )) {
+            received = true;
+            switch (chunk) {
+              case LlmTextDelta(:final text):
+                buffer.write(text);
+                onTextDelta?.call(buffer.toString());
+              case LlmReasoningDelta(:final text):
+                reasoning.write(text);
+                onReasoningDelta?.call(reasoning.toString());
+              case LlmToolCallDelta(
+                :final key,
+                :final id,
+                :final name,
+                :final argsTextSoFar,
+              ):
+                deltaKeys[key] = (id: id, name: name);
+                if (onToolCallDelta != null) {
+                  await onToolCallDelta(key, name, argsTextSoFar);
+                }
+              case LlmToolCallChunk(:final call):
+                calls.add(call);
+                if (onToolCall != null) {
+                  String? streamKey;
+                  for (final entry in deltaKeys.entries) {
+                    final matchesId =
+                        call.id.isNotEmpty && entry.value.id == call.id;
+                    final matchesName =
+                        entry.value.id == null && entry.value.name == call.name;
+                    if (matchesId || matchesName) {
+                      streamKey = entry.key;
+                      break;
+                    }
+                  }
+                  // 兜底：id/name 都对不上但只剩一个流 key（个别网关 id 在
+                  // delta 与最终块间不一致），仍复用该预建事件，避免出现
+                  // 一条永远停在部分参数的孤儿事件 + 一条重复事件。
+                  streamKey ??= deltaKeys.length == 1
+                      ? deltaKeys.keys.first
+                      : null;
+                  if (streamKey != null) deltaKeys.remove(streamKey);
+                  await onToolCall(
+                    AgentToolCallRequest(
+                      id: call.id.isEmpty ? call.name : call.id,
+                      name: call.name,
+                      argsJson: call.arguments,
+                      argSummary: _summarizeArgs(call.name, call.arguments),
+                    ),
+                    streamKey,
+                  );
+                }
+              case LlmDone(usage: final usage, finishReason: final reason):
+                if (usage != null) {
+                  totalTokens = usage.totalTokens;
+                  promptTokens = usage.promptTokens;
+                }
+                if (reason != null) finishReason = reason;
+            }
+          }
+          break;
+        } on Object catch (error) {
+          // 用户暂停/终止：取消中断流属预期，保留已产出的部分文本。
+          if (llmCancel.isCancelled) {
+            return AgentLlmTurn(text: buffer.toString());
+          }
+          if (received ||
+              attempt >= kLlmMaxRetries ||
+              !shouldRetryLlmError(error)) {
+            rethrow;
+          }
+          final delay = llmRetryDelay(attempt);
+          final retries = ref.read(llmRetryStatusProvider.notifier);
+          final retryKey = agentLlmRetryKey(context.task.id);
+          retries.begin(retryKey, attempt, delay, error);
+          try {
+            await llmRetryWait(delay, cancelled: llmCancel.whenCancelled);
+          } finally {
+            retries.clear(retryKey);
+          }
+          if (llmCancel.isCancelled) {
+            return AgentLlmTurn(text: buffer.toString());
+          }
         }
-        if (llmCancel.isCancelled) {
-          return AgentLlmTurn(text: buffer.toString());
-        }
-      }
       }
     } finally {
       cancel?.removeListener(onCancelSignal);
@@ -1439,7 +1441,9 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
     // 在 B 池内查不到时会明确报告会话失效。
     final bound = _boundWorkspaceId;
     if (route is TerminalToolRoute &&
-        (bound == null || bound.isEmpty || call.invocation?.workspaceId != bound)) {
+        (bound == null ||
+            bound.isEmpty ||
+            call.invocation?.workspaceId != bound)) {
       return const AgentToolResult(
         ok: false,
         summary: '终端会话不可用',
@@ -1609,13 +1613,81 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
     );
   }
 
-  String _resultSummary(McpToolResult result) {
-    final firstLine = result.text.trim().split('\n').first;
-    final head = firstLine.length > 40
-        ? '${firstLine.substring(0, 40)}…'
-        : firstLine;
-    return result.isError ? '失败 ✗ $head' : head;
+  String _resultSummary(McpToolResult result) => summarizeMcpToolResult(result);
+}
+
+/// 把 MCP 工具原始返回压缩为单行事件流摘要（不超过 40 字符）。
+///
+/// 内置工具普遍返回多行美化 JSON，直接取首行只会得到 `{`；这里优先提取
+/// 结构化 `error` / `message` 与终端常见状态字段。
+String summarizeMcpToolResult(McpToolResult result) {
+  final raw = _extractToolSummaryLine(result.text, isError: result.isError);
+  final head = raw.length > 40 ? '${raw.substring(0, 40)}…' : raw;
+  return result.isError ? '失败 ✗ $head' : head;
+}
+
+String _extractToolSummaryLine(String text, {required bool isError}) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return isError ? '执行失败' : '完成';
+  if (trimmed.startsWith('{')) {
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map) {
+        final err = decoded['error'] ?? decoded['message'];
+        if ((isError || decoded['success'] == false) &&
+            err is String &&
+            err.trim().isNotEmpty) {
+          return _firstNonEmptyLine(err);
+        }
+        final data = decoded['data'];
+        if (data is Map) {
+          if (data['waitingInput'] == true) return '等待输入';
+          if (data['background'] == true) return '已在后台运行';
+          if (data['timedOut'] == true) return '执行超时';
+          if (data['canceled'] == true) return '已取消';
+          if (data['exitCode'] is int) {
+            final code = data['exitCode'] as int;
+            return code == 0 ? '完成' : '退出码 $code';
+          }
+          if (data['closed'] == true) return '已关闭';
+          if (data['written'] == true) return '已写入';
+          if (data['interrupted'] == true) return '已中断';
+          if (data['sessions'] is List) {
+            return '${(data['sessions'] as List).length} 个终端';
+          }
+          final msg = data['message'] ?? data['summary'];
+          if (msg is String && msg.trim().isNotEmpty) {
+            return _firstNonEmptyLine(msg);
+          }
+          return isError ? '执行失败' : '完成';
+        }
+        if (data is String && data.trim().isNotEmpty) {
+          return _firstNonEmptyLine(data);
+        }
+        if (err is String && err.trim().isNotEmpty) {
+          return _firstNonEmptyLine(err);
+        }
+        return isError ? '执行失败' : '完成';
+      }
+    } on FormatException {
+      // 非合法或已截断的 JSON，退回按行提取。
+    }
   }
+  for (final line in trimmed.split('\n')) {
+    final s = line.trim();
+    if (s.isNotEmpty && s != '{' && s != '}' && s != '[' && s != ']') {
+      return s;
+    }
+  }
+  return isError ? '执行失败' : '完成';
+}
+
+String _firstNonEmptyLine(String text) {
+  for (final line in text.split('\n')) {
+    final s = line.trim();
+    if (s.isNotEmpty) return s;
+  }
+  return text.trim();
 }
 
 /// 真实审批门（审批重构 PR2：统一规则引擎）：
