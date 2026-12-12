@@ -19,9 +19,9 @@ import 'package:aetherlink_flutter/features/chat/presentation/widgets/dialogs/co
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sheets/branch_manager_sheet.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sheets/mini_map_sheet.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/model_selector/model_selector_dialog.dart';
-import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar_host.dart';
 import 'package:aetherlink_flutter/features/models/domain/current_model.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
+import 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart';
 import 'package:aetherlink_flutter/shared/domain/model_detection/model_checks.dart';
 import 'package:aetherlink_flutter/shared/domain/model_provider.dart';
 import 'package:aetherlink_flutter/shared/domain/top_toolbar_settings.dart';
@@ -121,24 +121,27 @@ void openChatModelSelector(BuildContext context, WidgetRef ref) {
   // 高亮优先级与发送链路一致：媒体直达模式 > combo > 当前聊天模型。
   // combo 的条目身份是 kModelComboProviderId + comboId（dialog 的 combo
   // 分支同款），只传底层默认模型会把选择器定位错。
-  final mediaMode = mode == InputMode.image ||
+  final mediaMode =
+      mode == InputMode.image ||
       mode == InputMode.video ||
       mode == InputMode.audio;
-  final comboId =
-      mediaMode ? null : ref.read(modelComboControllerProvider).selectedComboId;
+  final comboId = mediaMode
+      ? null
+      : ref.read(modelComboControllerProvider).selectedComboId;
   final CurrentModel? selected = mediaMode
       ? ref
-          .read(
-            mode == InputMode.image
-                ? appMediaImageModelProvider
-                : mode == InputMode.video
-                ? appMediaVideoModelProvider
-                : appMediaAudioModelProvider,
-          )
-          .value
+            .read(
+              mode == InputMode.image
+                  ? appMediaImageModelProvider
+                  : mode == InputMode.video
+                  ? appMediaVideoModelProvider
+                  : appMediaAudioModelProvider,
+            )
+            .value
       : ref.read(appCurrentModelProvider).value;
-  final selectedProviderId =
-      comboId != null ? kModelComboProviderId : selected?.provider.id;
+  final selectedProviderId = comboId != null
+      ? kModelComboProviderId
+      : selected?.provider.id;
   final selectedModelId = comboId ?? selected?.model.id;
   showModelSelectorDialog(
     context,
@@ -174,7 +177,7 @@ VoidCallback? componentAction(
 }) {
   switch (component) {
     case TopToolbarComponent.menuButton:
-      return () => SidebarScope.of(context).openSidebar();
+      return () => SidebarScope.of(context).toggleSidebar();
     case TopToolbarComponent.topicName:
       return null;
     case TopToolbarComponent.newTopicButton:

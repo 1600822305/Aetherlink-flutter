@@ -14,8 +14,8 @@ import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_setting
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar/tabs/assistant_tab.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar/tabs/settings/settings_tab.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar/tabs/topic_tab.dart';
-import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar_host.dart';
 import 'package:aetherlink_flutter/shared/widgets/instant_switch_tab_view.dart';
+import 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart';
 
 const String _assistantTabLabel = '助手';
 const String _topicTabLabel = '话题';
@@ -103,6 +103,43 @@ class _ChatSidebarState extends ConsumerState<ChatSidebar>
       ),
     );
 
+    final isDocked = SidebarScope.watch(context)?.isDocked ?? false;
+    final body = SafeArea(
+      top: isDocked,
+      right: !isDocked,
+      child: Column(
+        children: [
+          _CloseRow(isDocked: isDocked),
+          _SidebarTabBar(controller: tabController, showNotes: showNotes),
+          Expanded(
+            // Uses the shared [InstantSwitchTabView] (IndexedStack under the
+            // hood) so every tab is built once and stays alive — switching
+            // never triggers a reload, and the "共 N 个" footer + list
+            // content render instantly. Swipe is disabled because the
+            // drawer-close gesture already owns horizontal drags here.
+            child: InstantSwitchTabView(
+              controller: tabController,
+              enableSwipe: false,
+              children: [
+                AssistantTab(onGoToTopics: () => tabController.animateTo(1)),
+                const TopicTab(),
+                if (showNotes) ref.watch(notesSidebarPanelProvider),
+                const SettingsTab(),
+              ],
+            ),
+          ),
+          if (showTranslate) const _BottomActionRow(),
+        ],
+      ),
+    );
+
+    if (isDocked) {
+      return Material(
+        color: theme.colorScheme.surface,
+        child: SizedBox(width: drawerWidth, child: body),
+      );
+    }
+
     return Drawer(
       width: drawerWidth,
       backgroundColor: theme.colorScheme.surface,
@@ -115,41 +152,16 @@ class _ChatSidebarState extends ConsumerState<ChatSidebar>
                 bottomRight: Radius.circular(16),
               ),
             ),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          children: [
-            const _CloseRow(),
-            _SidebarTabBar(controller: tabController, showNotes: showNotes),
-            Expanded(
-              // Uses the shared [InstantSwitchTabView] (IndexedStack under the
-              // hood) so every tab is built once and stays alive — switching
-              // never triggers a reload, and the "共 N 个" footer + list
-              // content render instantly. Swipe is disabled because the
-              // drawer-close gesture already owns horizontal drags here.
-              child: InstantSwitchTabView(
-                controller: tabController,
-                enableSwipe: false,
-                children: [
-                  AssistantTab(onGoToTopics: () => tabController.animateTo(1)),
-                  const TopicTab(),
-                  if (showNotes) ref.watch(notesSidebarPanelProvider),
-                  const SettingsTab(),
-                ],
-              ),
-            ),
-            if (showTranslate) const _BottomActionRow(),
-          ],
-        ),
-      ),
+      child: body,
     );
   }
 }
 
-/// The drawer's top close affordance: `justify-content: flex-end; padding: 8px;
-/// min-height: 48px` with a lucide `X` (size 20) button.
+/// The drawer's top close/collapse affordance.
 class _CloseRow extends StatelessWidget {
-  const _CloseRow();
+  const _CloseRow({required this.isDocked});
+
+  final bool isDocked;
 
   @override
   Widget build(BuildContext context) {
@@ -159,12 +171,13 @@ class _CloseRow extends StatelessWidget {
       constraints: const BoxConstraints(minHeight: 48),
       padding: const EdgeInsets.all(8),
       child: IconButton(
+        tooltip: isDocked ? '收起侧边栏' : '关闭侧边栏',
         onPressed: () => SidebarScope.maybeOf(context)?.closeSidebar(),
         iconSize: 20,
         color: theme.colorScheme.onSurface,
         padding: EdgeInsets.zero,
         constraints: const BoxConstraints.tightFor(width: 36, height: 36),
-        icon: const Icon(LucideIcons.x),
+        icon: Icon(isDocked ? LucideIcons.panelLeftClose : LucideIcons.x),
       ),
     );
   }

@@ -7,12 +7,14 @@ import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/di/app_main_mode.dart';
+import 'package:aetherlink_flutter/app/di/sidebar_layout_access.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/sidebar/tabs/agent_profile_tab.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/sidebar/tabs/agent_settings_tab.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/sidebar/tabs/agent_topic_tab.dart';
 import 'package:aetherlink_flutter/shared/widgets/instant_switch_tab_view.dart';
+import 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart';
 
 const String _profileTabLabel = '智能体';
 const String _topicTabLabel = '话题';
@@ -61,45 +63,66 @@ class _AgentSidebarState extends ConsumerState<AgentSidebar>
       }
     });
 
-    return Drawer(
-      backgroundColor: theme.colorScheme.surface,
-      // 与聊天侧边栏同款：`border-radius: 0 16px 16px 0`。
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.only(
-          topRight: Radius.circular(16),
-          bottomRight: Radius.circular(16),
-        ),
+    final sidebarLayout = ref.watch(sidebarLayoutStateProvider);
+    final maxWidth = safeMaxSidebarWidth(MediaQuery.sizeOf(context).width);
+    final drawerWidth = sidebarLayout.width
+        .clamp(kSidebarWidthMin, maxWidth)
+        .toDouble();
+    final isDocked = SidebarScope.watch(context)?.isDocked ?? false;
+
+    final body = SafeArea(
+      top: isDocked,
+      right: !isDocked,
+      child: Column(
+        children: [
+          _CloseRow(isDocked: isDocked),
+          _SidebarTabBar(controller: _tabController),
+          Expanded(
+            child: InstantSwitchTabView(
+              controller: _tabController,
+              enableSwipe: false,
+              children: [
+                AgentProfileTab(
+                  onGoToTopics: () => _tabController.animateTo(1),
+                ),
+                const AgentTopicTab(),
+                const AgentSettingsTab(),
+              ],
+            ),
+          ),
+          const _BottomActionRow(),
+        ],
       ),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          children: [
-            const _CloseRow(),
-            _SidebarTabBar(controller: _tabController),
-            Expanded(
-              child: InstantSwitchTabView(
-                controller: _tabController,
-                enableSwipe: false,
-                children: [
-                  AgentProfileTab(
-                    onGoToTopics: () => _tabController.animateTo(1),
-                  ),
-                  const AgentTopicTab(),
-                  const AgentSettingsTab(),
-                ],
+    );
+
+    if (isDocked) {
+      return Material(
+        color: theme.colorScheme.surface,
+        child: SizedBox(width: drawerWidth, child: body),
+      );
+    }
+
+    return Drawer(
+      width: drawerWidth,
+      backgroundColor: theme.colorScheme.surface,
+      shape: sidebarLayout.pushContent
+          ? const RoundedRectangleBorder()
+          : const RoundedRectangleBorder(
+              borderRadius: BorderRadius.only(
+                topRight: Radius.circular(16),
+                bottomRight: Radius.circular(16),
               ),
             ),
-            const _BottomActionRow(),
-          ],
-        ),
-      ),
+      child: body,
     );
   }
 }
 
-/// 顶部关闭行：与聊天侧边栏同款（右对齐 X、min-height 48）。
+/// 顶部关闭/收起行：与聊天侧边栏同款（右对齐、min-height 48）。
 class _CloseRow extends StatelessWidget {
-  const _CloseRow();
+  const _CloseRow({required this.isDocked});
+
+  final bool isDocked;
 
   @override
   Widget build(BuildContext context) {
@@ -109,12 +132,13 @@ class _CloseRow extends StatelessWidget {
       constraints: const BoxConstraints(minHeight: 48),
       padding: const EdgeInsets.all(8),
       child: IconButton(
-        onPressed: () => Navigator.of(context).pop(),
+        tooltip: isDocked ? '收起侧边栏' : '关闭侧边栏',
+        onPressed: () => SidebarScope.maybeOf(context)?.closeSidebar(),
         iconSize: 20,
         color: theme.colorScheme.onSurface,
         padding: EdgeInsets.zero,
         constraints: const BoxConstraints.tightFor(width: 36, height: 36),
-        icon: const Icon(LucideIcons.x),
+        icon: Icon(isDocked ? LucideIcons.panelLeftClose : LucideIcons.x),
       ),
     );
   }
@@ -191,11 +215,7 @@ class _SidebarTab extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14),
-          const SizedBox(width: 4),
-          Text(label),
-        ],
+        children: [Icon(icon, size: 14), const SizedBox(width: 4), Text(label)],
       ),
     );
   }
@@ -240,11 +260,7 @@ class _BottomActionRow extends ConsumerWidget {
               child: SizedBox(
                 width: 44,
                 height: 44,
-                child: Icon(
-                  LucideIcons.globe,
-                  size: 22,
-                  color: textPrimary,
-                ),
+                child: Icon(LucideIcons.globe, size: 22, color: textPrimary),
               ),
             ),
           ),
@@ -258,11 +274,7 @@ class _BottomActionRow extends ConsumerWidget {
               child: SizedBox(
                 width: 44,
                 height: 44,
-                child: Icon(
-                  LucideIcons.pawPrint,
-                  size: 22,
-                  color: textPrimary,
-                ),
+                child: Icon(LucideIcons.pawPrint, size: 22, color: textPrimary),
               ),
             ),
           ),

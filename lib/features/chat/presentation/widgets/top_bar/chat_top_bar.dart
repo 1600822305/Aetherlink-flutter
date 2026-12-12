@@ -12,9 +12,9 @@ import 'package:aetherlink_flutter/features/chat/application/chat_controller.dar
 import 'package:aetherlink_flutter/features/chat/application/sidebar_controllers.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/chat_search/chat_search_dialog.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sheets/branch_manager_sheet.dart';
-import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar_host.dart';
 import 'package:aetherlink_flutter/features/models/domain/current_model.dart';
 import 'package:aetherlink_flutter/shared/domain/top_toolbar_settings.dart';
+import 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart';
 import 'package:aetherlink_flutter/shared/widgets/top_toolbar_component_catalog.dart';
 
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/top_bar/toolbar_actions.dart';
@@ -229,14 +229,31 @@ class ChatTopBar extends ConsumerWidget implements PreferredSizeWidget {
     switch (component) {
       case TopToolbarComponent.menuButton:
         return Builder(
-          builder: (context) => ToolbarIconButton(
-            icon: topToolbarComponentIcon(
-              component,
-              color: theme.colorScheme.onSurface,
-            ),
-            tooltip: _menuTooltip,
-            onPressed: () => SidebarScope.of(context).openSidebar(),
-          ),
+          builder: (context) {
+            final scope = SidebarScope.watch(context);
+            final isDocked = scope?.isDocked ?? false;
+            final isOpen = scope?.isSidebarOpen ?? false;
+            final icon = isDocked
+                ? Icon(
+                    isOpen
+                        ? LucideIcons.panelLeftClose
+                        : LucideIcons.panelLeftOpen,
+                    size: 20,
+                    color: theme.colorScheme.onSurface,
+                  )
+                : topToolbarComponentIcon(
+                    component,
+                    color: theme.colorScheme.onSurface,
+                  );
+            final tooltip = isDocked
+                ? (isOpen ? '收起侧边栏' : '展开侧边栏')
+                : _menuTooltip;
+            return ToolbarIconButton(
+              icon: icon,
+              tooltip: tooltip,
+              onPressed: () => SidebarScope.of(context).toggleSidebar(),
+            );
+          },
         );
       case TopToolbarComponent.topicName:
         if (topicName == null) return null;

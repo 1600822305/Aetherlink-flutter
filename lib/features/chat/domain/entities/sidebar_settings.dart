@@ -140,6 +140,9 @@ abstract class SidebarSettings with _$SidebarSettings {
     // ── 侧边栏显示方式 (Flutter 特有) ─────────────────────────────────────────
     // overlay 覆盖式（默认，原生抽屉行为）/ push 推开式（聊天页随抽屉右移）。
     @Default(SidebarDisplayMode.overlay) SidebarDisplayMode sidebarDisplayMode,
+    // ── 宽屏常驻侧边栏折叠状态 ────────────────────────────────────────────────
+    // 平板横屏 / 桌面端（>= 900px）默认展开常驻分栏，用户手动收起后持久化记住。
+    @Default(false) bool sidebarCollapsedOnWide,
     // ── 设置 tab 布局模式 ──────────────────────────────────────────────────
     // compact 折叠手风琴（默认）/ grouped 导航进入式。
     @Default(SettingsLayoutMode.compact) SettingsLayoutMode settingsLayoutMode,

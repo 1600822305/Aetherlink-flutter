@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:aetherlink_flutter/app/di/json_kv_notifier.dart';
@@ -7,38 +5,22 @@ import 'package:aetherlink_flutter/features/chat/application/chat_providers.dart
 import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_settings.dart';
 import 'package:aetherlink_flutter/features/chat/domain/repositories/chat_repository.dart';
 
+export 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart'
+    show
+        isWideSidebarLayout,
+        kSidebarMobileBreakpoint,
+        kSidebarMobileMax,
+        kSidebarViewportSafeMargin,
+        kSidebarWidthMax,
+        kSidebarWidthMin,
+        kSidebarWidthPresets,
+        safeMaxSidebarWidth;
+
 part 'sidebar_settings_controller.g.dart';
 
 /// Storage key for the persisted 侧边栏设置 (a single JSON blob, the Flutter
 /// equivalent of the web's `localStorage` `appSettings` + `settings` slice).
 const String kSidebarSettingsKey = 'sidebarSettings';
-
-/// 侧边栏宽度下限 (px) — `SIDEBAR_WIDTH_MIN` in `sidebarOptimization.ts`.
-const double kSidebarWidthMin = 340;
-
-/// 侧边栏宽度上限 (px) — `SIDEBAR_WIDTH_MAX`.
-const double kSidebarWidthMax = 800;
-
-/// 移动端宽度上限 (px) — `SIDEBAR_MOBILE_MAX`.
-const double kSidebarMobileMax = 400;
-
-/// 桌面端预留给主区的安全边距 (px) — `SIDEBAR_VIEWPORT_SAFE_MARGIN`.
-const double kSidebarViewportSafeMargin = 120;
-
-/// 触发"移动端"上限的断点 (px) — `SIDEBAR_MOBILE_BREAKPOINT`.
-const double kSidebarMobileBreakpoint = 900;
-
-/// 宽度快捷预设，过滤掉超过当前安全上限的项 — `SidebarWidthDialog` `presets`.
-const List<double> kSidebarWidthPresets = [340, 400, 500, 600];
-
-/// The largest sidebar width that fits [screenWidth], a port of
-/// `getSafeMaxSidebarWidth`: phones (narrow) cap at [kSidebarMobileMax], wider
-/// screens leave [kSidebarViewportSafeMargin] for the chat area.
-double safeMaxSidebarWidth(double screenWidth) {
-  if (screenWidth < kSidebarMobileBreakpoint) return kSidebarMobileMax;
-  final viewportLimit = screenWidth - kSidebarViewportSafeMargin;
-  return math.max(kSidebarWidthMin, math.min(kSidebarWidthMax, viewportLimit));
-}
 
 /// Holds the 设置 tab (侧边栏快捷设置面板) configuration so the sidebar stays a pure
 /// view and the chat view can react to the wired-up toggles.
@@ -124,6 +106,10 @@ class SidebarSettingsController extends _$SidebarSettingsController
   /// Sets 侧边栏显示方式 (wired: [SidebarHost] switches between overlay/push).
   void setSidebarDisplayMode(SidebarDisplayMode value) =>
       persist(state.copyWith(sidebarDisplayMode: value));
+
+  /// Persists the wide-screen docked collapsed state (tablet/desktop).
+  void setSidebarCollapsedOnWide(bool value) =>
+      persist(state.copyWith(sidebarCollapsedOnWide: value));
 
   // ── 上下文设置 (已接入 ChatController) ──────────────────────────────────
   void setContextWindowSize(int value) =>

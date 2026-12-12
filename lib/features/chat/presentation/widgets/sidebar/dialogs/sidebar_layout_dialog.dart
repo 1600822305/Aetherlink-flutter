@@ -51,7 +51,9 @@ class _SidebarLayoutDialogState extends ConsumerState<_SidebarLayoutDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final muted = theme.colorScheme.onSurfaceVariant;
-    final maxWidth = safeMaxSidebarWidth(MediaQuery.sizeOf(context).width);
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isWide = isWideSidebarLayout(screenWidth);
+    final maxWidth = safeMaxSidebarWidth(screenWidth);
     final display = _draft.clamp(kSidebarWidthMin, maxWidth).toDouble();
     final presets = [
       for (final p in kSidebarWidthPresets)
@@ -85,7 +87,9 @@ class _SidebarLayoutDialogState extends ConsumerState<_SidebarLayoutDialog> {
           // ── 显示方式 ──────────────────────────────
           _SectionRow(
             label: '显示方式',
-            hint: mode == SidebarDisplayMode.overlay ? '抽屉覆盖聊天页' : '抽屉推开聊天页',
+            hint: isWide
+                ? '宽屏默认分栏，此项仅用于窄屏'
+                : (mode == SidebarDisplayMode.overlay ? '抽屉覆盖聊天页' : '抽屉推开聊天页'),
             muted: muted,
           ),
           const SizedBox(height: 6),
@@ -133,11 +137,7 @@ class _SidebarLayoutDialogState extends ConsumerState<_SidebarLayoutDialog> {
           const SizedBox(height: 14),
 
           // ── 宽度 ─────────────────────────────────
-          _SectionRow(
-            label: '宽度',
-            hint: '${display.round()}px',
-            muted: muted,
-          ),
+          _SectionRow(label: '宽度', hint: '${display.round()}px', muted: muted),
           SliderTheme(
             data: SliderThemeData(
               overlayShape: SliderComponentShape.noOverlay,
@@ -223,10 +223,7 @@ class _SectionRow extends StatelessWidget {
           ),
         ),
         const Spacer(),
-        Text(
-          hint,
-          style: TextStyle(fontSize: 11, color: muted),
-        ),
+        Text(hint, style: TextStyle(fontSize: 11, color: muted)),
       ],
     );
   }
@@ -255,11 +252,14 @@ class _PresetChip extends StatelessWidget {
         decoration: BoxDecoration(
           color: selected
               ? theme.colorScheme.primary.withValues(alpha: 0.12)
-              : (isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.04)),
+              : (isDark
+                    ? Colors.white10
+                    : Colors.black.withValues(alpha: 0.04)),
           borderRadius: BorderRadius.circular(6),
           border: selected
               ? Border.all(
-                  color: theme.colorScheme.primary.withValues(alpha: 0.4))
+                  color: theme.colorScheme.primary.withValues(alpha: 0.4),
+                )
               : null,
         ),
         child: Text(

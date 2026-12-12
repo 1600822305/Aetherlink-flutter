@@ -17,6 +17,7 @@ import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/ag
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/file_ops/primary_terminal_sheet.dart';
 import 'package:aetherlink_flutter/shared/utils/haptics.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
+import 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart';
 
 class AgentTopicTab extends ConsumerStatefulWidget {
   const AgentTopicTab({super.key});
@@ -49,14 +50,14 @@ class _AgentTopicTabState extends ConsumerState<AgentTopicTab> {
   void _openTask(String taskId) {
     Haptics.instance.onListItem();
     ref.read(selectedAgentTaskIdProvider.notifier).select(taskId);
-    Navigator.of(context).pop();
+    SidebarScope.maybeOf(context)?.closeIfDrawer();
   }
 
   /// 新建话题（对齐聊天 TopicsController.create）：立即创建一条空白
   /// 草稿话题并选中，列表按最近活跃排序自然浮到顶部；当前已有
   /// 空白草稿时直接复用，不堆重复空话题。
   Future<void> _createTopic(AgentProfile profile, List<AgentTask> tasks) async {
-    final navigator = Navigator.of(context);
+    final sidebar = SidebarScope.maybeOf(context);
     final existingDraft = tasks
         .where((t) => t.status == AgentTaskStatus.draft)
         .firstOrNull;
@@ -79,7 +80,7 @@ class _AgentTopicTabState extends ConsumerState<AgentTopicTab> {
       return;
     }
     ref.read(selectedAgentTaskIdProvider.notifier).select(task.id);
-    navigator.pop();
+    sidebar?.closeIfDrawer();
   }
 
   @override

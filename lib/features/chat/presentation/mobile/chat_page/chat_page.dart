@@ -5,14 +5,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:aetherlink_flutter/app/di/chat_interface_access.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/message_selection_controller.dart';
+import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar_controllers.dart';
+import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_settings.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/chat_background.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/chat_body.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/top_bar/chat_top_bar.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/message_selection_bar.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar/chat_sidebar.dart';
-import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar_host.dart';
 import 'package:aetherlink_flutter/shared/utils/haptics.dart';
+import 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart';
 
 /// The chat home page (mobile). After M4.2.0 stood up the real layout shell and
 /// proved the presentation → application → repository → Drift pipeline, M4.2.0b
@@ -73,6 +75,19 @@ class ChatPage extends ConsumerWidget {
     // input — so the Scaffold body never animates its height during the
     // keyboard transition, eliminating the per-frame ShaderMask re-rasterize
     // that caused visible jank.
+    final sidebarWidth = ref.watch(
+      sidebarSettingsControllerProvider.select((s) => s.sidebarWidth),
+    );
+    final sidebarDisplayMode = ref.watch(
+      sidebarSettingsControllerProvider.select((s) => s.sidebarDisplayMode),
+    );
+    final sidebarCollapsedOnWide = ref.watch(
+      sidebarSettingsControllerProvider.select((s) => s.sidebarCollapsedOnWide),
+    );
+    final sidebarSettingsController = ref.read(
+      sidebarSettingsControllerProvider.notifier,
+    );
+
     return PopScope(
       canPop: !isSelecting,
       onPopInvokedWithResult: (didPop, _) {
@@ -81,6 +96,14 @@ class ChatPage extends ConsumerWidget {
         }
       },
       child: SidebarHost(
+        width: sidebarWidth,
+        pushContent: sidebarDisplayMode == SidebarDisplayMode.push,
+        dockedCollapsed: sidebarCollapsedOnWide,
+        onDockedCollapsedChanged:
+            sidebarSettingsController.setSidebarCollapsedOnWide,
+        onWidthPreview: sidebarSettingsController.previewSidebarWidth,
+        onWidthCommit: sidebarSettingsController.setSidebarWidth,
+        handleBackExit: true,
         drawer: const ChatSidebar(),
         onOpened: Haptics.instance.onSidebar,
         child: Scaffold(

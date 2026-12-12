@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/di/model_access.dart';
 import 'package:aetherlink_flutter/app/di/model_selector_access.dart';
+import 'package:aetherlink_flutter/app/di/sidebar_layout_access.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_profile.dart';
@@ -18,6 +19,8 @@ import 'package:aetherlink_flutter/features/agent/presentation/mobile/agent_task
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/sidebar/agent_sidebar.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/agent_input_bar.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/agent_status.dart';
+import 'package:aetherlink_flutter/shared/utils/haptics.dart';
+import 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart';
 
 /// 智能体模式主界面壳（/agent）：侧栏宿主 + 当前话题的任务工作台。
 /// UI 稿 §二/§四；与聊天主界面通过侧栏底部按钮互切，模式持久化。
@@ -35,13 +38,16 @@ class AgentHomePage extends ConsumerWidget {
     final selectedId = ref.watch(selectedAgentTaskIdProvider);
     // 页面骨架只关心选中话题的归属/标题/状态；轮数、token 等高频字段
     // 由状态条自己订阅，避免整页（含事件流 markdown）跟着重建。
-    final (String? taskProfileId, String? title, AgentTaskStatus? status) =
-        selectedId == null
+    final (
+      String? taskProfileId,
+      String? title,
+      AgentTaskStatus? status,
+    ) = selectedId == null
         ? (null, null, null)
         : ref.watch(
-            agentTaskProvider(selectedId).select(
-              (t) => (t?.profileId, t?.title, t?.status),
-            ),
+            agentTaskProvider(
+              selectedId,
+            ).select((t) => (t?.profileId, t?.title, t?.status)),
           );
     final taskId = taskProfileId != null && taskProfileId == profile?.id
         ? selectedId
@@ -59,11 +65,22 @@ class AgentHomePage extends ConsumerWidget {
       shape: Border(bottom: BorderSide(color: theme.dividerColor)),
       titleSpacing: 0,
       leading: Builder(
-        builder: (context) => IconButton(
-          tooltip: '打开侧边栏',
-          icon: const Icon(LucideIcons.menu, size: 20),
-          onPressed: () => Scaffold.of(context).openDrawer(),
-        ),
+        builder: (context) {
+          final scope = SidebarScope.watch(context);
+          final isDocked = scope?.isDocked ?? false;
+          final isOpen = scope?.isSidebarOpen ?? false;
+          final iconData = isDocked
+              ? (isOpen
+                    ? LucideIcons.panelLeftClose
+                    : LucideIcons.panelLeftOpen)
+              : LucideIcons.menu;
+          final tooltip = isDocked ? (isOpen ? '收起侧边栏' : '展开侧边栏') : '打开侧边栏';
+          return IconButton(
+            tooltip: tooltip,
+            icon: Icon(iconData, size: 20),
+            onPressed: () => SidebarScope.of(context).toggleSidebar(),
+          );
+        },
       ),
       // 模型选择器放在标题行最右（与话题名持平），状态行单独在下。
       title: taskId == null
@@ -210,23 +227,33 @@ class AgentHomePage extends ConsumerWidget {
         ),
       ],
     );
-    return Scaffold(
+    final sidebarLayout = ref.watch(sidebarLayoutStateProvider);
+    return SidebarHost(
+      width: sidebarLayout.width,
+      pushContent: sidebarLayout.pushContent,
+      dockedCollapsed: sidebarLayout.collapsedOnWide,
+      onDockedCollapsedChanged: (v) => setAppSidebarCollapsedOnWide(ref, v),
+      onWidthPreview: (w) => previewAppSidebarWidth(ref, w),
+      onWidthCommit: (w) => commitAppSidebarWidth(ref, w),
+      onOpened: Haptics.instance.onSidebar,
       drawer: const AgentSidebar(),
-      appBar: showShell ? null : appBar,
-      body: showShell
-          ? AgentTaskShell(taskId: taskId!, topBar: appBar)
-          : profile != null
-          // 空白草稿话题与无话题选中同款空态；草稿把 task 传给输入栏，
-          // 第一条消息落在该话题上而不是另建新任务。
-          ? _DraftTopicView(profile: profile, taskId: taskId)
-          : Center(
-              child: Text(
-                '还没有智能体，去侧边栏新建一个',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+      child: Scaffold(
+        appBar: showShell ? null : appBar,
+        body: showShell
+            ? AgentTaskShell(taskId: taskId, topBar: appBar)
+            : profile != null
+            // 空白草稿话题与无话题选中同款空态；草稿把 task 传给输入栏，
+            // 第一条消息落在该话题上而不是另建新任务。
+            ? _DraftTopicView(profile: profile, taskId: taskId)
+            : Center(
+                child: Text(
+                  '还没有智能体，去侧边栏新建一个',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                  ),
                 ),
               ),
-            ),
+      ),
     );
   }
 }
