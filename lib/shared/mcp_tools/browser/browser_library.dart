@@ -23,6 +23,9 @@ class BrowserLibrary extends ChangeNotifier {
   final List<BrowserHistoryEntry> _history = [];
   final List<BrowserDownload> _downloads = [];
   final Map<String, CancelToken> _cancels = {};
+  final downloadProgress = ValueNotifier<int>(0);
+  bool get isDownloading =>
+      _downloads.any((d) => d.status == BrowserDownloadStatus.running);
   Future<void>? _loading;
   Timer? _saveTimer;
   BrowserSessionManager? _attached;
@@ -152,7 +155,9 @@ class BrowserLibrary extends ChangeNotifier {
     }
     // 书签标题为空时顺手补上。
     for (final b in _bookmarks) {
-      if (b.url == url && (b.title.isEmpty || b.title == url) && title.isNotEmpty) {
+      if (b.url == url &&
+          (b.title.isEmpty || b.title == url) &&
+          title.isNotEmpty) {
         b.title = title;
       }
     }
@@ -277,7 +282,7 @@ class BrowserLibrary extends ChangeNotifier {
           final now = DateTime.now();
           if (now.difference(lastNotify).inMilliseconds > 250) {
             lastNotify = now;
-            notifyListeners();
+            downloadProgress.value++;
           }
         },
       );
@@ -308,13 +313,13 @@ class BrowserLibrary extends ChangeNotifier {
   Future<void> _publishAndroid(BrowserDownload item) async {
     final temp = item.path;
     if (temp == null) return;
-    Future<Map?> save() async =>
-        await _channel.invokeMethod<Map>('save', {
+    Future<Map<String, Object?>?> save() =>
+        _channel.invokeMapMethod<String, Object?>('save', {
           'source': temp,
           'name': item.fileName,
           'mime': item.mimeType,
         });
-    Map? saved;
+    Map<String, Object?>? saved;
     try {
       saved = await save();
     } on PlatformException catch (e) {
@@ -341,7 +346,10 @@ class BrowserLibrary extends ChangeNotifier {
     try {
       final uri = item.contentUri;
       if (Platform.isAndroid && uri != null) {
-        await _channel.invokeMethod('open', {'uri': uri, 'mime': item.mimeType});
+        await _channel.invokeMethod('open', {
+          'uri': uri,
+          'mime': item.mimeType,
+        });
         return null;
       }
       final path = item.path;
@@ -381,7 +389,7 @@ class BrowserLibrary extends ChangeNotifier {
     final item = _downloads[i];
     _cancels[id]?.cancel();
     if (deleteFile) await _deletePartial(item);
-    _downloads.removeAt(i);
+    _downloads.remove(item);
     _changed();
   }
 }
@@ -389,10 +397,11 @@ class BrowserLibrary extends ChangeNotifier {
 class BrowserBookmark {
   BrowserBookmark({required this.url, required this.title});
 
-  factory BrowserBookmark.fromJson(Map json) => BrowserBookmark(
-    url: json['url'] as String? ?? '',
-    title: json['title'] as String? ?? '',
-  );
+  factory BrowserBookmark.fromJson(Map<Object?, Object?> json) =>
+      BrowserBookmark(
+        url: json['url'] as String? ?? '',
+        title: json['title'] as String? ?? '',
+      );
 
   final String url;
   String title;
@@ -407,12 +416,13 @@ class BrowserHistoryEntry {
     required this.visitedAt,
   });
 
-  factory BrowserHistoryEntry.fromJson(Map json) => BrowserHistoryEntry(
-    url: json['url'] as String? ?? '',
-    title: json['title'] as String? ?? '',
-    visitedAt:
-        DateTime.tryParse(json['at'] as String? ?? '') ?? DateTime(2000),
-  );
+  factory BrowserHistoryEntry.fromJson(Map<Object?, Object?> json) =>
+      BrowserHistoryEntry(
+        url: json['url'] as String? ?? '',
+        title: json['title'] as String? ?? '',
+        visitedAt:
+            DateTime.tryParse(json['at'] as String? ?? '') ?? DateTime(2000),
+      );
 
   final String url;
   final String title;
@@ -441,19 +451,21 @@ class BrowserDownload {
     this.mimeType,
   });
 
-  factory BrowserDownload.fromJson(Map json) => BrowserDownload(
-    id: json['id'] as String? ?? '',
-    url: json['url'] as String? ?? '',
-    fileName: json['fileName'] as String? ?? 'download',
-    status: BrowserDownloadStatus.values.asNameMap()[json['status']] ??
-        BrowserDownloadStatus.failed,
-    path: json['path'] as String?,
-    received: json['received'] as int? ?? 0,
-    total: json['total'] as int?,
-    error: json['error'] as String?,
-    contentUri: json['contentUri'] as String?,
-    mimeType: json['mimeType'] as String?,
-  );
+  factory BrowserDownload.fromJson(Map<Object?, Object?> json) =>
+      BrowserDownload(
+        id: json['id'] as String? ?? '',
+        url: json['url'] as String? ?? '',
+        fileName: json['fileName'] as String? ?? 'download',
+        status:
+            BrowserDownloadStatus.values.asNameMap()[json['status']] ??
+            BrowserDownloadStatus.failed,
+        path: json['path'] as String?,
+        received: json['received'] as int? ?? 0,
+        total: json['total'] as int?,
+        error: json['error'] as String?,
+        contentUri: json['contentUri'] as String?,
+        mimeType: json['mimeType'] as String?,
+      );
 
   final String id;
   final String url;

@@ -8,9 +8,14 @@ import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_library.dart
 
 /// 新标签起始页：书签宫格 + 最近访问。
 class BrowserStartPage extends StatelessWidget {
-  const BrowserStartPage({super.key, required this.onOpen});
+  const BrowserStartPage({
+    super.key,
+    required this.onOpen,
+    required this.onSearch,
+  });
 
   final ValueChanged<String> onOpen;
+  final VoidCallback onSearch;
 
   @override
   Widget build(BuildContext context) {
@@ -22,49 +27,77 @@ class BrowserStartPage extends StatelessWidget {
       builder: (context, _) {
         final bookmarks = library.bookmarks;
         final recent = library.history.take(8).toList();
-        if (bookmarks.isEmpty && recent.isEmpty) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32),
-              child: Text(
-                '在地址栏输入网址或搜索词即可浏览，登录态会保留。\n'
-                '点地址栏右侧的星标收藏页面，收藏和最近访问会显示在这里。',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodySmall?.copyWith(color: muted),
-              ),
-            ),
-          );
-        }
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          children: [
-            if (bookmarks.isNotEmpty) ...[
-              _Heading('书签'),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  for (final b in bookmarks.take(16))
-                    _BookmarkTile(
-                      bookmark: b,
-                      onTap: () => onOpen(b.url),
-                      onRemove: () => library.removeBookmark(b.url),
+        final empty = bookmarks.isEmpty && recent.isEmpty;
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
+              children: [
+                SizedBox(height: empty ? 64 : 8),
+                Icon(
+                  LucideIcons.orbit,
+                  size: 44,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'AetherLink',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 22),
+                Material(
+                  color: theme.colorScheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(28),
+                  child: ListTile(
+                    shape: const StadiumBorder(),
+                    leading: const Icon(LucideIcons.search, size: 20),
+                    title: Text(
+                      '搜索或输入网址',
+                      style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+                    ),
+                    onTap: onSearch,
+                  ),
+                ),
+                const SizedBox(height: 28),
+                if (empty)
+                  Text(
+                    '在「更多」中收藏网页，常用书签和最近访问会显示在这里。',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                  ),
+                if (bookmarks.isNotEmpty) ...[
+                  const _Heading('书签'),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      for (final b in bookmarks.take(16))
+                        _BookmarkTile(
+                          bookmark: b,
+                          onTap: () => onOpen(b.url),
+                          onRemove: () => library.removeBookmark(b.url),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                ],
+                if (recent.isNotEmpty) ...[
+                  const _Heading('最近访问'),
+                  for (final h in recent)
+                    _HistoryTile(
+                      entry: h,
+                      onTap: () => onOpen(h.url),
+                      onRemove: () => library.removeHistory(h.url),
                     ),
                 ],
-              ),
-              const SizedBox(height: 20),
-            ],
-            if (recent.isNotEmpty) ...[
-              _Heading('最近访问'),
-              for (final h in recent)
-                _HistoryTile(
-                  entry: h,
-                  onTap: () => onOpen(h.url),
-                  onRemove: () => library.removeHistory(h.url),
-                ),
-            ],
-          ],
+              ],
+            ),
+          ),
         );
       },
     );
@@ -249,14 +282,18 @@ Future<void> showBrowserLibrarySheet(
             Expanded(
               child: TabBarView(
                 children: [
-                  _BookmarksList(onOpen: (url) {
-                    Navigator.pop(context);
-                    onOpen(url);
-                  }),
-                  _HistoryList(onOpen: (url) {
-                    Navigator.pop(context);
-                    onOpen(url);
-                  }),
+                  _BookmarksList(
+                    onOpen: (url) {
+                      Navigator.pop(context);
+                      onOpen(url);
+                    },
+                  ),
+                  _HistoryList(
+                    onOpen: (url) {
+                      Navigator.pop(context);
+                      onOpen(url);
+                    },
+                  ),
                   const _DownloadsList(),
                 ],
               ),
@@ -281,29 +318,34 @@ class _BookmarksList extends StatelessWidget {
       builder: (context, _) {
         final items = library.bookmarks;
         if (items.isEmpty) return const _EmptyHint('还没有书签');
-        return ListView(
-          children: [
-            for (final b in items)
-              ListTile(
-                leading: const Icon(LucideIcons.star, size: 18),
-                title: Text(
-                  b.title.isEmpty ? b.url : b.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  b.url,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: IconButton(
-                  tooltip: '删除',
-                  icon: const Icon(LucideIcons.trash2, size: 18),
-                  onPressed: () => library.removeBookmark(b.url),
-                ),
-                onTap: () => onOpen(b.url),
+        return ListView.builder(
+          itemCount: items.length,
+          itemBuilder: (context, index) {
+            final b = items[index];
+            return ListTile(
+              leading: const Icon(LucideIcons.star, size: 18),
+              title: Text(
+                b.title.isEmpty ? b.url : b.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-          ],
+              subtitle: Text(
+                b.url,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: IconButton(
+                tooltip: '删除',
+                icon: const Icon(LucideIcons.trash2, size: 18),
+                onPressed: () => _confirmRemove(
+                  context,
+                  b.title.isEmpty ? b.url : b.title,
+                  () => library.removeBookmark(b.url),
+                ),
+              ),
+              onTap: () => onOpen(b.url),
+            );
+          },
         );
       },
     );
@@ -330,7 +372,11 @@ class _HistoryList extends StatelessWidget {
               child: TextButton.icon(
                 icon: const Icon(LucideIcons.trash2, size: 16),
                 label: const Text('清空历史'),
-                onPressed: library.clearHistory,
+                onPressed: () async {
+                  if (await _confirmDelete(context, '清空全部浏览历史？')) {
+                    await library.clearHistory();
+                  }
+                },
               ),
             ),
             Expanded(
@@ -353,6 +399,25 @@ class _HistoryList extends StatelessWidget {
   }
 }
 
+Future<bool> _confirmDelete(BuildContext context, String title) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    ) ??
+    false;
+
 class _DownloadsList extends StatelessWidget {
   const _DownloadsList();
 
@@ -365,105 +430,108 @@ class _DownloadsList extends StatelessWidget {
       builder: (context, _) {
         final items = library.downloads;
         if (items.isEmpty) return const _EmptyHint('没有下载');
-        return ListView(
-          children: [
-            for (final d in items)
-              ListTile(
-                onTap: d.status == BrowserDownloadStatus.done
-                    ? () async {
-                        final error = await library.openDownload(d);
-                        if (error != null && context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(error)),
-                          );
-                        }
+        return ListView.builder(
+          itemCount: items.length,
+          itemBuilder: (context, index) {
+            final d = items[index];
+            return ListTile(
+              key: ValueKey(d.id),
+              onTap: d.status == BrowserDownloadStatus.done
+                  ? () async {
+                      final error = await library.openDownload(d);
+                      if (error != null && context.mounted) {
+                        ScaffoldMessenger.of(
+                          context,
+                        ).showSnackBar(SnackBar(content: Text(error)));
                       }
-                    : null,
-                leading: Icon(switch (d.status) {
-                  BrowserDownloadStatus.running => LucideIcons.download,
-                  BrowserDownloadStatus.done => LucideIcons.fileCheck,
-                  BrowserDownloadStatus.failed => LucideIcons.fileX,
-                  BrowserDownloadStatus.cancelled => LucideIcons.ban,
-                }, size: 20),
-                title: Text(
-                  d.fileName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: d.status == BrowserDownloadStatus.running
-                    ? Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: LinearProgressIndicator(value: d.progress),
-                      )
-                    : Text(
-                        switch (d.status) {
-                          BrowserDownloadStatus.done =>
-                            '${_size(d.received)} · ${d.path ?? ''}'
-                                '${d.error == null ? '' : '\n${d.error}'}',
-                          BrowserDownloadStatus.failed =>
-                            '失败：${d.error ?? '未知错误'}',
-                          BrowserDownloadStatus.cancelled => '已取消',
-                          BrowserDownloadStatus.running => '',
-                        },
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall,
-                      ),
-                trailing: d.status == BrowserDownloadStatus.running
-                    ? IconButton(
-                        tooltip: '取消',
-                        icon: const Icon(LucideIcons.x, size: 18),
-                        onPressed: () => library.cancelDownload(d.id),
-                      )
-                    : PopupMenuButton<String>(
-                        onSelected: (v) async {
-                          if (v == 'open') {
-                            final error = await library.openDownload(d);
-                            if (error != null && context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text(error)),
-                              );
-                            }
-                          } else if (v == 'copy' && d.path != null) {
-                            await Clipboard.setData(
-                              ClipboardData(text: d.path!),
-                            );
-                          } else if (v == 'remove') {
-                            await library.removeDownload(d.id);
-                          } else if (v == 'delete') {
-                            await library.removeDownload(
-                              d.id,
-                              deleteFile: true,
-                            );
-                          }
-                        },
-                        itemBuilder: (_) => [
-                          if (d.status == BrowserDownloadStatus.done &&
-                              (d.contentUri != null ||
-                                  (d.path != null &&
-                                      File(d.path!).existsSync())))
-                            const PopupMenuItem(
-                              value: 'open',
-                              child: Text('打开'),
-                            ),
-                          if (d.path != null)
-                            const PopupMenuItem(
-                              value: 'copy',
-                              child: Text('复制文件路径'),
-                            ),
-                          const PopupMenuItem(
-                            value: 'remove',
-                            child: Text('从列表移除'),
-                          ),
-                          if (d.path != null)
-                            const PopupMenuItem(
-                              value: 'delete',
-                              child: Text('删除文件'),
-                            ),
-                        ],
-                      ),
+                    }
+                  : null,
+              leading: Icon(switch (d.status) {
+                BrowserDownloadStatus.running => LucideIcons.download,
+                BrowserDownloadStatus.done => LucideIcons.fileCheck,
+                BrowserDownloadStatus.failed => LucideIcons.fileX,
+                BrowserDownloadStatus.cancelled => LucideIcons.ban,
+              }, size: 20),
+              title: Text(
+                d.fileName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-          ],
+              subtitle: d.status == BrowserDownloadStatus.running
+                  ? Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: ValueListenableBuilder(
+                        valueListenable: library.downloadProgress,
+                        builder: (context, _, _) =>
+                            LinearProgressIndicator(value: d.progress),
+                      ),
+                    )
+                  : Text(
+                      switch (d.status) {
+                        BrowserDownloadStatus.done =>
+                          '${_size(d.received)} · ${d.path ?? ''}'
+                              '${d.error == null ? '' : '\n${d.error}'}',
+                        BrowserDownloadStatus.failed =>
+                          '失败：${d.error ?? '未知错误'}',
+                        BrowserDownloadStatus.cancelled => '已取消',
+                        BrowserDownloadStatus.running => '',
+                      },
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall,
+                    ),
+              trailing: d.status == BrowserDownloadStatus.running
+                  ? IconButton(
+                      tooltip: '取消',
+                      icon: const Icon(LucideIcons.x, size: 18),
+                      onPressed: () => library.cancelDownload(d.id),
+                    )
+                  : PopupMenuButton<String>(
+                      onSelected: (v) async {
+                        if (v == 'open') {
+                          final error = await library.openDownload(d);
+                          if (error != null && context.mounted) {
+                            ScaffoldMessenger.of(
+                              context,
+                            ).showSnackBar(SnackBar(content: Text(error)));
+                          }
+                        } else if (v == 'copy' && d.path != null) {
+                          await Clipboard.setData(ClipboardData(text: d.path!));
+                        } else if (v == 'remove') {
+                          await library.removeDownload(d.id);
+                        } else if (v == 'delete') {
+                          if (!await _confirmDelete(
+                            context,
+                            '删除文件「${d.fileName}」？',
+                          )) {
+                            return;
+                          }
+                          await library.removeDownload(d.id, deleteFile: true);
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        if (d.status == BrowserDownloadStatus.done &&
+                            (d.contentUri != null ||
+                                (d.path != null && File(d.path!).existsSync())))
+                          const PopupMenuItem(value: 'open', child: Text('打开')),
+                        if (d.path != null)
+                          const PopupMenuItem(
+                            value: 'copy',
+                            child: Text('复制文件路径'),
+                          ),
+                        const PopupMenuItem(
+                          value: 'remove',
+                          child: Text('从列表移除'),
+                        ),
+                        if (d.path != null)
+                          const PopupMenuItem(
+                            value: 'delete',
+                            child: Text('删除文件'),
+                          ),
+                      ],
+                    ),
+            );
+          },
         );
       },
     );

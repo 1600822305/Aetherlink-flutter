@@ -239,8 +239,10 @@ abstract final class AppRouter {
       GoRoute(
         path: browserCoDrivePath,
         name: 'browser-codrive',
-        pageBuilder: (context, state) =>
-            _instant(state, const BrowserCoDrivePage()),
+        pageBuilder: (context, state) => _instant(
+          state,
+          BrowserCoDrivePage(previewPath: state.extra as String?),
+        ),
       ),
       GoRoute(
         path: buddyPath,

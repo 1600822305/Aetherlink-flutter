@@ -195,7 +195,7 @@ class _BrowserStepPreview extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 2),
       child: GestureDetector(
-        onTap: () => context.push(AppRouter.browserCoDrivePath),
+        onTap: () => context.push(AppRouter.browserCoDrivePath, extra: path),
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(8),
