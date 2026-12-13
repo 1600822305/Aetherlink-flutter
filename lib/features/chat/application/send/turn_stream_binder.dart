@@ -10,6 +10,8 @@ import 'package:aetherlink_flutter/features/chat/application/chat_providers.dart
 import 'package:aetherlink_flutter/features/chat/application/chat_state.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/chat_error_capture.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/llm_history_builder.dart';
+import 'package:aetherlink_flutter/features/chat/application/send/live_message_snapshot.dart';
+import 'package:aetherlink_flutter/features/chat/application/send/stream_append_marker.dart';
 import 'package:aetherlink_flutter/features/chat/application/streaming_registry.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_confirmation.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_executor.dart';
@@ -323,6 +325,22 @@ class TurnStreamBinder {
     // message; later rounds mint a fresh id.
     var roundBlockId = assistantBlockId;
     final buffer = StringBuffer();
+    var textMarker = StreamAppendMarker();
+    var hasToolTag = false;
+    var checkedLength = 0;
+    var thinkingMarker = StreamAppendMarker();
+
+    void resetThinking() {
+      thinking.clear();
+      thinkingMarker = StreamAppendMarker();
+    }
+
+    void resetText() {
+      buffer.clear();
+      hasToolTag = false;
+      checkedLength = 0;
+      textMarker = StreamAppendMarker();
+    }
 
     // Token usage / latency for the finished reply, mirroring the web message's
     // `usage` + `metrics`: [capturedUsage] is the most recent provider usage
@@ -369,6 +387,11 @@ class TurnStreamBinder {
       return '$completedThinkingPrefix\n\n$current';
     }
 
+    // Parallel siblings share and mutate the same working list.
+    final history = finalizeTurn
+        ? LiveMessageHistory(views, assistantMessageId)
+        : null;
+
     void update() {
       cancelScheduledUpdate();
       final current = roundDisplay();
@@ -397,13 +420,32 @@ class TurnStreamBinder {
           content: current,
         ),
       ];
+      if (!mcp.usePromptInjection && !hasToolTag) {
+        const kTag = '<tool_use>';
+        // A tag may straddle two deltas, changing text already displayed.
+        final start = (checkedLength - kTag.length + 1).clamp(
+          0,
+          current.length,
+        );
+        hasToolTag = current.contains(kTag, start);
+        checkedLength = current.length;
+        if (!hasToolTag) textMarker.mark(liveBlocks.last);
+      }
+      if (thinking.isNotEmpty) {
+        thinkingMarker.mark(liveBlocks[completed.length]);
+      }
       view = view.copyWith(
         text: aggregateText(current),
         thinking: aggregateThinking(),
         blocks: liveBlocks,
       );
-      _replace(views, view);
-      _emitTurn(turnTopicId, views, streaming: true);
+      if (history != null && history.accepts(view)) {
+        views[history.index] = view;
+        _emitTurn(turnTopicId, history.withReply(view), streaming: true);
+      } else {
+        _replace(views, view);
+        _emitTurn(turnTopicId, views, streaming: true);
+      }
     }
 
     void scheduleUpdate() {
@@ -517,7 +559,7 @@ class TurnStreamBinder {
             endedAt: thinkingEndAt ?? DateTime.now(),
           ),
         );
-        thinking.clear();
+        resetThinking();
       }
       final partial = roundDisplay();
       if (partial.isNotEmpty || completed.isEmpty) {
@@ -594,7 +636,7 @@ class TurnStreamBinder {
 
       // Reset the per-attempt accumulators so a failover retry starts clean,
       // re-seeding the leading memory-injection block so it survives retries.
-      thinking.clear();
+      resetThinking();
       thinkingBlockId = '$assistantMessageId::thinking';
       thinkingStartAt = null;
       thinkingEndAt = null;
@@ -606,7 +648,7 @@ class TurnStreamBinder {
       // attempt already wrote are dropped by the terminal prune.
       persistedCompletedIds.clear();
       aggregatedForCount = -1;
-      buffer.clear();
+      resetText();
       messages = List<LlmMessage>.of(request.messages);
       view = assistantView;
       roundBlockId = assistantBlockId;
@@ -717,7 +759,7 @@ class TurnStreamBinder {
                     endedAt: thinkingEndAt,
                   ),
                 );
-                thinking.clear();
+                resetThinking();
                 thinkingBlockId = generateId('thinking');
                 thinkingStartAt = null;
                 thinkingEndAt = null;
@@ -752,7 +794,7 @@ class TurnStreamBinder {
                   endedAt: thinkingEndAt,
                 ),
               );
-              thinking.clear();
+              resetThinking();
               thinkingStartAt = null;
               thinkingEndAt = null;
             }
@@ -786,7 +828,7 @@ class TurnStreamBinder {
                 endedAt: thinkingEndAt,
               ),
             );
-            thinking.clear();
+            resetThinking();
             thinkingStartAt = null;
             thinkingEndAt = null;
             thinkingBlockId = generateId('thinking');
@@ -809,7 +851,7 @@ class TurnStreamBinder {
           // live MainText block in update() doesn't re-render the same text after
           // the tool blocks while the tools are still executing. roundText is
           // already captured above for the message history.
-          buffer.clear();
+          resetText();
 
           // Run each requested tool — built-ins in-process, remote tools over a
           // live connection — and render a 工具 block per call.
@@ -980,14 +1022,10 @@ class TurnStreamBinder {
               ),
             );
             if (route is GenerateImageToolRoute && !result.isError) {
-              generatedImageUrls.addAll(
-                result.imageUrls ?? const <String>[],
-              );
+              generatedImageUrls.addAll(result.imageUrls ?? const <String>[]);
             }
             if (route is GenerateVideoToolRoute && !result.isError) {
-              generatedVideoUrls.addAll(
-                result.videoUrls ?? const <String>[],
-              );
+              generatedVideoUrls.addAll(result.videoUrls ?? const <String>[]);
             }
             update();
             checkpoint(force: true);
@@ -1023,8 +1061,7 @@ class TurnStreamBinder {
               ),
             );
           }
-          if (generatedImageUrls.isNotEmpty ||
-              generatedVideoUrls.isNotEmpty) {
+          if (generatedImageUrls.isNotEmpty || generatedVideoUrls.isNotEmpty) {
             update();
             checkpoint(force: true);
           }

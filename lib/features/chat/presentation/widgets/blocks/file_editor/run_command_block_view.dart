@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/di/terminal_focus_access.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_expansion.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_status.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/file_editor/file_editor_ui.dart';
@@ -30,8 +31,12 @@ class RunCommandBlockView extends ConsumerStatefulWidget {
       _RunCommandBlockViewState();
 }
 
-class _RunCommandBlockViewState extends ConsumerState<RunCommandBlockView> {
-  bool _expanded = false;
+class _RunCommandBlockViewState extends ConsumerState<RunCommandBlockView>
+    with RememberExpansion<RunCommandBlockView> {
+  @override
+  Object get expansionId => widget.block.id;
+
+  bool get _expanded => expansionOverride ?? false;
 
   ToolBlock get block => widget.block;
   Map<String, Object?> get _args => block.arguments ?? const {};
@@ -40,7 +45,8 @@ class _RunCommandBlockViewState extends ConsumerState<RunCommandBlockView> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final status = block.status;
-    final isProcessing = status == MessageBlockStatus.pending ||
+    final isProcessing =
+        status == MessageBlockStatus.pending ||
         status == MessageBlockStatus.processing ||
         status == MessageBlockStatus.streaming;
     final hasError = status == MessageBlockStatus.error;
@@ -55,15 +61,14 @@ class _RunCommandBlockViewState extends ConsumerState<RunCommandBlockView> {
         : null;
 
     // The command is mid-flight (post-approval) and can be interrupted.
-    final isRunning = isProcessing &&
+    final isRunning =
+        isProcessing &&
         pending == null &&
         ref.watch(runningCommandsProvider).contains(block.id);
 
     // 运行中的实时输出尾部（命令结束后改读结果 JSON 里的最终输出）。
     final liveText = isRunning
-        ? ref.watch(
-            commandLiveOutputProvider.select((m) => m[block.id] ?? ''),
-          )
+        ? ref.watch(commandLiveOutputProvider.select((m) => m[block.id] ?? ''))
         : '';
 
     final command = (data?['command'] ?? _args['command'])?.toString() ?? '';
@@ -90,7 +95,7 @@ class _RunCommandBlockViewState extends ConsumerState<RunCommandBlockView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
-            onTap: canExpand ? () => setState(() => _expanded = !_expanded) : null,
+            onTap: canExpand ? () => rememberExpansion(!_expanded) : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               child: Row(
@@ -109,14 +114,14 @@ class _RunCommandBlockViewState extends ConsumerState<RunCommandBlockView> {
                       warning
                           ? LucideIcons.shieldAlert
                           : hasError
-                              ? LucideIcons.circleAlert
-                              : LucideIcons.squareTerminal,
+                          ? LucideIcons.circleAlert
+                          : LucideIcons.squareTerminal,
                       size: 15,
                       color: warning
                           ? const Color(0xFFF59E0B)
                           : hasError
-                              ? theme.colorScheme.error
-                              : theme.colorScheme.primary,
+                          ? theme.colorScheme.error
+                          : theme.colorScheme.primary,
                     ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -187,8 +192,9 @@ class _RunCommandBlockViewState extends ConsumerState<RunCommandBlockView> {
                 ),
                 child: body,
               ),
-              crossFadeState:
-                  _expanded ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+              crossFadeState: _expanded
+                  ? CrossFadeState.showSecond
+                  : CrossFadeState.showFirst,
               duration: const Duration(milliseconds: 200),
             ),
         ],
@@ -408,10 +414,10 @@ class CommandStatusBadge extends StatelessWidget {
     final (Color color, IconData icon, String label) = canceled
         ? (const Color(0xFFE8841A), LucideIcons.circleSlash, '已中断')
         : timedOut
-            ? (const Color(0xFFE8841A), LucideIcons.clock, '超时')
-            : code == 0
-                ? (const Color(0xFF2E9E5B), LucideIcons.check, '0')
-                : (theme.colorScheme.error, LucideIcons.x, '退出码 ${code ?? '?'}');
+        ? (const Color(0xFFE8841A), LucideIcons.clock, '超时')
+        : code == 0
+        ? (const Color(0xFF2E9E5B), LucideIcons.check, '0')
+        : (theme.colorScheme.error, LucideIcons.x, '退出码 ${code ?? '?'}');
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),

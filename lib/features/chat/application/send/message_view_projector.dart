@@ -46,6 +46,13 @@ class MessageViewProjector {
 
   Future<ChatMessageView> viewOf(Message message) async {
     final fetched = await _repoOf().getMessageBlocksByMessageId(message.id);
+    return project(message, fetched);
+  }
+
+  Future<ChatMessageView> project(
+    Message message,
+    List<MessageBlock> fetched,
+  ) async {
     final blocks = orderMessageBlocks(message.blocks, fetched);
     final mainText = blocks
         .whereType<MainTextBlock>()

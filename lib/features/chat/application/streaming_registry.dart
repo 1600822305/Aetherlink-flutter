@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:aetherlink_flutter/features/chat/application/chat_state.dart';
+import 'package:aetherlink_flutter/features/chat/application/send/live_message_snapshot.dart';
 import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_cancel_token.dart';
 import 'package:aetherlink_flutter/shared/services/mobile_background.dart';
 
@@ -59,10 +60,14 @@ class StreamingRegistry extends _$StreamingRegistry {
   StreamingRegistryState build() => const StreamingRegistryState();
 
   /// Records the latest live [views] for [topicId], marking it as streaming.
-  void update(String topicId, List<ChatMessageView> views) {
+  List<ChatMessageView> update(String topicId, List<ChatMessageView> views) {
     final next = Map<String, List<ChatMessageView>>.of(state.liveByTopic);
-    next[topicId] = List<ChatMessageView>.of(views);
+    final snapshot = views is LiveMessageSnapshot
+        ? views
+        : List<ChatMessageView>.unmodifiable(views);
+    next[topicId] = snapshot;
     state = StreamingRegistryState(liveByTopic: next);
+    return snapshot;
   }
 
   /// Clears [topicId]'s streaming state (it finished, was stopped, or errored)

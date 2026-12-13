@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_expansion.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_status.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/tool_confirmation_service.dart';
@@ -25,8 +26,12 @@ class ToolBlockView extends ConsumerStatefulWidget {
   ConsumerState<ToolBlockView> createState() => _ToolBlockViewState();
 }
 
-class _ToolBlockViewState extends ConsumerState<ToolBlockView> {
-  bool _expanded = false;
+class _ToolBlockViewState extends ConsumerState<ToolBlockView>
+    with RememberExpansion<ToolBlockView> {
+  @override
+  Object get expansionId => widget.block.id;
+
+  bool get _expanded => expansionOverride ?? false;
 
   // Cached formatted strings to avoid JSON re-encoding on every rebuild.
   String? _cachedParams;
@@ -58,7 +63,7 @@ class _ToolBlockViewState extends ConsumerState<ToolBlockView> {
     // Auto-expand when a confirmation request is visible.
     if (pending != null && !_expanded) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) setState(() => _expanded = true);
+        if (mounted) setState(() => expansionOverride = true);
       });
     }
 
@@ -123,7 +128,7 @@ class _ToolBlockViewState extends ConsumerState<ToolBlockView> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   InkWell(
-                    onTap: () => setState(() => _expanded = !_expanded),
+                    onTap: () => rememberExpansion(!_expanded),
                     borderRadius: BorderRadius.circular(6),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(

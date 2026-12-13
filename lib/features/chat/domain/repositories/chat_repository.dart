@@ -87,6 +87,10 @@ abstract interface class ChatRepository {
 
   Future<List<MessageBlock>> getMessageBlocksByMessageId(String messageId);
 
+  Future<Map<String, List<MessageBlock>>> getMessageBlocksByMessageIds(
+    List<String> messageIds,
+  );
+
   Future<void> saveMessageBlock(MessageBlock block);
 
   Future<void> saveMessageBlocks(List<MessageBlock> blocks);

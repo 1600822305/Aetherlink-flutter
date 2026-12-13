@@ -47,15 +47,14 @@ class Stat {
   final double max;
 
   Map<String, dynamic> toJson() => {
-        'avg': _round(avg),
-        'p50': _round(p50),
-        'p95': _round(p95),
-        'p99': _round(p99),
-        'max': _round(max),
-      };
+    'avg': _round(avg),
+    'p50': _round(p50),
+    'p95': _round(p95),
+    'p99': _round(p99),
+    'max': _round(max),
+  };
 
-  static Stat empty() =>
-      const Stat(avg: 0, p50: 0, p95: 0, p99: 0, max: 0);
+  static Stat empty() => const Stat(avg: 0, p50: 0, p95: 0, p99: 0, max: 0);
 }
 
 /// Memory figures over the window (all in MB except the counts).
@@ -89,27 +88,27 @@ class MemoryStats {
   double get rssGrowthMb => rssMbEnd - rssMbStart;
 
   Map<String, dynamic> toJson() => {
-        'rssMbAvg': _round(rssMbAvg),
-        'rssMbPeak': _round(rssMbPeak),
-        'rssMbStart': _round(rssMbStart),
-        'rssMbEnd': _round(rssMbEnd),
-        'rssGrowthMb': _round(rssGrowthMb),
-        'imageCacheMb': _round(imageCacheMb),
-        'imageCacheMaxMb': _round(imageCacheMaxMb),
-        'imageCacheCount': imageCacheCount,
-        'liveImages': liveImages,
-      };
+    'rssMbAvg': _round(rssMbAvg),
+    'rssMbPeak': _round(rssMbPeak),
+    'rssMbStart': _round(rssMbStart),
+    'rssMbEnd': _round(rssMbEnd),
+    'rssGrowthMb': _round(rssGrowthMb),
+    'imageCacheMb': _round(imageCacheMb),
+    'imageCacheMaxMb': _round(imageCacheMaxMb),
+    'imageCacheCount': imageCacheCount,
+    'liveImages': liveImages,
+  };
 
   static MemoryStats empty() => const MemoryStats(
-        rssMbAvg: 0,
-        rssMbPeak: 0,
-        rssMbStart: 0,
-        rssMbEnd: 0,
-        imageCacheMb: 0,
-        imageCacheMaxMb: 0,
-        imageCacheCount: 0,
-        liveImages: 0,
-      );
+    rssMbAvg: 0,
+    rssMbPeak: 0,
+    rssMbStart: 0,
+    rssMbEnd: 0,
+    imageCacheMb: 0,
+    imageCacheMaxMb: 0,
+    imageCacheCount: 0,
+    liveImages: 0,
+  );
 }
 
 /// A snapshot of "what the app was doing" at a moment, attached to jank events
@@ -142,20 +141,19 @@ class PerfContext {
     bool? streaming,
     bool? scrolling,
     int? messages,
-  }) =>
-      PerfContext(
-        route: route ?? this.route,
-        streaming: streaming ?? this.streaming,
-        scrolling: scrolling ?? this.scrolling,
-        messages: messages ?? this.messages,
-      );
+  }) => PerfContext(
+    route: route ?? this.route,
+    streaming: streaming ?? this.streaming,
+    scrolling: scrolling ?? this.scrolling,
+    messages: messages ?? this.messages,
+  );
 
   Map<String, dynamic> toJson() => {
-        if (route != null) 'route': route,
-        'streaming': streaming,
-        'scrolling': scrolling,
-        if (messages != null) 'messages': messages,
-      };
+    if (route != null) 'route': route,
+    'streaming': streaming,
+    'scrolling': scrolling,
+    if (messages != null) 'messages': messages,
+  };
 }
 
 /// A single frame that missed its budget, with the build/raster split and the
@@ -179,13 +177,13 @@ class JankEvent {
   final PerfContext context;
 
   Map<String, dynamic> toJson() => {
-        't': '+${(atMs / 1000).toStringAsFixed(1)}s',
-        'totalMs': _round(totalMs),
-        'buildMs': _round(buildMs),
-        'rasterMs': _round(rasterMs),
-        'verdict': verdict.id,
-        'context': context.toJson(),
-      };
+    't': '+${(atMs / 1000).toStringAsFixed(1)}s',
+    'totalMs': _round(totalMs),
+    'buildMs': _round(buildMs),
+    'rasterMs': _round(rasterMs),
+    'verdict': verdict.id,
+    'context': context.toJson(),
+  };
 }
 
 /// Steady-state frame distribution + tiered jank + memory for the window.
@@ -239,17 +237,17 @@ class PerfSummary {
   final MemoryStats memory;
 
   Map<String, dynamic> toJson() => {
-        'frameCount': frameCount,
-        'budgetMs': _round(budgetMs),
-        'liveFps': _round(liveFps),
-        'buildMs': buildMs.toJson(),
-        'rasterMs': rasterMs.toJson(),
-        'totalMs': totalMs.toJson(),
-        'slowFramePct': _round(slowFramePct, 3),
-        'severeFramePct': _round(severeFramePct, 3),
-        'frozenFrames': frozenFrames,
-        'memory': memory.toJson(),
-      };
+    'frameCount': frameCount,
+    'budgetMs': _round(budgetMs),
+    'liveFps': _round(liveFps),
+    'buildMs': buildMs.toJson(),
+    'rasterMs': rasterMs.toJson(),
+    'totalMs': totalMs.toJson(),
+    'slowFramePct': _round(slowFramePct, 3),
+    'severeFramePct': _round(severeFramePct, 3),
+    'frozenFrames': frozenFrames,
+    'memory': memory.toJson(),
+  };
 }
 
 /// One-time warm-up phase stats (first-paint / route build / image+shader
@@ -267,10 +265,10 @@ class WarmupStats {
   final double worstTotalMs;
 
   Map<String, dynamic> toJson() => {
-        'frameCount': frameCount,
-        'durationMs': durationMs,
-        'worstTotalMs': _round(worstTotalMs),
-      };
+    'frameCount': frameCount,
+    'durationMs': durationMs,
+    'worstTotalMs': _round(worstTotalMs),
+  };
 
   static WarmupStats empty() =>
       const WarmupStats(frameCount: 0, durationMs: 0, worstTotalMs: 0);
@@ -285,30 +283,26 @@ class PerfDiagnosis {
   final String note;
 
   Map<String, dynamic> toJson() => {
-        'primaryBottleneck': primaryBottleneck.id,
-        'note': note,
-      };
+    'primaryBottleneck': primaryBottleneck.id,
+    'note': note,
+  };
 }
 
 /// Device / display context. [refreshRateHz] is critical: the per-frame budget
 /// is `1000 / refreshRateHz` ms, not a hard-coded 16.6ms — otherwise every
 /// frame on a 90/120Hz panel looks janky.
 class PerfDevice {
-  const PerfDevice({
-    required this.os,
-    required this.refreshRateHz,
-    this.model,
-  });
+  const PerfDevice({required this.os, required this.refreshRateHz, this.model});
 
   final String os;
   final double refreshRateHz;
   final String? model;
 
   Map<String, dynamic> toJson() => {
-        if (model != null) 'model': model,
-        'os': os,
-        'refreshRate': _round(refreshRateHz, 0),
-      };
+    if (model != null) 'model': model,
+    'os': os,
+    'refreshRate': _round(refreshRateHz, 0),
+  };
 }
 
 /// The full export: device + window + aggregated summary + discrete jank events
@@ -316,6 +310,7 @@ class PerfDevice {
 /// an AI prompt.
 class PerfSnapshot {
   const PerfSnapshot({
+    this.chatSinceReset,
     required this.device,
     required this.windowStart,
     required this.windowDurationMs,
@@ -334,19 +329,21 @@ class PerfSnapshot {
   final WarmupStats warmup;
   final List<JankEvent> jankEvents;
   final PerfDiagnosis diagnosis;
+  final Map<String, int?>? chatSinceReset;
 
   Map<String, dynamic> toJson() => {
-        'schema': schema,
-        'device': device.toJson(),
-        'window': {
-          'start': windowStart.toIso8601String(),
-          'durationMs': windowDurationMs,
-        },
-        'summary': summary.toJson(),
-        'warmup': warmup.toJson(),
-        'jankEvents': jankEvents.map((e) => e.toJson()).toList(),
-        'diagnosis': diagnosis.toJson(),
-      };
+    'schema': schema,
+    'device': device.toJson(),
+    'window': {
+      'start': windowStart.toIso8601String(),
+      'durationMs': windowDurationMs,
+    },
+    'summary': summary.toJson(),
+    'warmup': warmup.toJson(),
+    'jankEvents': jankEvents.map((e) => e.toJson()).toList(),
+    'diagnosis': diagnosis.toJson(),
+    if (chatSinceReset != null) 'chatSinceReset': chatSinceReset,
+  };
 }
 
 double _round(num v, [int digits = 1]) {

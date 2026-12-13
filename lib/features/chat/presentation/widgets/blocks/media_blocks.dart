@@ -142,11 +142,7 @@ class _MediaGeneratingPlaceholderState extends State<MediaGeneratingPlaceholder>
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(
-                  widget.icon,
-                  size: 28,
-                  color: theme.colorScheme.primary,
-                ),
+                Icon(widget.icon, size: 28, color: theme.colorScheme.primary),
                 const SizedBox(height: 10),
                 Text(
                   '$label · ${elapsed}s',
@@ -331,7 +327,33 @@ class VideoBlockView extends StatefulWidget {
   State<VideoBlockView> createState() => _VideoBlockViewState();
 }
 
-class _VideoBlockViewState extends State<VideoBlockView> {
+class _VideoBlockViewState extends State<VideoBlockView>
+    with AutomaticKeepAliveClientMixin {
+  bool _playing = false;
+  int _generation = 0;
+
+  @override
+  bool get wantKeepAlive => _playing;
+
+  void _syncPlayback() {
+    final active =
+        (_videoController?.value.isPlaying ?? false) ||
+        (_chewieController?.isFullScreen ?? false);
+    if (!mounted || active == _playing) return;
+    _playing = active;
+    updateKeepAlive();
+  }
+
+  void _releaseControllers() {
+    _generation++;
+    _chewieController?.removeListener(_syncPlayback);
+    _videoController?.removeListener(_syncPlayback);
+    _chewieController?.dispose();
+    _videoController?.dispose();
+    _chewieController = null;
+    _videoController = null;
+  }
+
   VideoPlayerController? _videoController;
   ChewieController? _chewieController;
   bool _error = false;
@@ -350,10 +372,8 @@ class _VideoBlockViewState extends State<VideoBlockView> {
     // stuck on the placeholder's load error.
     if (oldWidget.block.id != widget.block.id ||
         oldWidget.block.url != widget.block.url) {
-      _chewieController?.dispose();
-      _videoController?.dispose();
-      _chewieController = null;
-      _videoController = null;
+      _releaseControllers();
+      _syncPlayback();
       _error = false;
       _init();
     }
@@ -361,24 +381,23 @@ class _VideoBlockViewState extends State<VideoBlockView> {
 
   @override
   void dispose() {
-    _chewieController?.dispose();
-    _videoController?.dispose();
+    _releaseControllers();
     super.dispose();
   }
 
   Future<void> _init() async {
+    final generation = _generation;
+    VideoPlayerController? pending;
     try {
       final controller = await _createController(widget.block);
+      pending = controller;
+      if (!mounted || generation != _generation) return;
       if (controller == null) {
         if (mounted) setState(() => _error = true);
         return;
       }
       await controller.initialize();
-      if (!mounted) {
-        await controller.dispose();
-        return;
-      }
-      _videoController = controller;
+      if (!mounted || generation != _generation) return;
       _chewieController = ChewieController(
         videoPlayerController: controller,
         autoPlay: false,
@@ -387,9 +406,16 @@ class _VideoBlockViewState extends State<VideoBlockView> {
             ? 16 / 9
             : controller.value.aspectRatio,
       );
+      _videoController = controller;
+      pending = null;
+      controller.addListener(_syncPlayback);
+      _chewieController!.addListener(_syncPlayback);
+      _syncPlayback();
       setState(() {});
     } catch (_) {
-      if (mounted) setState(() => _error = true);
+      if (mounted && generation == _generation) setState(() => _error = true);
+    } finally {
+      await pending?.dispose();
     }
   }
 
@@ -427,6 +453,7 @@ class _VideoBlockViewState extends State<VideoBlockView> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     if (widget.block.status == MessageBlockStatus.processing) {
       return MediaGeneratingPlaceholder(
         label: '正在生成视频',
@@ -533,7 +560,7 @@ class FileBlockView extends StatelessWidget {
           startedAt: block.createdAt,
         );
       }
-      return AudioBlockView(block: block);
+      return AudioBlockView(key: ValueKey(block.id), block: block);
     }
     final theme = Theme.of(context);
     final size = _formatBytes(block.size);

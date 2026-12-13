@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/di/font_settings_access.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_expansion.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_settings.dart';
 import 'package:aetherlink_flutter/shared/widgets/deferred_content.dart';
@@ -30,17 +31,17 @@ typedef _CodeSettings = ({
 });
 
 _CodeSettings _selectCodeSettings(SidebarSettings s) => (
-      showLineNumbers: s.codeShowLineNumbers,
-      collapsible: s.codeCollapsible,
-      wrappable: s.codeWrappable,
-      defaultCollapsed: s.codeDefaultCollapsed,
-      highlightTheme: s.codeHighlightTheme,
-      fontSize: s.codeFontSize,
-      fixedHeight: s.codeFixedHeight,
-      maxHeight: s.codeMaxHeight,
-      mermaidEnabled: s.mermaidEnabled,
-      copyable: s.copyableCodeBlocks,
-    );
+  showLineNumbers: s.codeShowLineNumbers,
+  collapsible: s.codeCollapsible,
+  wrappable: s.codeWrappable,
+  defaultCollapsed: s.codeDefaultCollapsed,
+  highlightTheme: s.codeHighlightTheme,
+  fontSize: s.codeFontSize,
+  fixedHeight: s.codeFixedHeight,
+  maxHeight: s.codeMaxHeight,
+  mermaidEnabled: s.mermaidEnabled,
+  copyable: s.copyableCodeBlocks,
+);
 
 /// A fenced code block with syntax highlighting (190+ languages, 110+ themes),
 /// line numbers, collapsible/default-collapsed state, wrap-vs-horizontal-scroll,
@@ -70,9 +71,17 @@ class CodeBlockView extends ConsumerStatefulWidget {
   ConsumerState<CodeBlockView> createState() => _CodeBlockViewState();
 }
 
-class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
+class _CodeBlockViewState extends ConsumerState<CodeBlockView>
+    with RememberExpansion<CodeBlockView> {
+  @override
+  Object get expansionId => (
+    widget.language,
+    widget.gutterStartLine,
+    widget.code.length,
+    widget.code.hashCode,
+  );
+
   bool _copied = false;
-  bool? _expandedOverride;
   bool _showSearch = false;
   String _searchQuery = '';
   int _currentMatchIndex = 0;
@@ -95,7 +104,6 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
     }
     if (oldWidget.language != widget.language ||
         oldWidget.code != widget.code) {
-      _expandedOverride = null;
       _copied = false;
     }
   }
@@ -167,15 +175,16 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
     );
 
     // Mermaid: dispatch to dedicated renderer when enabled.
-    if (cs.mermaidEnabled && widget.language.toLowerCase() == 'mermaid') {
+    if (!widget.isStreaming &&
+        cs.mermaidEnabled &&
+        widget.language.toLowerCase() == 'mermaid') {
       return MermaidBlockView(code: widget.code);
     }
 
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final bg = isDark ? const Color(0xF21E1E1E) : const Color(0xF2FAFAFA);
-    final headerBg =
-        isDark ? const Color(0xF2282828) : const Color(0xF2F0F0F0);
+    final headerBg = isDark ? const Color(0xF2282828) : const Color(0xF2F0F0F0);
     final border = isDark ? Colors.white12 : Colors.black12;
     final labelColor = isDark ? Colors.white70 : Colors.black54;
     final expanded = _effectiveExpanded(cs);
@@ -255,14 +264,14 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
                   }),
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
-                  constraints:
-                      const BoxConstraints.tightFor(width: 28, height: 28),
+                  constraints: const BoxConstraints.tightFor(
+                    width: 28,
+                    height: 28,
+                  ),
                   icon: Icon(
                     LucideIcons.search,
                     size: 14,
-                    color: _showSearch
-                        ? theme.colorScheme.primary
-                        : labelColor,
+                    color: _showSearch ? theme.colorScheme.primary : labelColor,
                   ),
                 ),
                 // Fullscreen button
@@ -271,8 +280,10 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
                   onPressed: () => _openFullScreen(cs, isDark),
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
-                  constraints:
-                      const BoxConstraints.tightFor(width: 28, height: 28),
+                  constraints: const BoxConstraints.tightFor(
+                    width: 28,
+                    height: 28,
+                  ),
                   icon: Icon(
                     LucideIcons.maximize2,
                     size: 14,
@@ -286,8 +297,10 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
                     onPressed: _copy,
                     visualDensity: VisualDensity.compact,
                     padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints.tightFor(width: 28, height: 28),
+                    constraints: const BoxConstraints.tightFor(
+                      width: 28,
+                      height: 28,
+                    ),
                     icon: Icon(
                       _copied ? LucideIcons.check : LucideIcons.copy,
                       size: 14,
@@ -314,8 +327,14 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
             child: expanded
-                ? _buildBody(cs, _cachedHighlightLanguage, highlightTheme,
-                    codeStyle, lineNumberStyle, border)
+                ? _buildBody(
+                    cs,
+                    _cachedHighlightLanguage,
+                    highlightTheme,
+                    codeStyle,
+                    lineNumberStyle,
+                    border,
+                  )
                 : const SizedBox(
                     key: ValueKey('code-block-body-collapsed'),
                     width: double.infinity,
@@ -334,17 +353,22 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
     TextStyle lineNumberStyle,
     Color border,
   ) {
+    // Avoid re-highlighting an entire open fence on every delta. Keep the
+    // original source for copy, search and the final highlighted rendering.
+    const kLiveHighlightLimit = 2048;
+    final plain =
+        widget.isStreaming && widget.code.length >= kLiveHighlightLimit;
     final body = CodeBlockBody(
       key: const ValueKey('code-block-body-expanded'),
       code: widget.code,
-      highlightLanguage: highlightLanguage,
+      highlightLanguage: plain ? null : highlightLanguage,
       highlightTheme: highlightTheme,
       showLineNumbers: cs.showLineNumbers,
       wrappable: cs.wrappable,
       codeStyle: codeStyle,
       lineNumberStyle: lineNumberStyle,
       gutterBorderColor: border,
-      isStreaming: widget.isStreaming,
+      isStreaming: widget.isStreaming && !plain,
       searchQuery: _showSearch ? _searchQuery : null,
       currentMatchIndex: _showSearch ? _currentMatchIndex : null,
       gutterStartLine: widget.gutterStartLine,
@@ -377,12 +401,12 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
 
   bool _effectiveExpanded(_CodeSettings cs) {
     if (!cs.collapsible) return true;
-    return _expandedOverride ?? !cs.defaultCollapsed;
+    return expansionOverride ?? !cs.defaultCollapsed;
   }
 
   void _toggleExpanded(_CodeSettings cs) {
     if (!cs.collapsible) return;
-    setState(() => _expandedOverride = !_effectiveExpanded(cs));
+    rememberExpansion(!_effectiveExpanded(cs));
   }
 }
 

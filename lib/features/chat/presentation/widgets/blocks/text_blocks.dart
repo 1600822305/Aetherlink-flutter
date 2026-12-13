@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/features/chat/application/sidebar_controllers.dart';
+import 'package:aetherlink_flutter/features/chat/application/send/stream_append_marker.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/chat_error.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
@@ -25,8 +26,9 @@ final RegExp _toolUseTag = RegExp(
 
 /// Strips `<tool_use>` spans and trims, matching the original's pre-render
 /// cleanup. Exposed so the dispatcher can detect empty `main_text` blocks.
-String cleanMainText(String content) =>
-    content.replaceAll(_toolUseTag, '').trim();
+String cleanMainText(String content) => content.contains('<tool_use>')
+    ? content.replaceAll(_toolUseTag, '').trim()
+    : content.trim();
 
 /// Renders a `MAIN_TEXT` block as Markdown, mirroring `MainTextBlock.tsx`.
 ///
@@ -56,7 +58,10 @@ class MainTextBlockView extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    var cleaned = cleanMainText(block.content);
+    var marker = StreamAppendMarker.of(block);
+    var cleaned = marker == null
+        ? cleanMainText(block.content)
+        : block.content.trim();
     if (cleaned.isEmpty) return const SizedBox.shrink();
 
     final scope = switch (role) {
@@ -69,6 +74,7 @@ class MainTextBlockView extends ConsumerWidget {
         currentAssistantProvider.select((a) => a?.regexRules),
       );
       if (rules != null && rules.isNotEmpty) {
+        marker = null;
         cleaned = applyRegexRulesForDisplay(cleaned, rules, scope);
         if (cleaned.isEmpty) return const SizedBox.shrink();
       }
@@ -110,6 +116,7 @@ class MainTextBlockView extends ConsumerWidget {
       final chunks = splitMarkdownChunks(content);
       if (chunks.length == 1) {
         body = DeferredContent(
+          reuseIdentity: block,
           cost: content.length,
           estimatedHeight: content.length / 22 * lineHeight,
           builder: (_) => finishedMarkdown(content, textStyle),
@@ -133,7 +140,11 @@ class MainTextBlockView extends ConsumerWidget {
       // stable paragraph boundaries and earlier blocks reuse their previously
       // built widget instance, so each delta re-parses only the active tail
       // instead of the whole reply (O(tail) per frame instead of O(n)).
-      body = StreamingMarkdownBody(content: content, style: textStyle);
+      body = StreamingMarkdownBody(
+        content: content,
+        style: textStyle,
+        appendMarker: marker,
+      );
     }
     return selectable ? MessageSelectionArea(child: body) : body;
   }

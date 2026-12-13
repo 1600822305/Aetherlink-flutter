@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:aetherlink_flutter/features/chat/application/chat_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_nav_providers.dart';
+import 'package:aetherlink_flutter/features/chat/domain/entities/message_status.dart';
 import 'package:aetherlink_flutter/features/chat/application/message_selection_controller.dart';
 
 /// Flashes a translucent primary tint over the message a navigation jump
@@ -34,28 +36,79 @@ class NavFlashHighlight extends ConsumerWidget {
   }
 }
 
-/// Keeps a message row's element tree alive when it scrolls out of the
-/// viewport cache, mirroring the web's resident DOM. Rebuilding a long
-/// markdown bubble from scratch takes 100ms+ on a single frame (the dominant
-/// jank source measured on-device); keeping it alive makes re-entry free.
-class KeepAliveItem extends StatefulWidget {
-  const KeepAliveItem({super.key, required this.child});
+/// Keep nearby Markdown warm without retaining the entire scroll history.
+class KeepAliveItem extends ConsumerStatefulWidget {
+  const KeepAliveItem({
+    super.key,
+    required this.child,
+    required this.anchor,
+    required this.index,
+    required this.ids,
+  });
 
   final Widget child;
+  final ValueNotifier<int> anchor;
+  final int index;
+  final List<String> ids;
 
   @override
-  State<KeepAliveItem> createState() => _KeepAliveItemState();
+  ConsumerState<KeepAliveItem> createState() => _KeepAliveItemState();
 }
 
-class _KeepAliveItemState extends State<KeepAliveItem>
+class _KeepAliveItemState extends ConsumerState<KeepAliveItem>
     with AutomaticKeepAliveClientMixin {
+  static const _kRadius = 30;
+  bool _focused = false;
+  bool _keep = true;
+  bool get _near => (widget.index - widget.anchor.value).abs() <= _kRadius;
+  late bool _wasNear;
+
   @override
-  bool get wantKeepAlive => true;
+  void initState() {
+    super.initState();
+    widget.anchor.addListener(_onAnchor);
+  }
+
+  void _onAnchor() {
+    if (_wasNear != _near) setState(() => _wasNear = _near);
+  }
+
+  @override
+  void dispose() {
+    widget.anchor.removeListener(_onAnchor);
+    super.dispose();
+  }
+
+  @override
+  bool get wantKeepAlive => _keep;
 
   @override
   Widget build(BuildContext context) {
+    _wasNear = _near;
+    final keep =
+        _wasNear ||
+        _focused ||
+        ref.watch(
+          chatControllerProvider.select(
+            (state) => widget.ids.any((id) {
+              final status = state.messageById(id)?.status;
+              return status == MessageStatus.streaming ||
+                  status == MessageStatus.processing;
+            }),
+          ),
+        );
+    if (keep != _keep) {
+      _keep = keep;
+      updateKeepAlive();
+    }
     super.build(context);
-    return widget.child;
+    return Focus(
+      canRequestFocus: false,
+      onFocusChange: (focused) {
+        if (mounted) setState(() => _focused = focused);
+      },
+      child: widget.child,
+    );
   }
 }
 

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_expansion.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_status.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/file_editor/file_editor_ui.dart';
@@ -31,8 +32,12 @@ class TerminalSessionBlockView extends ConsumerStatefulWidget {
 }
 
 class _TerminalSessionBlockViewState
-    extends ConsumerState<TerminalSessionBlockView> {
-  bool _expanded = false;
+    extends ConsumerState<TerminalSessionBlockView>
+    with RememberExpansion<TerminalSessionBlockView> {
+  @override
+  Object get expansionId => widget.block.id;
+
+  bool get _expanded => expansionOverride ?? false;
 
   ToolBlock get block => widget.block;
   Map<String, Object?> get _args => block.arguments ?? const {};
@@ -96,9 +101,7 @@ class _TerminalSessionBlockViewState
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
-            onTap: canExpand
-                ? () => setState(() => _expanded = !_expanded)
-                : null,
+            onTap: canExpand ? () => rememberExpansion(!_expanded) : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               child: Row(

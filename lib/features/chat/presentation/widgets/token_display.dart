@@ -4,11 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import 'package:aetherlink_flutter/features/chat/application/chat_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_state.dart';
-import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
-import 'package:aetherlink_flutter/features/chat/domain/entities/message_role.dart';
-import 'package:aetherlink_flutter/features/chat/domain/token_estimate.dart';
+import 'package:aetherlink_flutter/features/chat/application/conversation_tokens_provider.dart';
 
 /// A compact `# 总/当前` token chip that opens a usage breakdown panel on tap.
 ///
@@ -16,7 +13,7 @@ import 'package:aetherlink_flutter/features/chat/domain/token_estimate.dart';
 /// token total over the current message's tokens, and tapping it anchors a
 /// small popover above the chip listing 输入 / 输出 / 速度 / 耗时 (when the message
 /// carries provider [Usage] + [Metrics]) plus 当前消息 / 总 Token. Token counts
-/// fall back to [estimateTokens] when no usage is recorded.
+/// fall back to text estimates when no usage is recorded.
 ///
 /// The total mirrors the web logic (Roo Code style): the most recent assistant
 /// reply's `prompt + completion`, falling back to the summed estimate of every
@@ -43,37 +40,6 @@ class _TokenDisplayState extends ConsumerState<TokenDisplay> {
 
   void _toggle() => _portal.isShowing ? _portal.hide() : _portal.show();
 
-  int _totalTokens(List<ChatMessageView> messages) {
-    if (messages.isEmpty) return 0;
-    for (var i = messages.length - 1; i >= 0; i--) {
-      final message = messages[i];
-      if (message.role == MessageRole.assistant && message.usage != null) {
-        return message.usage!.promptTokens + message.usage!.completionTokens;
-      }
-    }
-    var total = 0;
-    for (final message in messages) {
-      total += estimateTokens(message.text) + _injectedTokens(message);
-    }
-    return total;
-  }
-
-  int _currentMessageTokens() {
-    final usage = widget.view.usage;
-    if (usage != null && usage.totalTokens > 0) return usage.totalTokens;
-    return estimateTokens(widget.view.text) + _injectedTokens(widget.view);
-  }
-
-  /// 世界书 text injected into [view]'s request (provider usage already counts
-  /// it; this only feeds the estimate fallback).
-  static int _injectedTokens(ChatMessageView view) {
-    var tokens = 0;
-    for (final block in view.blocks) {
-      if (block is WorldBookInjectionBlock) tokens += block.estimatedTokens;
-    }
-    return tokens;
-  }
-
   /// 1K/1.2K/1.0M-style abbreviation, matching the web `formatTokenCount`.
   String _format(int count) {
     if (count >= 1000000) return '${(count / 1000000).toStringAsFixed(1)}M';
@@ -97,12 +63,8 @@ class _TokenDisplayState extends ConsumerState<TokenDisplay> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final messages =
-        ref.watch(chatControllerProvider).value?.messages ??
-        const <ChatMessageView>[];
-
-    final totalTokens = _totalTokens(messages);
-    final currentMessageTokens = _currentMessageTokens();
+    final totalTokens = ref.watch(conversationTokensProvider);
+    final currentMessageTokens = messageTokenCount(widget.view);
     final displayText = widget.showCurrentMessage
         ? '${_format(totalTokens)}/${_format(currentMessageTokens)}'
         : _format(totalTokens);
@@ -118,8 +80,12 @@ class _TokenDisplayState extends ConsumerState<TokenDisplay> {
 
     return OverlayPortal(
       controller: _portal,
-      overlayChildBuilder: (overlayContext) =>
-          _buildPanel(overlayContext, isDark, totalTokens, currentMessageTokens),
+      overlayChildBuilder: (overlayContext) => _buildPanel(
+        overlayContext,
+        isDark,
+        totalTokens,
+        currentMessageTokens,
+      ),
       child: InkWell(
         key: _chipKey,
         borderRadius: BorderRadius.circular(4),
@@ -155,15 +121,13 @@ class _TokenDisplayState extends ConsumerState<TokenDisplay> {
     int currentMessageTokens,
   ) {
     final chipBox = _chipKey.currentContext?.findRenderObject() as RenderBox?;
-    final overlayBox = Overlay.of(
-      overlayContext,
-    ).context.findRenderObject() as RenderBox?;
+    final overlayBox =
+        Overlay.of(overlayContext).context.findRenderObject() as RenderBox?;
     if (chipBox == null || overlayBox == null || !chipBox.hasSize) {
       return const SizedBox.shrink();
     }
     final target =
-        chipBox.localToGlobal(Offset.zero, ancestor: overlayBox) &
-        chipBox.size;
+        chipBox.localToGlobal(Offset.zero, ancestor: overlayBox) & chipBox.size;
     final mediaQuery = MediaQuery.of(overlayContext);
 
     final panel = Material(

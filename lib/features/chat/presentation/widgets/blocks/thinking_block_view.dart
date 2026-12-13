@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:aetherlink_flutter/features/chat/application/send/stream_append_marker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/app/di/thinking_settings_access.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_expansion.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/inline_tool_chip.dart';
@@ -43,8 +45,13 @@ class ThinkingBlockView extends ConsumerStatefulWidget {
   ConsumerState<ThinkingBlockView> createState() => _ThinkingBlockViewState();
 }
 
-class _ThinkingBlockViewState extends ConsumerState<ThinkingBlockView> {
-  late bool _expanded;
+class _ThinkingBlockViewState extends ConsumerState<ThinkingBlockView>
+    with RememberExpansion<ThinkingBlockView> {
+  @override
+  Object get expansionId => widget.block.id;
+
+  late bool _defaultExpanded;
+  bool get _expanded => expansionOverride ?? _defaultExpanded;
   bool _copied = false;
   Timer? _timer;
 
@@ -62,7 +69,7 @@ class _ThinkingBlockViewState extends ConsumerState<ThinkingBlockView> {
   void initState() {
     super.initState();
     // Seed the expanded state from 自动折叠 (mirrors the web `useState(!auto)`).
-    _expanded = !ref.read(thinkingSettingsProvider).thoughtAutoCollapse;
+    _defaultExpanded = !ref.read(thinkingSettingsProvider).thoughtAutoCollapse;
     _syncTimer();
   }
 
@@ -95,7 +102,7 @@ class _ThinkingBlockViewState extends ConsumerState<ThinkingBlockView> {
     super.dispose();
   }
 
-  void _toggleExpanded() => setState(() => _expanded = !_expanded);
+  void _toggleExpanded() => rememberExpansion(!_expanded);
 
   double _thinkingSeconds() {
     final ms = widget.block.thinkingMillsec;
@@ -156,11 +163,12 @@ class _ThinkingBlockViewState extends ConsumerState<ThinkingBlockView> {
     // this the user has to expand first, then confirm — an extra step. Mirrors
     // ToolBlockView's auto-expand.
     final pending = ref.watch(toolConfirmationProvider);
-    final hasPendingConfirmation =
-        widget.inlineToolBlocks.any((b) => pending.containsKey(b.id));
+    final hasPendingConfirmation = widget.inlineToolBlocks.any(
+      (b) => pending.containsKey(b.id),
+    );
     if (hasPendingConfirmation && !_expanded) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_expanded) setState(() => _expanded = true);
+        if (mounted && !_expanded) setState(() => expansionOverride = true);
       });
     }
 
@@ -169,16 +177,15 @@ class _ThinkingBlockViewState extends ConsumerState<ThinkingBlockView> {
         : Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              for (var i = 0; i < widget.inlineToolBlocks.length; i++) ...
-                [
-                  if (i > 0) const SizedBox(height: 6),
-                  // Reuse the tool's special renderer (file-editor diff card,
-                  // web-search card, …) so a tool called during the thinking
-                  // phase looks the same inline as it does top-level; only tools
-                  // without a special renderer fall back to the compact chip.
-                  buildSpecialToolBlock(widget.inlineToolBlocks[i]) ??
-                      InlineToolChip(block: widget.inlineToolBlocks[i]),
-                ],
+              for (var i = 0; i < widget.inlineToolBlocks.length; i++) ...[
+                if (i > 0) const SizedBox(height: 6),
+                // Reuse the tool's special renderer (file-editor diff card,
+                // web-search card, …) so a tool called during the thinking
+                // phase looks the same inline as it does top-level; only tools
+                // without a special renderer fall back to the compact chip.
+                buildSpecialToolBlock(widget.inlineToolBlocks[i]) ??
+                    InlineToolChip(block: widget.inlineToolBlocks[i]),
+              ],
             ],
           );
 
@@ -202,12 +209,19 @@ class _ThinkingBlockViewState extends ConsumerState<ThinkingBlockView> {
           // 与 MAIN_TEXT 的流式路径一致：按段落切块缓存，已稳定块直接复用
           // widget 实例，每个 delta / 计时器 tick 只重解析活动尾块，而不是
           // 整段 reasoning 全文重排。
-          body = StreamingMarkdownBody(content: content, style: style);
+          body = StreamingMarkdownBody(
+            content: content,
+            style: style,
+            appendMarker: identical(content, widget.block.content)
+                ? StreamAppendMarker.of(widget.block)
+                : null,
+          );
         } else {
           final chunks = splitMarkdownChunks(content);
           final lineHeight = (style?.fontSize ?? 14) * 1.6;
           body = chunks.length == 1
               ? DeferredContent(
+                  reuseIdentity: widget.block,
                   cost: content.length,
                   estimatedHeight: content.length / 22 * lineHeight,
                   builder: (_) => AppMarkdown(content: content, style: style),

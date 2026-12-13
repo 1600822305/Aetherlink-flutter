@@ -41,7 +41,14 @@ const int _kStreamingChunkSize = 512;
 /// returned identically, which makes Flutter skip that subtree's rebuild
 /// entirely. Only the growing tail chunk is re-parsed on each delta.
 class StreamingMarkdownBody extends StatefulWidget {
-  const StreamingMarkdownBody({required this.content, this.style, super.key});
+  const StreamingMarkdownBody({
+    required this.content,
+    this.style,
+    this.appendMarker,
+    super.key,
+  });
+
+  final Object? appendMarker;
 
   final String content;
   final TextStyle? style;
@@ -51,52 +58,65 @@ class StreamingMarkdownBody extends StatefulWidget {
 }
 
 class _StreamingMarkdownBodyState extends State<StreamingMarkdownBody> {
-  final List<String> _chunkTexts = [];
-  final List<Widget> _chunkWidgets = [];
-  TextStyle? _cachedStyle;
+  final List<Widget> _stable = [];
+  int _tailStart = 0;
+  Widget? _body;
 
   @override
-  Widget build(BuildContext context) {
-    if (widget.style != _cachedStyle) {
-      // Theme/style change invalidates every cached chunk.
-      _cachedStyle = widget.style;
-      _chunkTexts.clear();
-      _chunkWidgets.clear();
+  void didUpdateWidget(StreamingMarkdownBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final sameStyle = widget.style == oldWidget.style;
+    if (sameStyle && widget.content == oldWidget.content) return;
+    _body = null;
+    final knownAppend =
+        widget.appendMarker != null &&
+        identical(widget.appendMarker, oldWidget.appendMarker) &&
+        widget.content.length >= oldWidget.content.length;
+    if (!sameStyle ||
+        (!knownAppend && !widget.content.startsWith(oldWidget.content))) {
+      _stable.clear();
+      _tailStart = 0;
     }
-    final chunks = splitMarkdownChunks(
-      widget.content,
-      chunkSize: _kStreamingChunkSize,
-    );
-    if (chunks.length == 1) {
-      _chunkTexts.clear();
-      _chunkWidgets.clear();
+  }
+
+  @override
+  Widget build(BuildContext context) => _body ??= _buildBody();
+
+  Widget _buildBody() {
+    if (widget.content.length <= _kStreamingChunkSize * 2) {
       return _StreamTailFade(
-        child: AppMarkdown(content: chunks.first, style: widget.style),
+        child: AppMarkdown(
+          content: widget.content,
+          style: widget.style,
+          isStreaming: true,
+        ),
       );
     }
-    if (_chunkTexts.length > chunks.length) {
-      // Content was reset/shrunk (e.g. 重试) — drop stale cache entries.
-      _chunkTexts.removeRange(chunks.length, _chunkTexts.length);
-      _chunkWidgets.removeRange(chunks.length, _chunkWidgets.length);
-    }
-    for (var i = 0; i < chunks.length; i++) {
-      final cached = i < _chunkTexts.length;
-      if (cached && _chunkTexts[i] == chunks[i]) continue;
-      final built = AppMarkdown(content: chunks[i], style: widget.style);
-      if (cached) {
-        _chunkTexts[i] = chunks[i];
-        _chunkWidgets[i] = built;
-      } else {
-        _chunkTexts.add(chunks[i]);
-        _chunkWidgets.add(built);
-      }
-    }
+    final start = _tailStart;
+    final chunks = _splitChunks(
+      widget.content.substring(start),
+      _kStreamingChunkSize,
+      onStableCut: (offset, text) {
+        _stable.add(AppMarkdown(content: text, style: widget.style));
+        _tailStart = start + offset;
+      },
+    );
+    final tail = _StreamTailFade(
+      child: AppMarkdown(
+        content: chunks.last,
+        style: widget.style,
+        isStreaming: true,
+      ),
+    );
+    if (_stable.isEmpty && chunks.length == 1) return tail;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        for (var i = 0; i < _chunkWidgets.length - 1; i++) _chunkWidgets[i],
-        _StreamTailFade(child: _chunkWidgets.last),
+        ..._stable,
+        for (var i = 0; i < chunks.length - 1; i++)
+          AppMarkdown(content: chunks[i], style: widget.style),
+        tail,
       ],
     );
   }
@@ -148,13 +168,24 @@ class _StreamTailFade extends StatelessWidget {
 /// item, indent, blockquote, table row) so lists / tables / quotes stay in
 /// one chunk. Returns `[src]` unchanged when it's short enough.
 List<String> splitMarkdownChunks(String src, {int? chunkSize}) {
-  final minChunk = chunkSize ?? _kMarkdownChunkSize;
-  if (src.length <= minChunk * 2) return [src];
+  return _splitChunks(src, chunkSize ?? _kMarkdownChunkSize);
+}
+
+final _numberedItem = RegExp(r'^\d+[.)] ');
+final _fence = RegExp(r'^\s*(```|~~~)');
+
+List<String> _splitChunks(
+  String src,
+  int minChunk, {
+  void Function(int offset, String text)? onStableCut,
+}) {
+  if (src.length <= minChunk * 2 && onStableCut == null) return [src];
   final lines = src.split('\n');
   final chunks = <String>[];
   final current = StringBuffer();
   var currentLen = 0;
   var inFence = false;
+  var offset = 0;
 
   bool isContinuation(String line) {
     final t = line.trimLeft();
@@ -165,12 +196,13 @@ List<String> splitMarkdownChunks(String src, {int? chunkSize}) {
         t.startsWith('+ ') ||
         t.startsWith('>') ||
         t.startsWith('|') ||
-        RegExp(r'^\d+[.)] ').hasMatch(t);
+        _numberedItem.hasMatch(t);
   }
 
   for (var i = 0; i < lines.length; i++) {
     final line = lines[i];
-    final fenceMark = RegExp(r'^\s*(```|~~~)').hasMatch(line);
+    offset += line.length + 1;
+    final fenceMark = _fence.hasMatch(line);
     if (fenceMark) inFence = !inFence;
 
     if (!inFence &&
@@ -183,7 +215,13 @@ List<String> splitMarkdownChunks(String src, {int? chunkSize}) {
         j++;
       }
       if (j >= lines.length || !isContinuation(lines[j])) {
-        chunks.add(current.toString());
+        final text = current.toString();
+        // An unfinished next line can still become a list marker ("1" -> "1. ").
+        if (onStableCut != null && j < lines.length - 1) {
+          onStableCut(offset, text);
+        } else {
+          chunks.add(text);
+        }
         current.clear();
         currentLen = 0;
         continue; // drop the separating blank line

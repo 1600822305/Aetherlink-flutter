@@ -27,5 +27,6 @@
 library;
 
 export 'src/models/perf_models.dart';
-export 'src/perf_monitor.dart' show PerfMonitor, PerfLiveMetrics;
+export 'src/perf_monitor.dart'
+    show PerfMonitor, PerfLiveMetrics, ChatPerfCounters;
 export 'src/ui/perf_overlay.dart' show PerfOverlay, PerfOverlayHost;

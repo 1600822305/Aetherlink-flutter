@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/app/di/thinking_settings_access.dart';
+import 'package:aetherlink_flutter/features/chat/application/send/stream_append_marker.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_status.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_role.dart';
@@ -37,7 +39,7 @@ import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/too
 /// Gated on 思考过程设置 → 思考过程内显示工具调用 ([ThinkingSettings.thinkingToolInline]):
 /// when off, thinking-phase tools are not consumed and render top-level like
 /// any other tool block, mirroring the original's `thinkingToolInline` switch.
-class MessageBlockRenderer extends ConsumerWidget {
+class MessageBlockRenderer extends ConsumerStatefulWidget {
   const MessageBlockRenderer({
     required this.blocks,
     required this.messageStatus,
@@ -51,15 +53,97 @@ class MessageBlockRenderer extends ConsumerWidget {
   final MessageRole? role;
   final Color? textColor;
 
-  bool get _isStreaming =>
-      messageStatus == MessageStatus.streaming ||
-      messageStatus == MessageStatus.processing;
+  @override
+  ConsumerState<MessageBlockRenderer> createState() =>
+      _MessageBlockRendererState();
+}
+
+typedef _CachedBlock = ({List<MessageBlock> inputs, Widget? child});
+
+class _MessageBlockRendererState extends ConsumerState<MessageBlockRenderer> {
+  final _cache = <_CachedBlock>[];
+  List<MessageBlock> _prefix = const [];
+  List<Widget> _prefixWidgets = const [];
+  bool? _inline;
+  int _prefixSlots = 0;
+
+  bool _matchesPrefix(List<MessageBlock> blocks, int length, bool inline) {
+    if (_inline != inline || _prefix.length != length) return false;
+    for (var i = 0; i < length; i++) {
+      if (!identical(_prefix[i], blocks[i])) return false;
+    }
+    return true;
+  }
+
+  Widget? _reuse(
+    int index,
+    List<MessageBlock> inputs,
+    Widget? Function() build,
+  ) {
+    if (index < _cache.length && listEquals(_cache[index].inputs, inputs)) {
+      return _cache[index].child;
+    }
+    final entry = (inputs: inputs, child: build());
+    if (index == _cache.length) {
+      _cache.add(entry);
+    } else {
+      _cache[index] = entry;
+    }
+    return entry.child;
+  }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  void didUpdateWidget(MessageBlockRenderer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.role != widget.role ||
+        oldWidget.textColor != widget.textColor) {
+      _cache.clear();
+      _inline = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final blocks = widget.blocks;
     final toolInline = ref.watch(
       thinkingSettingsProvider.select((s) => s.thinkingToolInline),
     );
+    // Only a trailing thinking/text pair cannot extend an image group,
+    // changeset, or inline tool group. Reclassify everything else together.
+    var end = blocks.length;
+    if (widget.messageStatus == MessageStatus.streaming ||
+        widget.messageStatus == MessageStatus.processing) {
+      if (end > 0 && blocks[end - 1] is MainTextBlock) end--;
+      if (end > 0 && blocks[end - 1] is ThinkingBlock) end--;
+    }
+    final List<Widget> widgets;
+    if (end == blocks.length) {
+      _inline = null;
+      _prefix = const [];
+      _prefixWidgets = const [];
+      widgets = _renderGroups(blocks, toolInline);
+    } else {
+      if (!_matchesPrefix(blocks, end, toolInline)) {
+        _prefix = blocks.sublist(0, end);
+        _inline = toolInline;
+        _prefixWidgets = _renderGroups(_prefix, toolInline);
+        _prefixSlots = _cache.length;
+      }
+      widgets = [..._prefixWidgets];
+      var slot = _prefixSlots;
+      for (var i = end; i < blocks.length; i++) {
+        final block = blocks[i];
+        final child = _reuse(slot++, [
+          block,
+        ], () => _buildBlock(block, const {}, const {}));
+        if (child != null) widgets.add(child);
+      }
+      _cache.length = slot;
+    }
+    return _layout(widgets);
+  }
+
+  List<Widget> _renderGroups(List<MessageBlock> blocks, bool toolInline) {
     // Phase-aware grouping: thinking-phase tool blocks are consumed and attached
     // to their corresponding ThinkingBlock instead of rendering top-level.
     final (:consumedToolIds, :inlineToolMap) = _computeInlineToolGroups(
@@ -69,6 +153,7 @@ class MessageBlockRenderer extends ConsumerWidget {
 
     final grouped = _groupSimilarBlocks(blocks);
     final widgets = <Widget>[];
+    var slot = 0;
     var i = 0;
     while (i < grouped.length) {
       final item = grouped[i];
@@ -83,18 +168,44 @@ class MessageBlockRenderer extends ConsumerWidget {
           j++;
         }
         if (run.length >= 2) {
-          widgets.add(FileEditorChangesetView(blocks: run));
+          widgets.add(
+            _reuse(slot++, run, () => FileEditorChangesetView(blocks: run))!,
+          );
           i = j;
           continue;
         }
       }
-      final widget = _buildItem(item, consumedToolIds, inlineToolMap);
-      if (widget != null) widgets.add(widget);
+      // Include inline tools in the thinking card's dependencies, even when
+      // the thinking text itself did not change.
+      if (item is _SingleBlock && consumedToolIds.contains(item.block.id)) {
+        i++;
+        continue;
+      }
+      final inputs = switch (item) {
+        _ImageGroup(:final images) => images,
+        _SingleBlock(:final block) => <MessageBlock>[
+          block,
+          ...?inlineToolMap[block.id],
+        ],
+      };
+      final child = _reuse(
+        slot++,
+        inputs,
+        () => _buildItem(item, consumedToolIds, inlineToolMap),
+      );
+      if (child != null) widgets.add(child);
       i++;
     }
+    _cache.length = slot;
+    return widgets;
+  }
 
+  Widget _layout(List<Widget> widgets) {
     if (widgets.isEmpty) {
-      if (_isStreaming) return const PlaceholderBlockView();
+      if (widget.messageStatus == MessageStatus.streaming ||
+          widget.messageStatus == MessageStatus.processing) {
+        return const PlaceholderBlockView();
+      }
       return const SizedBox.shrink();
     }
 
@@ -112,7 +223,10 @@ class MessageBlockRenderer extends ConsumerWidget {
 
   /// Whether [item] is a top-level (not thinking-inlined) file-editor write
   /// tool block, eligible to be merged into a changeset card.
-  static bool _isChangesetEligible(_RenderItem item, Set<String> consumedToolIds) {
+  static bool _isChangesetEligible(
+    _RenderItem item,
+    Set<String> consumedToolIds,
+  ) {
     if (item is! _SingleBlock) return false;
     final block = item.block;
     return block is ToolBlock &&
@@ -138,6 +252,8 @@ class MessageBlockRenderer extends ConsumerWidget {
     Set<String> consumedToolIds,
     Map<String, List<ToolBlock>> inlineToolMap,
   ) {
+    final role = widget.role;
+    final textColor = widget.textColor;
     switch (block) {
       case UnknownBlock(:final content, :final status):
         if (status == MessageBlockStatus.processing) {
@@ -152,7 +268,11 @@ class MessageBlockRenderer extends ConsumerWidget {
               : TextStyle(color: textColor, height: 1.6),
         );
       case MainTextBlock():
-        if (cleanMainText(block.content).isEmpty) return null;
+        if (StreamAppendMarker.of(block) != null
+            ? block.content.trim().isEmpty
+            : cleanMainText(block.content).isEmpty) {
+          return null;
+        }
         return MainTextBlockView(
           block: block,
           role: role,
@@ -237,6 +357,7 @@ class CodeBlockViewBlock extends StatelessWidget {
     return CodeBlockView(
       language: block.language ?? 'text',
       code: block.content,
+      isStreaming: block.status == MessageBlockStatus.streaming,
     );
   }
 }

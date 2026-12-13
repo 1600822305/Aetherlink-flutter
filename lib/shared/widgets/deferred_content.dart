@@ -26,6 +26,7 @@ class DeferredContent extends StatefulWidget {
     required this.cost,
     required this.estimatedHeight,
     required this.builder,
+    this.reuseIdentity,
     super.key,
   });
 
@@ -40,6 +41,9 @@ class DeferredContent extends StatefulWidget {
 
   final WidgetBuilder builder;
 
+  /// Immutable input for a single body. Never share it across several chunks.
+  final Object? reuseIdentity;
+
   /// Content cheaper than this renders inline — small blocks never flash.
   static const int inlineCostThreshold = 1500;
 
@@ -48,6 +52,8 @@ class DeferredContent extends StatefulWidget {
 }
 
 class _DeferredContentState extends State<DeferredContent> {
+  static final _warm = Expando<bool>();
+  static const _kWarmLimit = 3000;
   bool _materialized = false;
   DeferredContentEntry? _entry;
   double? _compensateFrom;
@@ -55,7 +61,9 @@ class _DeferredContentState extends State<DeferredContent> {
   @override
   void initState() {
     super.initState();
-    if (widget.cost <= DeferredContent.inlineCostThreshold) {
+    final key = widget.reuseIdentity;
+    if (widget.cost <= DeferredContent.inlineCostThreshold ||
+        (key != null && widget.cost <= _kWarmLimit && _warm[key] == true)) {
       _materialized = true;
     } else {
       _entry = DeferredContentScheduler.instance.enqueue(
@@ -68,6 +76,8 @@ class _DeferredContentState extends State<DeferredContent> {
   void _materialize() {
     _entry = null;
     if (!mounted) return;
+    final key = widget.reuseIdentity;
+    if (key != null && widget.cost <= _kWarmLimit) _warm[key] = true;
     _compensateFrom = materializationBaseline(context);
     setState(() => _materialized = true);
   }

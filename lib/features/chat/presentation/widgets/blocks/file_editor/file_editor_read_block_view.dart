@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_expansion.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_status.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/code_block/code_block_view.dart';
@@ -22,8 +23,12 @@ class FileEditorReadBlockView extends StatefulWidget {
       _FileEditorReadBlockViewState();
 }
 
-class _FileEditorReadBlockViewState extends State<FileEditorReadBlockView> {
-  bool _expanded = false;
+class _FileEditorReadBlockViewState extends State<FileEditorReadBlockView>
+    with RememberExpansion<FileEditorReadBlockView> {
+  @override
+  Object get expansionId => widget.block.id;
+
+  bool get _expanded => expansionOverride ?? false;
 
   ToolBlock get block => widget.block;
   String get _tool => block.toolName ?? '';
@@ -33,7 +38,8 @@ class _FileEditorReadBlockViewState extends State<FileEditorReadBlockView> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final status = block.status;
-    final isProcessing = status == MessageBlockStatus.pending ||
+    final isProcessing =
+        status == MessageBlockStatus.pending ||
         status == MessageBlockStatus.processing ||
         status == MessageBlockStatus.streaming;
     final hasError = status == MessageBlockStatus.error;
@@ -56,7 +62,7 @@ class _FileEditorReadBlockViewState extends State<FileEditorReadBlockView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
-            onTap: canExpand ? () => setState(() => _expanded = !_expanded) : null,
+            onTap: canExpand ? () => rememberExpansion(!_expanded) : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               child: Row(
@@ -118,8 +124,9 @@ class _FileEditorReadBlockViewState extends State<FileEditorReadBlockView> {
                 ),
                 child: body,
               ),
-              crossFadeState:
-                  _expanded ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+              crossFadeState: _expanded
+                  ? CrossFadeState.showSecond
+                  : CrossFadeState.showFirst,
               duration: const Duration(milliseconds: 200),
             ),
         ],
@@ -136,8 +143,9 @@ class _FileEditorReadBlockViewState extends State<FileEditorReadBlockView> {
         if (files is List) {
           return (LucideIcons.fileText, '读取 ${files.length} 个文件');
         }
-        final name = fileNameFromPath(data?['path']?.toString() ??
-            _args['path']?.toString());
+        final name = fileNameFromPath(
+          data?['path']?.toString() ?? _args['path']?.toString(),
+        );
         final start = data?['startLine'];
         final end = data?['endLine'];
         final range = (start != null && end != null) ? ' ($start–$end 行)' : '';
@@ -145,12 +153,14 @@ class _FileEditorReadBlockViewState extends State<FileEditorReadBlockView> {
       case 'list_files':
       case 'get_workspace_files':
         final count = data?['count'] ?? 0;
-        final name = fileNameFromPath(data?['path']?.toString() ??
-            _args['path']?.toString());
+        final name = fileNameFromPath(
+          data?['path']?.toString() ?? _args['path']?.toString(),
+        );
         return (LucideIcons.folderOpen, '列出 $name · $count 项');
       case 'get_file_info':
-        final name = fileNameFromPath(data?['name']?.toString() ??
-            _args['path']?.toString());
+        final name = fileNameFromPath(
+          data?['name']?.toString() ?? _args['path']?.toString(),
+        );
         return (LucideIcons.info, '文件信息 · $name');
       case 'search_files':
         final count = data?['count'] ?? 0;
@@ -161,10 +171,10 @@ class _FileEditorReadBlockViewState extends State<FileEditorReadBlockView> {
   }
 
   String _processingLabel() => switch (_tool) {
-        'read_file' => '读取文件中...',
-        'search_files' => '检索中...',
-        _ => '执行中...',
-      };
+    'read_file' => '读取文件中...',
+    'search_files' => '检索中...',
+    _ => '执行中...',
+  };
 
   // ----- body -----
 
@@ -192,17 +202,22 @@ class _FileEditorReadBlockViewState extends State<FileEditorReadBlockView> {
         final path = f['path']?.toString() ?? '';
         final name = fileNameFromPath(path);
         if (f['status'] == 'error') {
-          widgets.add(Padding(
-            padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
-            child: FileEditorErrorRow(message: '$name: ${f['error'] ?? ''}'),
-          ));
+          widgets.add(
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+              child: FileEditorErrorRow(message: '$name: ${f['error'] ?? ''}'),
+            ),
+          );
         } else {
           widgets.add(_fileContent(name, f['content']?.toString() ?? ''));
         }
       }
       return Padding(
         padding: const EdgeInsets.all(4),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: widgets),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: widgets,
+        ),
       );
     }
     final name = fileNameFromPath(data['path']?.toString());
@@ -237,10 +252,11 @@ class _FileEditorReadBlockViewState extends State<FileEditorReadBlockView> {
   ) {
     if (content.isEmpty) return null;
     final hasTrailingNewline = content.endsWith('\n');
-    final lines = (hasTrailingNewline
-            ? content.substring(0, content.length - 1)
-            : content)
-        .split('\n');
+    final lines =
+        (hasTrailingNewline
+                ? content.substring(0, content.length - 1)
+                : content)
+            .split('\n');
     int? startAt;
     var expected = 0;
     final out = <String>[];
@@ -278,7 +294,8 @@ class _FileEditorReadBlockViewState extends State<FileEditorReadBlockView> {
     final entries = <(String, String)>[
       ('名称', data['name']?.toString() ?? '-'),
       ('类型', data['type']?.toString() ?? '-'),
-      if (data['size'] != null) ('大小', _formatSize((data['size'] as num).toInt())),
+      if (data['size'] != null)
+        ('大小', _formatSize((data['size'] as num).toInt())),
       if (data['lines'] != null) ('行数', '${data['lines']}'),
     ];
     final theme = Theme.of(context);
@@ -294,9 +311,12 @@ class _FileEditorReadBlockViewState extends State<FileEditorReadBlockView> {
                 children: [
                   SizedBox(
                     width: 48,
-                    child: Text(label,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant)),
+                    child: Text(
+                      label,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
                   ),
                   Expanded(
                     child: Text(value, style: theme.textTheme.bodySmall),
@@ -366,21 +386,25 @@ class _EntryRow extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall),
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall,
+            ),
           ),
           if (!isDir && size is num)
-            Text(_formatSize(size.toInt()),
-                style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant)),
+            Text(
+              _formatSize(size.toInt()),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
         ],
       ),
     );
   }
 }
-
 
 String _formatSize(int bytes) {
   if (bytes < 1024) return '$bytes B';

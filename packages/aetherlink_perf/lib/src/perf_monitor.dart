@@ -34,6 +34,34 @@ class PerfLiveMetrics {
   final Bottleneck verdict;
 }
 
+/// One counter set per recording. Async operations retain their original set
+/// so a late completion cannot pollute a new recording.
+class ChatPerfCounters {
+  int lookups = 0;
+  int indexBuilds = 0;
+  int groupBuilds = 0;
+  int rowIndexBuilds = 0;
+  int streamUpdates = 0;
+  int incrementalUpdates = 0;
+  int blockQueries = 0;
+  int historyLoads = 0;
+  int? lastHistoryMs;
+  int? lastHistoryMessages;
+
+  Map<String, int?> toJson() => {
+    'lookups': lookups,
+    'indexBuilds': indexBuilds,
+    'groupBuilds': groupBuilds,
+    'rowIndexBuilds': rowIndexBuilds,
+    'streamUpdates': streamUpdates,
+    'incrementalUpdates': incrementalUpdates,
+    'blockBatchQueries': blockQueries,
+    'historyLoads': historyLoads,
+    'lastHistoryMs': lastHistoryMs,
+    'lastHistoryMessages': lastHistoryMessages,
+  };
+}
+
 /// Central coordinator: owns the collectors, subscribes to frame timings, drives
 /// a sampling timer, holds the live app context the host reports, and builds the
 /// AI-friendly [PerfSnapshot] on demand.
@@ -50,10 +78,12 @@ class PerfMonitor {
   final Diagnoser _diagnoser = const Diagnoser();
   final PerfContextLog _contextLog = PerfContextLog();
 
-  final ValueNotifier<PerfContext> _context =
-      ValueNotifier<PerfContext>(PerfContext.empty);
-  final ValueNotifier<PerfLiveMetrics> _live =
-      ValueNotifier<PerfLiveMetrics>(const PerfLiveMetrics());
+  final ValueNotifier<PerfContext> _context = ValueNotifier<PerfContext>(
+    PerfContext.empty,
+  );
+  final ValueNotifier<PerfLiveMetrics> _live = ValueNotifier<PerfLiveMetrics>(
+    const PerfLiveMetrics(),
+  );
 
   Timer? _timer;
   bool _running = false;
@@ -65,6 +95,13 @@ class PerfMonitor {
 
   bool get isRunning => _running;
 
+  ChatPerfCounters? _chat;
+  ChatPerfCounters? get chat => _chat;
+
+  void resetChat() {
+    if (_running) _chat = ChatPerfCounters();
+  }
+
   /// The context last reported by the host.
   PerfContext get context => _context.value;
 
@@ -75,6 +112,7 @@ class PerfMonitor {
   void start() {
     if (_running) return;
     _running = true;
+    resetChat();
     _refreshRate = _detectRefreshRate();
     _frames.reset(budgetMs);
     _contextLog
@@ -89,6 +127,7 @@ class PerfMonitor {
   void stop() {
     if (!_running) return;
     _running = false;
+    _chat = null;
     WidgetsBinding.instance.removeTimingsCallback(_onTimings);
     _timer?.cancel();
     _timer = null;
@@ -103,12 +142,10 @@ class PerfMonitor {
   void setRoute(String? route) => _update((c) => c.copyWith(route: route));
 
   /// Whether a model response is currently streaming.
-  void setStreaming(bool value) =>
-      _update((c) => c.copyWith(streaming: value));
+  void setStreaming(bool value) => _update((c) => c.copyWith(streaming: value));
 
   /// Whether a scrollable is actively being dragged/flung.
-  void setScrolling(bool value) =>
-      _update((c) => c.copyWith(scrolling: value));
+  void setScrolling(bool value) => _update((c) => c.copyWith(scrolling: value));
 
   /// Number of messages in the visible conversation.
   void setMessages(int? count) => _update((c) => c.copyWith(messages: count));
@@ -148,7 +185,9 @@ class PerfMonitor {
       rssMb: _memory.lastRssMb,
       imageCacheMb: _memory.lastImageCacheMb,
       jankRate: agg.slowPct,
-      verdict: agg.raster.p95 >= agg.build.p95 ? Bottleneck.raster : Bottleneck.ui,
+      verdict: agg.raster.p95 >= agg.build.p95
+          ? Bottleneck.raster
+          : Bottleneck.ui,
     );
   }
 
@@ -183,12 +222,12 @@ class PerfMonitor {
         model: _deviceModel,
       ),
       windowStart: _frames.epoch,
-      windowDurationMs:
-          DateTime.now().difference(_frames.epoch).inMilliseconds,
+      windowDurationMs: DateTime.now().difference(_frames.epoch).inMilliseconds,
       summary: summary,
       warmup: warmup,
       jankEvents: jank,
       diagnosis: diagnosis,
+      chatSinceReset: _chat?.toJson(),
     );
   }
 
@@ -198,7 +237,8 @@ class PerfMonitor {
 
   double _detectRefreshRate() {
     try {
-      final view = WidgetsBinding.instance.platformDispatcher.implicitView ??
+      final view =
+          WidgetsBinding.instance.platformDispatcher.implicitView ??
           WidgetsBinding.instance.platformDispatcher.views.first;
       final rate = view.display.refreshRate;
       if (rate >= 30 && rate <= 240) return rate;

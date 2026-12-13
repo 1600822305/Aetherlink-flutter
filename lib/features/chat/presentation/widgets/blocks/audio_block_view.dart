@@ -22,8 +22,14 @@ class AudioBlockView extends StatefulWidget {
   State<AudioBlockView> createState() => _AudioBlockViewState();
 }
 
-class _AudioBlockViewState extends State<AudioBlockView> {
+class _AudioBlockViewState extends State<AudioBlockView>
+    with AutomaticKeepAliveClientMixin {
   final AudioPlayer _player = AudioPlayer();
+  late final StreamSubscription<PlayerState> _playback;
+  bool _playing = false;
+
+  @override
+  bool get wantKeepAlive => _playing;
   File? _tempFile;
   String? _error;
   bool _ready = false;
@@ -31,6 +37,13 @@ class _AudioBlockViewState extends State<AudioBlockView> {
   @override
   void initState() {
     super.initState();
+    _playback = _player.playerStateStream.listen((state) {
+      final active =
+          state.playing && state.processingState != ProcessingState.completed;
+      if (!mounted || active == _playing) return;
+      _playing = active;
+      updateKeepAlive();
+    });
     unawaited(_initSource());
   }
 
@@ -44,10 +57,16 @@ class _AudioBlockViewState extends State<AudioBlockView> {
         final bytes = base64Decode(dataUri.substring(marker + 8));
         if (bytes.isEmpty) throw StateError('empty audio payload');
         final dir = await getTemporaryDirectory();
+        if (!mounted) return;
+        // A recycled row can remount before the old player finishes disposal.
         final file = File(
-          '${dir.path}/gen_audio_${widget.block.id}${_ext(widget.block.mimeType)}',
+          '${dir.path}/gen_audio_${widget.block.id}_${identityHashCode(this)}${_ext(widget.block.mimeType)}',
         );
         await file.writeAsBytes(bytes, flush: true);
+        if (!mounted) {
+          await file.delete();
+          return;
+        }
         _tempFile = file;
         await _player.setFilePath(file.path);
       } else if (url.startsWith('http://') || url.startsWith('https://')) {
@@ -71,6 +90,7 @@ class _AudioBlockViewState extends State<AudioBlockView> {
 
   @override
   void dispose() {
+    unawaited(_playback.cancel());
     _player.dispose();
     unawaited(_tempFile?.delete().catchError((_) => _tempFile!));
     super.dispose();
@@ -78,6 +98,7 @@ class _AudioBlockViewState extends State<AudioBlockView> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final theme = Theme.of(context);
     if (_error != null) {
       return _card(
@@ -121,7 +142,7 @@ class _AudioBlockViewState extends State<AudioBlockView> {
                 onTap: buffering
                     ? null
                     : () =>
-                        playing ? _player.pause() : unawaited(_player.play()),
+                          playing ? _player.pause() : unawaited(_player.play()),
                 child: Container(
                   width: 32,
                   height: 32,
@@ -178,8 +199,8 @@ class _AudioBlockViewState extends State<AudioBlockView> {
                                   ? null
                                   : (v) => _player.seek(
                                       Duration(
-                                        milliseconds:
-                                            (v * total.inMilliseconds).round(),
+                                        milliseconds: (v * total.inMilliseconds)
+                                            .round(),
                                       ),
                                     ),
                             ),

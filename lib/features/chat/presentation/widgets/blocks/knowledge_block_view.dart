@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_expansion.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_status.dart';
 
@@ -19,8 +20,12 @@ class KnowledgeBlockView extends StatefulWidget {
   State<KnowledgeBlockView> createState() => _KnowledgeBlockViewState();
 }
 
-class _KnowledgeBlockViewState extends State<KnowledgeBlockView> {
-  bool _expanded = false;
+class _KnowledgeBlockViewState extends State<KnowledgeBlockView>
+    with RememberExpansion<KnowledgeBlockView> {
+  @override
+  Object get expansionId => widget.block.id;
+
+  bool get _expanded => expansionOverride ?? false;
 
   ToolBlock get block => widget.block;
   String get _tool => block.toolName ?? '';
@@ -30,7 +35,8 @@ class _KnowledgeBlockViewState extends State<KnowledgeBlockView> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final status = block.status;
-    final isProcessing = status == MessageBlockStatus.pending ||
+    final isProcessing =
+        status == MessageBlockStatus.pending ||
         status == MessageBlockStatus.processing ||
         status == MessageBlockStatus.streaming;
     final hasError = status == MessageBlockStatus.error || _error() != null;
@@ -53,9 +59,7 @@ class _KnowledgeBlockViewState extends State<KnowledgeBlockView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
-            onTap: canExpand
-                ? () => setState(() => _expanded = !_expanded)
-                : null,
+            onTap: canExpand ? () => rememberExpansion(!_expanded) : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               child: Row(
@@ -157,9 +161,8 @@ class _KnowledgeBlockViewState extends State<KnowledgeBlockView> {
         final baseName = data?['knowledgeBaseName']?.toString() ?? '';
         return (LucideIcons.bookOpen, '读取「$title」（$baseName）');
       case 'kb_manage':
-        final action = data?['action']?.toString() ??
-            _args['action']?.toString() ??
-            '';
+        final action =
+            data?['action']?.toString() ?? _args['action']?.toString() ?? '';
         final baseName = data?['knowledgeBaseName']?.toString() ?? '';
         return (LucideIcons.bookMarked, '${_manageLabel(action)}$baseName');
     }
@@ -167,22 +170,22 @@ class _KnowledgeBlockViewState extends State<KnowledgeBlockView> {
   }
 
   String _manageLabel(String action) => switch (action) {
-        'create' => '创建知识库 ',
-        'add_note' => '添加笔记到知识库 ',
-        'add_url' => '抓取网页到知识库 ',
-        'add_workspace' => '摄取工作区到知识库 ',
-        'delete' => '删除知识库 ',
-        'refresh' => '重建索引 ',
-        'retry_embeddings' => '补嵌向量 ',
-        _ => '管理知识库 ',
-      };
+    'create' => '创建知识库 ',
+    'add_note' => '添加笔记到知识库 ',
+    'add_url' => '抓取网页到知识库 ',
+    'add_workspace' => '摄取工作区到知识库 ',
+    'delete' => '删除知识库 ',
+    'refresh' => '重建索引 ',
+    'retry_embeddings' => '补嵌向量 ',
+    _ => '管理知识库 ',
+  };
 
   String _processingLabel() => switch (_tool) {
-        'kb_search' => '检索知识库中...',
-        'kb_read' => '读取条目中...',
-        'kb_manage' => '操作知识库中...',
-        _ => '查询知识库中...',
-      };
+    'kb_search' => '检索知识库中...',
+    'kb_read' => '读取条目中...',
+    'kb_manage' => '操作知识库中...',
+    _ => '查询知识库中...',
+  };
 
   // ----- body -----
 
@@ -229,8 +232,7 @@ class _KnowledgeBlockViewState extends State<KnowledgeBlockView> {
           Row(
             children: [
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                 decoration: BoxDecoration(
                   color: theme.colorScheme.primaryContainer,
                   borderRadius: BorderRadius.circular(4),
@@ -390,19 +392,19 @@ class _KnowledgeBlockViewState extends State<KnowledgeBlockView> {
   }
 
   String _manageFieldLabel(String key) => switch (key) {
-        'knowledgeBaseId' => '库 ID',
-        'knowledgeBaseName' => '知识库',
-        'documentId' => '条目 ID',
-        'title' => '标题',
-        'source' => '来源',
-        'searchMode' => '检索模式',
-        'workspaceId' => '工作区',
-        'ingestedFiles' => '摄取文件',
-        'reindexedItems' => '重建条目',
-        'embeddedChunks' => '已补嵌',
-        'pendingChunks' => '待补嵌',
-        _ => key,
-      };
+    'knowledgeBaseId' => '库 ID',
+    'knowledgeBaseName' => '知识库',
+    'documentId' => '条目 ID',
+    'title' => '标题',
+    'source' => '来源',
+    'searchMode' => '检索模式',
+    'workspaceId' => '工作区',
+    'ingestedFiles' => '摄取文件',
+    'reindexedItems' => '重建条目',
+    'embeddedChunks' => '已补嵌',
+    'pendingChunks' => '待补嵌',
+    _ => key,
+  };
 
   Widget _simpleRow(
     ThemeData theme, {
@@ -437,14 +439,14 @@ class _KnowledgeBlockViewState extends State<KnowledgeBlockView> {
   }
 
   Widget _emptyBody(ThemeData theme, String message) => Padding(
-        padding: const EdgeInsets.all(12),
-        child: Text(
-          message,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      );
+    padding: const EdgeInsets.all(12),
+    child: Text(
+      message,
+      style: theme.textTheme.bodySmall?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    ),
+  );
 
   // ----- result parsing -----
 

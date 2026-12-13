@@ -229,19 +229,26 @@ class _PerLineCodeViewState extends State<PerLineCodeView> {
   @override
   void didUpdateWidget(covariant PerLineCodeView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final themeChanged =
-        !identical(oldWidget.highlightTheme, widget.highlightTheme);
+    final themeChanged = !identical(
+      oldWidget.highlightTheme,
+      widget.highlightTheme,
+    );
     final langChanged = oldWidget.highlightLanguage != widget.highlightLanguage;
     final newCode = widget.lines.join('\n');
     final codeChanged = newCode != _cachedCode;
 
-    if (themeChanged || langChanged) {
+    if (themeChanged ||
+        langChanged ||
+        (oldWidget.isStreaming && !widget.isStreaming)) {
       _debounce?.cancel();
       _cachedCode = newCode;
       _lineSpans = _highlightAllLines();
     } else if (codeChanged) {
       _cachedCode = newCode;
       if (widget.isStreaming) {
+        _lineSpans = [
+          for (final line in widget.lines) [TextSpan(text: line)],
+        ];
         _debounce?.cancel();
         _debounce = Timer(const Duration(milliseconds: 50), () {
           if (!mounted) return;
@@ -273,13 +280,12 @@ class _PerLineCodeViewState extends State<PerLineCodeView> {
         ? gutterWidthFor(lastLine, widget.lineNumberStyle)
         : 0.0;
 
-    // During streaming debounce, reuse the last highlighted spans (they'll be
-    // slightly stale but avoid a flash of un-highlighted text).
+    // Keep the visible text current even while highlighting is debounced.
     final effectiveSpans = _lineSpans;
 
     // Precompute per-line global match offsets once (avoids O(N²) in build).
-    final hasSearch = widget.searchQuery != null &&
-        widget.searchQuery!.isNotEmpty;
+    final hasSearch =
+        widget.searchQuery != null && widget.searchQuery!.isNotEmpty;
     final matchOffsets = hasSearch
         ? _precomputeMatchOffsets(widget.lines, widget.searchQuery!)
         : const <int>[];
@@ -288,8 +294,9 @@ class _PerLineCodeViewState extends State<PerLineCodeView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: List.generate(widget.lines.length, (i) {
-          final lineSpans =
-              effectiveSpans.length > i ? effectiveSpans[i] : <TextSpan>[];
+          final lineSpans = effectiveSpans.length > i
+              ? effectiveSpans[i]
+              : <TextSpan>[];
           final decorated = hasSearch
               ? applySearchHighlight(
                   lineSpans,
@@ -322,10 +329,7 @@ class _PerLineCodeViewState extends State<PerLineCodeView> {
               ],
               Expanded(
                 child: Text.rich(
-                  TextSpan(
-                    style: widget.codeStyle,
-                    children: decorated,
-                  ),
+                  TextSpan(style: widget.codeStyle, children: decorated),
                 ),
               ),
             ],
@@ -337,8 +341,7 @@ class _PerLineCodeViewState extends State<PerLineCodeView> {
 
   /// Precompute cumulative match counts per line so each line knows its global
   /// offset in O(N) total instead of O(N²).
-  static List<int> _precomputeMatchOffsets(
-      List<String> lines, String query) {
+  static List<int> _precomputeMatchOffsets(List<String> lines, String query) {
     final lowerQuery = query.toLowerCase();
     final offsets = List<int>.filled(lines.length, 0);
     var cumulative = 0;
@@ -404,17 +407,19 @@ class _SelectableHighlightViewState extends State<SelectableHighlightView> {
     final langChanged = oldWidget.language != widget.language;
     final codeChanged = oldWidget.source != widget.source;
 
-    if (themeChanged || langChanged) {
+    if (themeChanged ||
+        langChanged ||
+        (oldWidget.isStreaming && !widget.isStreaming)) {
       _debounce?.cancel();
       _spans = parseToSpans(widget.source, widget.language, widget.theme);
     } else if (codeChanged) {
       if (widget.isStreaming) {
+        _spans = const [];
         _debounce?.cancel();
         _debounce = Timer(const Duration(milliseconds: 50), () {
           if (!mounted) return;
           setState(() {
-            _spans =
-                parseToSpans(widget.source, widget.language, widget.theme);
+            _spans = parseToSpans(widget.source, widget.language, widget.theme);
           });
         });
       } else {
@@ -429,13 +434,17 @@ class _SelectableHighlightViewState extends State<SelectableHighlightView> {
     return SelectableText.rich(
       TextSpan(
         style: widget.style,
-        children:
-            _spans.isEmpty ? <TextSpan>[TextSpan(text: widget.source)] : _spans,
+        children: _spans.isEmpty
+            ? <TextSpan>[TextSpan(text: widget.source)]
+            : _spans,
       ),
       maxLines: widget.maxLines,
       // Locks every line to the same height so rows stay vertically aligned
       // with the line-number gutter even when CJK/fallback glyphs appear.
-      strutStyle: StrutStyle.fromTextStyle(widget.style, forceStrutHeight: true),
+      strutStyle: StrutStyle.fromTextStyle(
+        widget.style,
+        forceStrutHeight: true,
+      ),
     );
   }
 }
@@ -540,24 +549,29 @@ List<TextSpan> applySearchHighlight(
           matchListIdx++;
         } else {
           if (matchStart > spanStart) {
-            result.add(TextSpan(
-              text: text.substring(pos, matchStart - charOffset),
-              style: span.style,
-            ));
+            result.add(
+              TextSpan(
+                text: text.substring(pos, matchStart - charOffset),
+                style: span.style,
+              ),
+            );
             pos = matchStart - charOffset;
           }
           final hlStart = pos;
           final hlEnd = math.min(text.length, matchEnd - charOffset);
           final isCurrentMatch =
               currentMatchIndex == (globalOffset + matchListIdx);
-          result.add(TextSpan(
-            text: text.substring(hlStart, hlEnd),
-            style: (span.style ?? baseStyle).copyWith(
-              backgroundColor:
-                  isCurrentMatch ? const Color(0xFFFF9800) : const Color(0xFFFFEB3B),
-              color: Colors.black,
+          result.add(
+            TextSpan(
+              text: text.substring(hlStart, hlEnd),
+              style: (span.style ?? baseStyle).copyWith(
+                backgroundColor: isCurrentMatch
+                    ? const Color(0xFFFF9800)
+                    : const Color(0xFFFFEB3B),
+                color: Colors.black,
+              ),
             ),
-          ));
+          );
           pos = hlEnd;
           if (charOffset + pos >= matchEnd) {
             matchListIdx++;

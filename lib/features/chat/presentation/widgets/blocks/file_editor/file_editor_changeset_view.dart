@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_expansion.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/file_editor/file_editor_block_view.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/file_editor/file_editor_result.dart';
@@ -18,8 +19,12 @@ class FileEditorChangesetView extends StatefulWidget {
       _FileEditorChangesetViewState();
 }
 
-class _FileEditorChangesetViewState extends State<FileEditorChangesetView> {
-  bool _expanded = true;
+class _FileEditorChangesetViewState extends State<FileEditorChangesetView>
+    with RememberExpansion<FileEditorChangesetView> {
+  @override
+  Object get expansionId => widget.blocks.first.id;
+
+  bool get _expanded => expansionOverride ?? true;
 
   @override
   Widget build(BuildContext context) {
@@ -52,14 +57,17 @@ class _FileEditorChangesetViewState extends State<FileEditorChangesetView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
-            onTap: () => setState(() => _expanded = !_expanded),
+            onTap: () => rememberExpansion(!_expanded),
             child: Container(
               color: headerBg,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               child: Row(
                 children: [
-                  Icon(LucideIcons.filePen, size: 15,
-                      color: theme.colorScheme.primary),
+                  Icon(
+                    LucideIcons.filePen,
+                    size: 15,
+                    color: theme.colorScheme.primary,
+                  ),
                   const SizedBox(width: 8),
                   Text(
                     '本次改动 · ${widget.blocks.length} 个文件',
@@ -69,24 +77,33 @@ class _FileEditorChangesetViewState extends State<FileEditorChangesetView> {
                   ),
                   const Spacer(),
                   if (added > 0)
-                    Text('+$added',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                            color: const Color(0xFF22863A),
-                            fontWeight: FontWeight.w700,
-                            fontSize: 11)),
+                    Text(
+                      '+$added',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: const Color(0xFF22863A),
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                      ),
+                    ),
                   if (added > 0 && removed > 0) const SizedBox(width: 5),
                   if (removed > 0)
-                    Text('−$removed',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                            color: const Color(0xFFCB2431),
-                            fontWeight: FontWeight.w700,
-                            fontSize: 11)),
+                    Text(
+                      '−$removed',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: const Color(0xFFCB2431),
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                      ),
+                    ),
                   const SizedBox(width: 6),
                   AnimatedRotation(
                     turns: _expanded ? 0.25 : 0,
                     duration: const Duration(milliseconds: 200),
-                    child: Icon(LucideIcons.chevronRight, size: 14,
-                        color: theme.colorScheme.onSurfaceVariant),
+                    child: Icon(
+                      LucideIcons.chevronRight,
+                      size: 14,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ],
               ),

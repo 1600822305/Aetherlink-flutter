@@ -260,9 +260,11 @@ class ChatTopBar extends ConsumerWidget implements PreferredSizeWidget {
         return _TopicTitle(name: topicName);
       case TopToolbarComponent.newTopicButton:
         final assistantId = ref.watch(currentAssistantProvider)?.id;
-        final hasMessages =
-            (ref.watch(chatControllerProvider).value?.messages ?? const [])
-                .isNotEmpty;
+        final hasMessages = ref.watch(
+          chatControllerProvider.select(
+            (s) => s.value?.messages.isNotEmpty ?? false,
+          ),
+        );
         final iconColor = assistantId == null
             ? theme.disabledColor
             : theme.colorScheme.onSurface;
@@ -308,8 +310,9 @@ class ChatTopBar extends ConsumerWidget implements PreferredSizeWidget {
           onPressed: () => context.push(AppRouter.settingsPath),
         );
       case TopToolbarComponent.condenseButton:
-        final isStreaming =
-            ref.watch(chatControllerProvider).value?.isStreaming ?? false;
+        final isStreaming = ref.watch(
+          chatControllerProvider.select((s) => s.value?.isStreaming ?? false),
+        );
         return ToolbarIconButton(
           icon: topToolbarComponentIcon(
             component,

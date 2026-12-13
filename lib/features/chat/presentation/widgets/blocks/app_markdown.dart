@@ -34,7 +34,14 @@ import 'package:aetherlink_flutter/shared/widgets/copy_icon_button.dart';
 /// LaTeX dollar-delimiter support (`$...$`, `$$...$$`) is controlled by the
 /// sidebar's `mathEnableSingleDollar` setting, read live via Riverpod.
 class AppMarkdown extends ConsumerWidget {
-  const AppMarkdown({required this.content, this.style, super.key});
+  const AppMarkdown({
+    required this.content,
+    this.style,
+    this.isStreaming = false,
+    super.key,
+  });
+
+  final bool isStreaming;
 
   final String content;
   final TextStyle? style;
@@ -120,8 +127,11 @@ class AppMarkdown extends ConsumerWidget {
         style: baseStyle,
         useDollarSignsForLatex: dollarLatex,
         onLinkTap: _openLink,
-        codeBuilder: (context, name, code, closed) =>
-            CodeBlockView(language: name, code: code),
+        codeBuilder: (context, name, code, closed) => CodeBlockView(
+          language: name,
+          code: code,
+          isStreaming: isStreaming && !closed,
+        ),
         highlightBuilder: (context, text, st) =>
             _inlineCode(context, text, st, codeFont),
         tableBuilder: (context, rows, textStyle, config) => MarkdownTable(
@@ -288,9 +298,7 @@ class _MarkdownTableState extends State<MarkdownTable> {
         // laid out" / relayout-boundary assertions) and silently returns 0 in
         // release. [_StretchTable] measures via a real layout pass instead.
         final Widget tableContent = ScrollConfiguration(
-          behavior: ScrollConfiguration.of(
-            context,
-          ).copyWith(scrollbars: false),
+          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
           child: SingleChildScrollView(
             controller: _controller,
             scrollDirection: Axis.horizontal,
@@ -370,8 +378,9 @@ class _MarkdownTableState extends State<MarkdownTable> {
                               CopyIconButton(
                                 text: _buildMarkdownSource(),
                                 size: 16,
-                                color: cs.onSurfaceVariant
-                                    .withValues(alpha: 0.5),
+                                color: cs.onSurfaceVariant.withValues(
+                                  alpha: 0.5,
+                                ),
                                 copyTooltip: '复制表格',
                                 borderRadius: 4,
                               ),

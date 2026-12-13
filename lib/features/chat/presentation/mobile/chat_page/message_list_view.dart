@@ -8,6 +8,7 @@ import 'package:aetherlink_flutter/features/chat/application/chat_controller.dar
 import 'package:aetherlink_flutter/features/chat/application/chat_nav_providers.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_state.dart';
 import 'package:aetherlink_flutter/features/chat/application/message_selection_controller.dart';
+import 'package:aetherlink_flutter/features/chat/application/send/live_message_snapshot.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_role.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_settings.dart';
@@ -15,6 +16,7 @@ import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/d
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/message_list_states.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/message_row_decorations.dart';
 import 'package:aetherlink_flutter/shared/widgets/list_scroll_state.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_expansion.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_selection_area.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/chat_message_bubble.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/chat_navigation.dart';
@@ -27,7 +29,7 @@ import 'package:aetherlink_flutter/shared/widgets/no_implicit_scroll_physics.dar
 /// The scrollable message region. Reflects the real read provider: loading →
 /// spinner, failure → error notice, empty → empty state, and a list of message
 /// bubbles otherwise.
-class ChatMessageList extends ConsumerWidget {
+class ChatMessageList extends ConsumerStatefulWidget {
   const ChatMessageList({
     super.key,
     this.showSystemPromptBubble = false,
@@ -46,7 +48,27 @@ class ChatMessageList extends ConsumerWidget {
   final bool isSelecting;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ChatMessageList> createState() => _ChatMessageListState();
+}
+
+class _ChatMessageListState extends ConsumerState<ChatMessageList> {
+  List<ChatMessageView> _previous = const [];
+  List<List<String>> _rows = const [];
+
+  List<List<String>> _selectRows(AsyncValue<ChatState> state) {
+    final messages = state.value?.messages ?? const <ChatMessageView>[];
+    if (!_sameStructure(_previous, messages)) {
+      _rows = _messageRows(messages);
+      PerfMonitor.instance.chat?.groupBuilds++;
+    }
+    _previous = messages;
+    return _rows;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isSelecting = widget.isSelecting;
+    final showSystemPromptBubble = widget.showSystemPromptBubble;
     // Initial load / failure depend only on the async phase, never on content,
     // so the spinner/error states never rebuild while a reply streams in.
     final hasValue = ref.watch(
@@ -59,40 +81,47 @@ class ChatMessageList extends ConsumerWidget {
           : const Center(child: CircularProgressIndicator());
     }
 
-    // Subscribe to message *order* only (ids joined into one key string) so this
-    // list rebuilds when a message is added/removed/reordered — but NOT when an
-    // existing message's content streams in. Each bubble watches its own view by
-    // id, so a streaming token rebuilds only the affected bubble, not the list.
-    final orderKey = ref.watch(chatControllerProvider.select(_messageOrderKey));
-    if (orderKey.isEmpty) {
+    final rows = ref.watch(chatControllerProvider.select(_selectRows));
+    if (rows.isEmpty) {
       return ChatEmptyState(
         showSystemPromptBubble: showSystemPromptBubble && !isSelecting,
       );
     }
-    final rows = <List<String>>[
-      for (final row in orderKey.split('\u0000')) row.split(','),
-    ];
     return ChatMessageListView(
       rows,
       showSystemPromptBubble: showSystemPromptBubble && !isSelecting,
-      bottomReserve: bottomReserve,
+      bottomReserve: widget.bottomReserve,
       isSelecting: isSelecting,
     );
   }
 }
 
-/// Encodes the conversation's render *rows* into a single string so Riverpod's
-/// `select` dedup short-circuits in-place content updates (streaming) — the key
-/// changes only when the set/order/grouping of messages changes.
-///
-/// Rows are separated by `\u0000`; a row's member ids by `,`. Consecutive
-/// assistant siblings sharing one `siblingsGroupId (>0)` and `askId` collapse
+bool _sameStructure(List<ChatMessageView> before, List<ChatMessageView> after) {
+  if (before is LiveMessageSnapshot &&
+      after is LiveMessageSnapshot &&
+      identical(before.history, after.history)) {
+    return true;
+  }
+  if (before.length != after.length) return false;
+  for (var i = 0; i < after.length; i++) {
+    final a = before[i];
+    final b = after[i];
+    if (identical(a, b)) continue;
+    if (a.id != b.id ||
+        a.role != b.role ||
+        a.siblingsGroupId != b.siblingsGroupId ||
+        a.askId != b.askId) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Consecutive assistant siblings sharing `siblingsGroupId (>0)` and `askId` collapse
 /// into a single multi-member row (the 对比 group); every other message is its
 /// own single-member row.
-String _messageOrderKey(AsyncValue<ChatState> async) {
-  final messages = async.value?.messages;
-  if (messages == null || messages.isEmpty) return '';
-  final rows = <String>[];
+List<List<String>> _messageRows(List<ChatMessageView> messages) {
+  final rows = <List<String>>[];
   var i = 0;
   while (i < messages.length) {
     final m = messages[i];
@@ -111,13 +140,13 @@ String _messageOrderKey(AsyncValue<ChatState> async) {
           break;
         }
       }
-      rows.add(members.join(','));
+      rows.add(members);
     } else {
-      rows.add(m.id);
+      rows.add([m.id]);
       i++;
     }
   }
-  return rows.join('\u0000');
+  return rows;
 }
 
 /// One bubble per message (M4.2.1). Each [ChatMessageBubble] reads its own
@@ -235,11 +264,65 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
 
   /// Every message id in display order (groups flattened) — for the autoscroll
   /// heuristic and mini-map scroll-to-message lookups.
-  List<String> get _flatIds => [for (final row in widget.rows) ...row];
+  late List<String> _flatIds;
+  final _keepAliveAnchor = ValueNotifier<int>(0);
+  final _expansionMemory = MessageExpansionMemory();
+  int? _anchorOffset;
+  bool _anchorCheckPending = false;
+  late List<List<String>> _displayRows;
+  late Map<String, int> _rowIndexByKey;
+
+  void _indexRows() {
+    _anchorOffset = null;
+    PerfMonitor.instance.chat?.rowIndexBuilds++;
+    _flatIds = [for (final row in widget.rows) ...row];
+    _displayRows = widget.isSelecting
+        ? [
+            for (final id in _flatIds) [id],
+          ]
+        : widget.rows;
+    _rowIndexByKey = {
+      for (var i = 0; i < _displayRows.length; i++) _displayRows[i].first: i,
+    };
+  }
+
+  void _observeAnchor(ListViewObserveModel model) {
+    final visible = model.displayingChildModelList;
+    final offset = _anchorOffset;
+    if (!mounted || offset == null || visible.isEmpty || _displayRows.isEmpty) {
+      return;
+    }
+    final center = visible[visible.length ~/ 2].index + offset;
+    _keepAliveAnchor.value = center.clamp(0, _displayRows.length - 1);
+  }
+
+  // A regroup or history reveal can move rows without a scroll notification.
+  // Read the laid-out sliver directly so navigation's observer request is untouched.
+  void _syncAnchor(int offset) {
+    if (_anchorOffset == offset) return;
+    _anchorOffset = offset;
+    if (_anchorCheckPending) return;
+    _anchorCheckPending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _anchorCheckPending = false;
+      if (!mounted || _displayRows.isEmpty) return;
+      final contexts = _observerController.sliverContexts;
+      final model = contexts.isNotEmpty && contexts.first.mounted
+          ? ObserverCore.handleListObserve(context: contexts.first)
+          : null;
+      if (model != null && model.displayingChildModelList.isNotEmpty) {
+        _observeAnchor(model);
+      } else {
+        _keepAliveAnchor.value = _displayRows.length - 1;
+      }
+    });
+  }
 
   @override
   void initState() {
     super.initState();
+    _indexRows();
+    _keepAliveAnchor.value = _displayRows.length - 1;
     _observerController = ListObserverController(controller: _scrollController)
       ..cacheJumpIndexOffset = false;
     _autoScroll = AutoScrollController(
@@ -260,6 +343,10 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   @override
   void didUpdateWidget(covariant ChatMessageListView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.rows, widget.rows) ||
+        oldWidget.isSelecting != widget.isSelecting) {
+      _indexRows();
+    }
     // Keyboard show/hide (or the composer growing) changes the bottom reserve;
     // pan the content by the same delta so what was visible above the composer
     // stays visible — WeChat-style whole-content shift.
@@ -400,6 +487,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     unregisterChatNavigationHandler(_handleNavigation);
     _scrollController.removeListener(_onUserScrollResetNavAnchor);
     _autoScroll.dispose();
+    _keepAliveAnchor.dispose();
     _scrollController.dispose();
     resetHostScrolling();
     super.dispose();
@@ -590,24 +678,18 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     // Multi-select shows every message individually so each can be ticked; the
     // 对比 grouping only applies to the normal (read) view.
     final hiddenRows = _effectiveHiddenRows;
-    final allRows = isSelecting
-        ? <List<String>>[
-            for (final row in widget.rows)
-              for (final id in row) <String>[id],
-          ]
-        : widget.rows;
+    final allRows = _displayRows;
     // Kelivo-style history window: only the most recent rows are rendered on
     // entry; older history is revealed page-by-page near the top.
-    final rows = hiddenRows > 0 ? allRows.sublist(hiddenRows) : allRows;
+    final visibleCount = allRows.length - hiddenRows;
     final headerCount = _headerCount;
     final loaderCount = _loaderCount;
+    _syncAnchor(hiddenRows - headerCount - loaderCount);
     // Stable row-key → index map for `findChildIndexCallback`: when a history
     // reveal prepends rows, the sliver re-maps the existing elements to their
     // shifted indices instead of rebuilding every visible row as a different
     // message (which flashed skeletons and lost the scroll anchor).
-    final rowIndexByKey = <String, int>{
-      for (var i = 0; i < rows.length; i++) rows[i].first: i,
-    };
+    final rowIndexByKey = _rowIndexByKey;
     final selectedIds = isSelecting
         ? ref.watch(messageSelectionProvider.select((s) => s.selectedIds))
         : const <String>{};
@@ -650,6 +732,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
         },
         child: ListViewObserver(
           controller: _observerController,
+          onObserve: _observeAnchor,
           child: ListView.builder(
             controller: _scrollController,
             // 千问式拦截：禁用焦点 / showOnScreen 驱动的隐式滚动，气泡内
@@ -662,12 +745,12 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
                 ? const ScrollCacheExtent.viewport(1)
                 : null,
             padding: EdgeInsets.fromLTRB(0, 8, 0, 8 + widget.bottomReserve),
-            itemCount: rows.length + headerCount + loaderCount,
+            itemCount: visibleCount + headerCount + loaderCount,
             findChildIndexCallback: (key) {
               if (key is! ValueKey<String>) return null;
               final rowIndex = rowIndexByKey[key.value];
-              if (rowIndex == null) return null;
-              return rowIndex + headerCount + loaderCount;
+              if (rowIndex == null || rowIndex < hiddenRows) return null;
+              return rowIndex - hiddenRows + headerCount + loaderCount;
             },
             itemBuilder: (context, index) {
               // A slim spinner tops the list while older history is hidden — it
@@ -681,7 +764,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
                 return const SystemPromptBubble();
               }
               final rowIndex = index - headerCount - loaderCount;
-              final row = rows[rowIndex];
+              final row = allRows[rowIndex + hiddenRows];
               // A multi-member row is a multi-model 对比 group; a single-member row is
               // an ordinary message.
               Widget item;
@@ -720,25 +803,34 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
               // Plain style uses its own bottom border; bubble style uses a Divider
               // when the setting is on.
               final needsDivider =
-                  isPlain || (showDivider && rowIndex < rows.length - 1);
+                  isPlain || (showDivider && rowIndex < visibleCount - 1);
               // The stable per-row key on the sliver's direct child is what
               // `findChildIndexCallback` resolves, keeping elements (and their
               // keep-alive / deferred state) across history reveals.
               final rowKey = ValueKey<String>(row.first);
-              if (!needsDivider) return KeepAliveItem(key: rowKey, child: item);
-              final dividerColor =
-                  Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0x1AFFFFFF)
-                  : const Color(0x14000000);
-              return KeepAliveItem(
-                key: rowKey,
-                child: Column(
+              if (needsDivider) {
+                final dividerColor =
+                    Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0x1AFFFFFF)
+                    : const Color(0x14000000);
+                item = Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     item,
                     Divider(height: 1, thickness: 1, color: dividerColor),
                   ],
+                );
+              }
+              return KeepAliveItem(
+                key: rowKey,
+                anchor: _keepAliveAnchor,
+                index: rowIndex + hiddenRows,
+                ids: row,
+                child: MessageExpansionScope(
+                  memory: _expansionMemory,
+                  rowId: row.first,
+                  child: item,
                 ),
               );
             },

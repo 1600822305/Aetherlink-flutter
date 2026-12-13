@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:aetherlink_flutter/app/di/knowledge_access.dart';
@@ -9,7 +10,8 @@ import 'package:aetherlink_flutter/app/di/media_model_access.dart';
 import 'package:aetherlink_flutter/app/di/model_access.dart';
 import 'package:aetherlink_flutter/features/chat/application/combo_executor.dart';
 import 'package:aetherlink_flutter/app/di/model_combo_access.dart';
-import 'package:aetherlink_flutter/app/di/world_book_access.dart' show WorldBookTrigger;
+import 'package:aetherlink_flutter/app/di/world_book_access.dart'
+    show WorldBookTrigger;
 import 'package:aetherlink_flutter/shared/domain/model_combo.dart';
 import 'package:aetherlink_flutter/core/utils/id_generator.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_providers.dart';
@@ -38,6 +40,7 @@ import 'package:aetherlink_flutter/features/chat/application/mounted_knowledge_b
 import 'package:aetherlink_flutter/features/chat/application/multi_model_mentions_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar_controllers.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
+import 'package:aetherlink_flutter/features/chat/application/send/live_message_snapshot.dart';
 import 'package:aetherlink_flutter/features/chat/application/streaming_registry.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_executor.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
@@ -84,6 +87,22 @@ part 'chat_controller.g.dart';
 /// error mark the message errored and persist an `error` block.
 @riverpod
 class ChatController extends _$ChatController {
+  @override
+  bool updateShouldNotify(
+    AsyncValue<ChatState> previous,
+    AsyncValue<ChatState> next,
+  ) {
+    final before = previous.value?.messages;
+    final after = next.value?.messages;
+    if (before is LiveMessageSnapshot &&
+        after is LiveMessageSnapshot &&
+        identical(before.history, after.history) &&
+        before.reply != after.reply) {
+      return true;
+    }
+    return super.updateShouldNotify(previous, next);
+  }
+
   static const String _defaultAssistantId = 'default-assistant';
 
   String? _topicId;
@@ -311,12 +330,12 @@ class ChatController extends _$ChatController {
     required bool streaming,
   }) {
     if (streaming) {
-      _registry.update(turnTopicId, views);
+      views = _registry.update(turnTopicId, views);
     } else {
       _registry.finish(turnTopicId);
     }
     if (turnTopicId == _topicId) {
-      _emit(views, isStreaming: streaming);
+      _emit(views, isStreaming: streaming, isRegistrySnapshot: streaming);
     }
   }
 
@@ -343,15 +362,14 @@ class ChatController extends _$ChatController {
     // switch back to a still-generating topic and pick up where it is.
     final liveViews = ref.read(streamingRegistryProvider).viewsFor(topic.id);
     if (liveViews != null) {
-      return ChatState(
-        messages: List<ChatMessageView>.of(liveViews),
-        isStreaming: true,
-      );
+      return ChatState(messages: liveViews, isStreaming: true);
     }
 
     // 崩溃恢复（对齐 Cherry Studio 启动时的 reconcile）：走到这里说明该话题没有
     // 活跃流，凡是仍停在 streaming 状态的消息都是上次运行（闪退/被杀）遗留的，
     // 把它们连同检查点已落盘的内容一起落定，避免对话丢失或永远转圈。
+    final perf = PerfMonitor.instance.chat;
+    final loadTimer = perf == null ? null : (Stopwatch()..start());
     await _settleInterruptedMessages(topic.id);
 
     // Display order now comes from the message tree (active path + inlined
@@ -365,14 +383,25 @@ class ChatController extends _$ChatController {
     for (final m in all) {
       (childrenByParent[m.parentId ?? ''] ??= <Message>[]).add(m);
     }
+    final blocksByMessage = await _repo.getMessageBlocksByMessageIds([
+      for (final message in messages) message.id,
+    ]);
     final views = <ChatMessageView>[];
     for (final message in messages) {
-      var view = await _viewOf(message);
+      var view = await _viewProjector.project(
+        message,
+        blocksByMessage[message.id] ?? const [],
+      );
       final siblings = _branchSiblingIdsOf(message, childrenByParent);
       if (siblings.length > 1) {
         view = view.copyWith(branchSiblingIds: siblings);
       }
       views.add(view);
+    }
+    if (perf != null && loadTimer != null) {
+      perf.historyLoads++;
+      perf.lastHistoryMs = loadTimer.elapsedMilliseconds;
+      perf.lastHistoryMessages = views.length;
     }
     return ChatState(messages: views);
   }
@@ -757,8 +786,7 @@ class ChatController extends _$ChatController {
       // 换模型重新生成选了媒体模型：种类一致时写入槽位后重跑。种类不一致
       // （比如给图片回复选了视频模型）忽略该 override —— 消息内容种类
       // 不变，写错槽位会让槽位解析直接失败。
-      final withModelKind =
-          withModelIsMedia ? modeFor(withModel.model) : null;
+      final withModelKind = withModelIsMedia ? modeFor(withModel.model) : null;
       if (withModelIsMedia && withModelKind == mode) {
         final ctrl = ref.read(mediaModelControllerProvider.notifier);
         switch (mode) {
@@ -867,7 +895,8 @@ class ChatController extends _$ChatController {
     final worldBook = await _worldBookRequest.build(
       contextViews,
       topicId: target.topicId,
-      userMessageId: target.askId ??
+      userMessageId:
+          target.askId ??
           WorldBookRequestBuilder.ownerUserId(views.sublist(0, index)),
       chatModel: effective,
       regexRules: regexRules,
@@ -954,8 +983,7 @@ class ChatController extends _$ChatController {
     String? fallbackPrompt;
     for (final block in targetBlocks) {
       if (block is ToolBlock && block.toolName == toolName) {
-        final prompt =
-            (block.arguments?['prompt'] as String?)?.trim() ?? '';
+        final prompt = (block.arguments?['prompt'] as String?)?.trim() ?? '';
         if (prompt.isEmpty) continue;
         if (block.status == MessageBlockStatus.success) return prompt;
         fallbackPrompt ??= prompt;
@@ -1182,7 +1210,8 @@ class ChatController extends _$ChatController {
     final worldBook = await _worldBookRequest.evaluate(
       [...history, views[msgIndex]],
       topicId: message.topicId,
-      userMessageId: message.askId ?? WorldBookRequestBuilder.ownerUserId(history),
+      userMessageId:
+          message.askId ?? WorldBookRequestBuilder.ownerUserId(history),
       trigger: WorldBookTrigger.continueGeneration,
     );
     final messages = [
@@ -1762,10 +1791,19 @@ class ChatController extends _$ChatController {
     List<MessageBlock> blocks,
   ) => orderMessageBlocks(order, blocks);
 
-  void _emit(List<ChatMessageView> views, {required bool isStreaming}) {
+  void _emit(
+    List<ChatMessageView> views, {
+    required bool isStreaming,
+    bool isRegistrySnapshot = false,
+  }) {
+    if (isStreaming) {
+      final perf = PerfMonitor.instance.chat;
+      perf?.streamUpdates++;
+      if (views is LiveMessageSnapshot) perf?.incrementalUpdates++;
+    }
     state = AsyncData(
       ChatState(
-        messages: List<ChatMessageView>.of(views),
+        messages: isRegistrySnapshot ? views : List<ChatMessageView>.of(views),
         isStreaming: isStreaming,
       ),
     );
@@ -1859,17 +1897,28 @@ class ChatController extends _$ChatController {
 /// update (streaming) rebuilds only the affected bubble — not the whole list.
 extension ChatMessageLookup on AsyncValue<ChatState> {
   ChatMessageView? messageById(String id) {
-    final messages = value?.messages;
-    if (messages == null) return null;
-    final index = _messageIndexCache[messages] ??= <String, ChatMessageView>{
-      for (final message in messages) message.id: message,
+    final snapshot = value;
+    if (snapshot == null) return null;
+    final perf = PerfMonitor.instance.chat;
+    perf?.lookups++;
+    final messages = snapshot.messages;
+    if (messages is LiveMessageSnapshot && id == messages.reply.id) {
+      return messages.reply;
+    }
+    final key = messages is LiveMessageSnapshot ? messages.history : snapshot;
+    final cached = _messageIndexCache[key];
+    if (cached != null) return cached[id];
+    perf?.indexBuilds++;
+    final index = _messageIndexCache[key] = <String, ChatMessageView>{
+      for (final message in messages)
+        if (messages is! LiveMessageSnapshot || message.id != messages.reply.id)
+          message.id: message,
     };
     return index[id];
   }
 }
 
-/// Per-list id→view index, keyed weakly on the (immutable once emitted)
-/// messages list itself, so every visible bubble's `messageById` lookup is
-/// O(1) instead of a linear scan on each emit.
+/// Freezed can return a fresh list wrapper on every read. The immutable
+/// snapshot, unlike that wrapper, has stable identity across subscribers.
 final Expando<Map<String, ChatMessageView>> _messageIndexCache =
     Expando<Map<String, ChatMessageView>>();

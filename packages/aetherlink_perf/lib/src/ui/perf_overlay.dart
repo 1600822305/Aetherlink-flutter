@@ -9,7 +9,11 @@ import '../perf_monitor.dart';
 /// Drop this in `MaterialApp.builder` so the panel floats above every route.
 /// When disabled it returns [child] untouched (zero overhead).
 class PerfOverlayHost extends StatelessWidget {
-  const PerfOverlayHost({super.key, required this.child, required this.enabled});
+  const PerfOverlayHost({
+    super.key,
+    required this.child,
+    required this.enabled,
+  });
 
   final Widget child;
   final bool enabled;
@@ -46,10 +50,14 @@ class _PerfOverlayState extends State<PerfOverlay> {
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
-    final maxX = media.size.width - 56;
-    final maxY = media.size.height - 56;
+    final maxX = media.size.width - (_expanded ? 264 : 56);
+    final maxY =
+        media.size.height - media.padding.bottom - (_expanded ? 510 : 56);
     final left = _position.dx.clamp(0.0, maxX > 0 ? maxX : 0.0);
-    final top = _position.dy.clamp(media.padding.top, maxY > 0 ? maxY : 0.0);
+    final top = _position.dy.clamp(
+      media.padding.top,
+      maxY > media.padding.top ? maxY : media.padding.top,
+    );
 
     return Positioned(
       left: left,
@@ -71,7 +79,11 @@ class _PerfOverlayState extends State<PerfOverlay> {
                   borderRadius: BorderRadius.circular(_expanded ? 12 : 10),
                   border: Border.all(color: const Color(0x1AFFFFFF)),
                   boxShadow: const [
-                    BoxShadow(color: Color(0x40000000), blurRadius: 12, offset: Offset(0, 4)),
+                    BoxShadow(
+                      color: Color(0x40000000),
+                      blurRadius: 12,
+                      offset: Offset(0, 4),
+                    ),
                   ],
                 ),
                 child: Column(
@@ -82,11 +94,23 @@ class _PerfOverlayState extends State<PerfOverlay> {
                   // width — stretching to infinity throws/renders nothing, which
                   // is why the collapsed panel used to vanish. `start` lets the
                   // bar size to its content instead.
-                  crossAxisAlignment:
-                      _expanded ? CrossAxisAlignment.stretch : CrossAxisAlignment.start,
+                  crossAxisAlignment: _expanded
+                      ? CrossAxisAlignment.stretch
+                      : CrossAxisAlignment.start,
                   children: [
-                    _titleBar(m),
-                    if (_expanded) _body(m),
+                    _titleBar(m, Offset(left, top)),
+                    if (_expanded)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight:
+                              (media.size.height -
+                                      top -
+                                      media.padding.bottom -
+                                      52)
+                                  .clamp(0.0, double.infinity),
+                        ),
+                        child: SingleChildScrollView(child: _body(m)),
+                      ),
                   ],
                 ),
               ),
@@ -97,10 +121,10 @@ class _PerfOverlayState extends State<PerfOverlay> {
     );
   }
 
-  Widget _titleBar(PerfLiveMetrics m) {
+  Widget _titleBar(PerfLiveMetrics m, Offset origin) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onPanUpdate: (d) => setState(() => _position += d.delta),
+      onPanUpdate: (d) => setState(() => _position = origin + d.delta),
       onTap: () => setState(() => _expanded = !_expanded),
       child: Container(
         padding: EdgeInsets.symmetric(
@@ -120,7 +144,11 @@ class _PerfOverlayState extends State<PerfOverlay> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.drag_indicator, size: _expanded ? 16 : 14, color: Colors.white70),
+            Icon(
+              Icons.drag_indicator,
+              size: _expanded ? 16 : 14,
+              color: Colors.white70,
+            ),
             const SizedBox(width: 2),
             Icon(Icons.speed, size: _expanded ? 18 : 14, color: Colors.white),
             if (!_expanded) ...[
@@ -139,7 +167,11 @@ class _PerfOverlayState extends State<PerfOverlay> {
               const Expanded(
                 child: Text(
                   '性能监控',
-                  style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
               const Icon(Icons.expand_less, size: 18, color: Colors.white),
@@ -159,13 +191,75 @@ class _PerfOverlayState extends State<PerfOverlay> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _row('FPS', m.fps.toStringAsFixed(0), _fpsColor(m.fps)),
-          _row('Build (UI)', '${m.buildMs.toStringAsFixed(1)}ms', _frameColor(m.buildMs, budget)),
-          _row('Raster (GPU)', '${m.rasterMs.toStringAsFixed(1)}ms', _frameColor(m.rasterMs, budget)),
-          _row('慢帧率(稳态)', '${(m.jankRate * 100).toStringAsFixed(1)}%', _jankColor(m.jankRate)),
+          _row(
+            'Build (UI)',
+            '${m.buildMs.toStringAsFixed(1)}ms',
+            _frameColor(m.buildMs, budget),
+          ),
+          _row(
+            'Raster (GPU)',
+            '${m.rasterMs.toStringAsFixed(1)}ms',
+            _frameColor(m.rasterMs, budget),
+          ),
+          _row(
+            '慢帧率(稳态)',
+            '${(m.jankRate * 100).toStringAsFixed(1)}%',
+            _jankColor(m.jankRate),
+          ),
           _row('内存 RSS', '${m.rssMb.toStringAsFixed(0)}MB', _memColor(m.rssMb)),
-          _row('图片缓存', '${m.imageCacheMb.toStringAsFixed(0)}MB', _memColor(m.imageCacheMb * 2)),
+          _row(
+            '图片缓存',
+            '${m.imageCacheMb.toStringAsFixed(0)}MB',
+            _memColor(m.imageCacheMb * 2),
+          ),
           const SizedBox(height: 6),
           _verdictChip(m.verdict, m.jankRate),
+          if (PerfMonitor.instance.chat case final chat?) ...[
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '聊天 · 自清零起',
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => setState(PerfMonitor.instance.resetChat),
+                  child: const Text(
+                    '清零',
+                    style: TextStyle(color: Colors.lightBlueAccent),
+                  ),
+                ),
+              ],
+            ),
+            _row(
+              '最近历史加载',
+              chat.lastHistoryMs == null
+                  ? '—'
+                  : '${chat.lastHistoryMessages} 条 · ${chat.lastHistoryMs} ms',
+              Colors.lightBlueAccent,
+            ),
+            _row(
+              '历史加载 / 批量 SQL',
+              '${chat.historyLoads} / ${chat.blockQueries}',
+              Colors.lightBlueAccent,
+            ),
+            _row(
+              '索引构建 / 查找',
+              '${chat.indexBuilds} / ${chat.lookups}',
+              Colors.lightBlueAccent,
+            ),
+            _row(
+              '分组 / 行索引构建',
+              '${chat.groupBuilds} / ${chat.rowIndexBuilds}',
+              Colors.lightBlueAccent,
+            ),
+            _row(
+              '增量 / 流式发布',
+              '${chat.incrementalUpdates} / ${chat.streamUpdates}',
+              Colors.lightBlueAccent,
+            ),
+          ],
           const SizedBox(height: 8),
           _copyButton(),
         ],
@@ -179,8 +273,10 @@ class _PerfOverlayState extends State<PerfOverlay> {
       child: Row(
         children: [
           Expanded(
-            child: Text(label,
-                style: const TextStyle(color: Colors.white, fontSize: 12.5)),
+            child: Text(
+              label,
+              style: const TextStyle(color: Colors.white, fontSize: 12.5),
+            ),
           ),
           Container(
             constraints: const BoxConstraints(minWidth: 56),
@@ -193,7 +289,11 @@ class _PerfOverlayState extends State<PerfOverlay> {
             child: Text(
               value,
               textAlign: TextAlign.center,
-              style: TextStyle(color: chipColor, fontSize: 12, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                color: chipColor,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],
@@ -218,8 +318,10 @@ class _PerfOverlayState extends State<PerfOverlay> {
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: c.withValues(alpha: 0.5)),
       ),
-      child: Text(show,
-          style: TextStyle(color: c, fontSize: 12.5, fontWeight: FontWeight.w600)),
+      child: Text(
+        show,
+        style: TextStyle(color: c, fontSize: 12.5, fontWeight: FontWeight.w600),
+      ),
     );
   }
 
@@ -234,7 +336,10 @@ class _PerfOverlayState extends State<PerfOverlay> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         ),
         icon: Icon(_copied ? Icons.check : Icons.copy, size: 16),
-        label: Text(_copied ? '已复制' : '复制报告给 AI', style: const TextStyle(fontSize: 12.5)),
+        label: Text(
+          _copied ? '已复制' : '复制报告给 AI',
+          style: const TextStyle(fontSize: 12.5),
+        ),
         onPressed: _onCopy,
       ),
     );
@@ -251,7 +356,9 @@ class _PerfOverlayState extends State<PerfOverlay> {
   }
 
   Color _fpsColor(double fps) {
-    final rate = PerfMonitor.instance.budgetMs > 0 ? 1000 / PerfMonitor.instance.budgetMs : 60;
+    final rate = PerfMonitor.instance.budgetMs > 0
+        ? 1000 / PerfMonitor.instance.budgetMs
+        : 60;
     if (fps >= rate * 0.9) return const Color(0xFF66BB6A);
     if (fps >= rate * 0.5) return const Color(0xFFFFB74D);
     return const Color(0xFFE57373);

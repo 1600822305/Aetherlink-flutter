@@ -16,8 +16,8 @@ import 'package:aetherlink_flutter/shared/widgets/deferred_content.dart';
 /// skeleton and are swapped in by [DeferredContentScheduler] over the next
 /// frames (LIFO — rows near the viewport first). Streaming / cheap rows
 /// build inline so live output and short chats never flash a skeleton.
-/// `KeepAliveItem` keeps materialized rows alive, so this only ever happens
-/// on the row's first mount (topic entry / history reveal).
+/// A previously materialized, unchanged row can skip the outer placeholder
+/// on remount. Very large rows still go through the scheduler.
 class DeferredBubble extends ConsumerStatefulWidget {
   const DeferredBubble({super.key, required this.rowIds, required this.child});
 
@@ -32,6 +32,9 @@ class DeferredBubble extends ConsumerStatefulWidget {
 }
 
 class _DeferredBubbleState extends ConsumerState<DeferredBubble> {
+  static final _warm = Expando<bool>();
+  static const _kWarmLimit = 6000;
+  Object? _warmKey;
   bool _materialized = false;
   DeferredContentEntry? _entry;
   double? _compensateFrom;
@@ -46,6 +49,7 @@ class _DeferredBubbleState extends ConsumerState<DeferredBubble> {
     for (final id in widget.rowIds) {
       final view = state.messageById(id);
       if (view == null) continue;
+      if (widget.rowIds.length == 1) _warmKey = view;
       if (view.status != MessageStatus.success &&
           view.status != MessageStatus.error) {
         terminal = false;
@@ -54,7 +58,11 @@ class _DeferredBubbleState extends ConsumerState<DeferredBubble> {
       cost +=
           view.text.length + view.thinking.length + view.blocks.length * 300;
     }
-    if (!terminal || cost <= DeferredBubble._inlineCostThreshold) {
+    if (cost > _kWarmLimit) _warmKey = null;
+    if (!terminal ||
+        cost <= DeferredBubble._inlineCostThreshold ||
+        (_warmKey != null && _warm[_warmKey!] == true)) {
+      _warmKey = null;
       _materialized = true;
       return;
     }
@@ -71,6 +79,8 @@ class _DeferredBubbleState extends ConsumerState<DeferredBubble> {
   void _materialize() {
     _entry = null;
     if (!mounted) return;
+    if (_warmKey != null) _warm[_warmKey!] = true;
+    _warmKey = null;
     _compensateFrom = materializationBaseline(context);
     setState(() => _materialized = true);
   }

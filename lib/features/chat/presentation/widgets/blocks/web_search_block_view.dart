@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_expansion.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_status.dart';
 
@@ -20,8 +21,12 @@ class WebSearchBlockView extends StatefulWidget {
   State<WebSearchBlockView> createState() => _WebSearchBlockViewState();
 }
 
-class _WebSearchBlockViewState extends State<WebSearchBlockView> {
-  bool _expanded = false;
+class _WebSearchBlockViewState extends State<WebSearchBlockView>
+    with RememberExpansion<WebSearchBlockView> {
+  @override
+  Object get expansionId => widget.block.id;
+
+  bool get _expanded => expansionOverride ?? false;
 
   // Cached parsed results to avoid regex matching on every rebuild.
   List<_SearchResult>? _cachedResults;
@@ -33,16 +38,20 @@ class _WebSearchBlockViewState extends State<WebSearchBlockView> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final status = widget.block.status;
-    final isProcessing = status == MessageBlockStatus.pending ||
+    final isProcessing =
+        status == MessageBlockStatus.pending ||
         status == MessageBlockStatus.processing ||
         status == MessageBlockStatus.streaming;
     final hasError = status == MessageBlockStatus.error;
 
     final query = _extractQuery(widget.block.arguments);
-    if (!identical(widget.block.content, _lastContent) || status != _lastStatus) {
+    if (!identical(widget.block.content, _lastContent) ||
+        status != _lastStatus) {
       _lastContent = widget.block.content;
       _lastStatus = status;
-      _cachedResults = hasError ? const <_SearchResult>[] : _parseResults(widget.block.content);
+      _cachedResults = hasError
+          ? const <_SearchResult>[]
+          : _parseResults(widget.block.content);
     }
     final results = _cachedResults ?? const <_SearchResult>[];
 
@@ -56,9 +65,7 @@ class _WebSearchBlockViewState extends State<WebSearchBlockView> {
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: theme.dividerColor.withValues(alpha: 0.5),
-        ),
+        border: Border.all(color: theme.dividerColor.withValues(alpha: 0.5)),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -119,7 +126,11 @@ class _WebSearchBlockViewState extends State<WebSearchBlockView> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         child: Row(
           children: [
-            Icon(LucideIcons.circleAlert, size: 14, color: theme.colorScheme.error),
+            Icon(
+              LucideIcons.circleAlert,
+              size: 14,
+              color: theme.colorScheme.error,
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -136,19 +147,13 @@ class _WebSearchBlockViewState extends State<WebSearchBlockView> {
 
     // Success state — tappable header
     return InkWell(
-      onTap: resultCount > 0
-          ? () => setState(() => _expanded = !_expanded)
-          : null,
+      onTap: resultCount > 0 ? () => rememberExpansion(!_expanded) : null,
       borderRadius: BorderRadius.circular(10),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         child: Row(
           children: [
-            Icon(
-              LucideIcons.globe,
-              size: 15,
-              color: theme.colorScheme.primary,
-            ),
+            Icon(LucideIcons.globe, size: 15, color: theme.colorScheme.primary),
             const SizedBox(width: 8),
             if (resultCount > 0) ...[
               Text(
@@ -187,13 +192,20 @@ class _WebSearchBlockViewState extends State<WebSearchBlockView> {
     final theme = Theme.of(context);
     return Container(
       decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: theme.dividerColor.withValues(alpha: 0.5))),
+        border: Border(
+          top: BorderSide(color: theme.dividerColor.withValues(alpha: 0.5)),
+        ),
       ),
       child: Column(
         children: [
           for (var i = 0; i < results.length; i++) ...[
             if (i > 0)
-              Divider(height: 1, indent: 12, endIndent: 12, color: theme.dividerColor.withValues(alpha: 0.3)),
+              Divider(
+                height: 1,
+                indent: 12,
+                endIndent: 12,
+                color: theme.dividerColor.withValues(alpha: 0.3),
+              ),
             _SearchResultTile(result: results[i], index: i + 1),
           ],
         ],
@@ -232,7 +244,9 @@ class _SearchResultTile extends StatelessWidget {
               child: Text(
                 '$index',
                 style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+                  color: theme.colorScheme.onSurfaceVariant.withValues(
+                    alpha: 0.5,
+                  ),
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -260,7 +274,9 @@ class _SearchResultTile extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
+                      color: theme.colorScheme.onSurfaceVariant.withValues(
+                        alpha: 0.6,
+                      ),
                       fontSize: 10,
                     ),
                   ),
@@ -273,7 +289,9 @@ class _SearchResultTile extends StatelessWidget {
               child: Icon(
                 LucideIcons.externalLink,
                 size: 11,
-                color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.4),
+                color: theme.colorScheme.onSurfaceVariant.withValues(
+                  alpha: 0.4,
+                ),
               ),
             ),
           ],
@@ -309,7 +327,9 @@ class _Favicon extends StatelessWidget {
     return Icon(
       LucideIcons.globe,
       size: size - 2,
-      color: Theme.of(context).colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+      color: Theme.of(
+        context,
+      ).colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
     );
   }
 }
@@ -355,8 +375,8 @@ List<_SearchResult> _parseResults(Object? content) {
   final results = <_SearchResult>[];
   // Match each numbered result section
   final sectionPattern = RegExp(
-    r'###\s*\d+\.\s*(.+?)(?:\n|\r\n)'  // title line
-    r'([\s\S]*?)'                        // body until next ### or end
+    r'###\s*\d+\.\s*(.+?)(?:\n|\r\n)' // title line
+    r'([\s\S]*?)' // body until next ### or end
     r'(?=###\s*\d+\.|---\s*\n\*数据来源|$)',
     multiLine: true,
   );
@@ -366,7 +386,10 @@ List<_SearchResult> _parseResults(Object? content) {
     final body = match.group(2) ?? '';
 
     final urlMatch = RegExp(r'\*\*链接\*\*:\s*(\S+)').firstMatch(body);
-    final snippetMatch = RegExp(r'\*\*摘要\*\*:\s*(.+?)(?:\n\n|\n---|$)', dotAll: true).firstMatch(body);
+    final snippetMatch = RegExp(
+      r'\*\*摘要\*\*:\s*(.+?)(?:\n\n|\n---|$)',
+      dotAll: true,
+    ).firstMatch(body);
 
     final url = urlMatch?.group(1)?.trim() ?? '';
     final snippet = snippetMatch?.group(1)?.trim() ?? '';

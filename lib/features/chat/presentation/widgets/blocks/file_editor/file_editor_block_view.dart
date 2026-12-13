@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_expansion.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_status.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/file_editor/diff_payload_parser.dart';
@@ -28,8 +29,12 @@ class FileEditorBlockView extends ConsumerStatefulWidget {
       _FileEditorBlockViewState();
 }
 
-class _FileEditorBlockViewState extends ConsumerState<FileEditorBlockView> {
-  bool _expanded = true;
+class _FileEditorBlockViewState extends ConsumerState<FileEditorBlockView>
+    with RememberExpansion<FileEditorBlockView> {
+  @override
+  Object get expansionId => widget.block.id;
+
+  bool get _expanded => expansionOverride ?? true;
 
   ToolBlock get block => widget.block;
   String get _tool => block.toolName ?? '';
@@ -38,13 +43,14 @@ class _FileEditorBlockViewState extends ConsumerState<FileEditorBlockView> {
   @override
   Widget build(BuildContext context) {
     final status = block.status;
-    final isProcessing = status == MessageBlockStatus.pending ||
+    final isProcessing =
+        status == MessageBlockStatus.pending ||
         status == MessageBlockStatus.processing ||
         status == MessageBlockStatus.streaming;
     final hasError = status == MessageBlockStatus.error;
 
-    final needsConfirmation = block.metadata?['needsConfirmation'] == true &&
-        isProcessing;
+    final needsConfirmation =
+        block.metadata?['needsConfirmation'] == true && isProcessing;
     final pending = needsConfirmation
         ? ref.watch(toolConfirmationProvider)[block.id]
         : null;
@@ -98,7 +104,7 @@ class _FileEditorBlockViewState extends ConsumerState<FileEditorBlockView> {
       addedLines: result.added ?? derived?.added,
       removedLines: result.removed ?? derived?.removed,
       expanded: _expanded,
-      onToggle: () => setState(() => _expanded = !_expanded),
+      onToggle: () => rememberExpansion(!_expanded),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -131,14 +137,9 @@ class _FileEditorBlockViewState extends ConsumerState<FileEditorBlockView> {
       final current = ref.watch(fileEditorCurrentContentProvider(path));
       return current.when(
         loading: () => const FileEditorProcessingRow(label: '读取文件中...'),
-        error: (_, __) => _diffView(
-          computeLineDiff('', newContent),
-          language,
-        ),
-        data: (old) => _diffView(
-          computeLineDiff(old ?? '', newContent),
-          language,
-        ),
+        error: (_, __) => _diffView(computeLineDiff('', newContent), language),
+        data: (old) =>
+            _diffView(computeLineDiff(old ?? '', newContent), language),
       );
     }
 
@@ -218,8 +219,7 @@ class _FileEditorBlockViewState extends ConsumerState<FileEditorBlockView> {
   String _editFileName() {
     final raw = switch (_tool) {
       'create_file' => _args['name']?.toString(),
-      'write' =>
-        _args['path']?.toString() ?? _args['name']?.toString(),
+      'write' => _args['path']?.toString() ?? _args['name']?.toString(),
       _ => _args['path']?.toString(),
     };
     return fileNameFromPath(raw);
@@ -242,16 +242,18 @@ class _FileEditorBlockViewState extends ConsumerState<FileEditorBlockView> {
   String _opLabel() {
     String tail(Object? p) => fileNameFromPath(p?.toString());
     return switch (_tool) {
-      'move' => _args['destination_path'] == null
-          ? '重命名 ${tail(_args['path'])} → ${_args['new_name'] ?? ''}'
-          : (_args['new_name'] != null
-              ? '移动 ${tail(_args['path'] ?? _args['source_path'])} → ${tail(_args['destination_path'])}/${_args['new_name']}'
-              : '移动 ${tail(_args['path'] ?? _args['source_path'])} → ${tail(_args['destination_path'])}/'),
+      'move' =>
+        _args['destination_path'] == null
+            ? '重命名 ${tail(_args['path'])} → ${_args['new_name'] ?? ''}'
+            : (_args['new_name'] != null
+                  ? '移动 ${tail(_args['path'] ?? _args['source_path'])} → ${tail(_args['destination_path'])}/${_args['new_name']}'
+                  : '移动 ${tail(_args['path'] ?? _args['source_path'])} → ${tail(_args['destination_path'])}/'),
       'rename_file' =>
         '重命名 ${tail(_args['path'])} → ${_args['new_name'] ?? ''}',
-      'move_file' => _args['new_name'] != null
-          ? '移动 ${tail(_args['source_path'])} → ${tail(_args['destination_path'])}/${_args['new_name']}'
-          : '移动 ${tail(_args['source_path'])} → ${tail(_args['destination_path'])}/',
+      'move_file' =>
+        _args['new_name'] != null
+            ? '移动 ${tail(_args['source_path'])} → ${tail(_args['destination_path'])}/${_args['new_name']}'
+            : '移动 ${tail(_args['source_path'])} → ${tail(_args['destination_path'])}/',
       'copy_file' =>
         '复制 ${tail(_args['source_path'])} → ${tail(_args['destination_path'])}/',
       'delete_file' => '删除 ${tail(_args['path'])}',
@@ -289,21 +291,21 @@ class _FileEditorBlockViewState extends ConsumerState<FileEditorBlockView> {
   }
 
   IconData _opIcon(String tool) => switch (tool) {
-        'move' => LucideIcons.cornerUpRight,
-        'rename_file' => LucideIcons.pencil,
-        'move_file' => LucideIcons.cornerUpRight,
-        'copy_file' => LucideIcons.copy,
-        'delete_file' => LucideIcons.trash2,
-        'create_directory' => LucideIcons.folderPlus,
-        _ => LucideIcons.file,
-      };
+    'move' => LucideIcons.cornerUpRight,
+    'rename_file' => LucideIcons.pencil,
+    'move_file' => LucideIcons.cornerUpRight,
+    'copy_file' => LucideIcons.copy,
+    'delete_file' => LucideIcons.trash2,
+    'create_directory' => LucideIcons.folderPlus,
+    _ => LucideIcons.file,
+  };
 
   static bool _isLightOp(String tool) => const {
-        'move',
-        'rename_file',
-        'move_file',
-        'copy_file',
-        'delete_file',
-        'create_directory',
-      }.contains(tool);
+    'move',
+    'rename_file',
+    'move_file',
+    'copy_file',
+    'delete_file',
+    'create_directory',
+  }.contains(tool);
 }

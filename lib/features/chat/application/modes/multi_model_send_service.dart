@@ -18,6 +18,7 @@ import 'package:aetherlink_flutter/features/chat/application/combo_executor.dart
 import 'package:aetherlink_flutter/features/chat/application/modes/chat_mode_context.dart';
 import 'package:aetherlink_flutter/features/chat/application/mounted_knowledge_bases_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/chat_error_capture.dart';
+import 'package:aetherlink_flutter/features/chat/application/send/live_message_snapshot.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/llm_request_params.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/world_book_request_builder.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
@@ -719,6 +720,7 @@ class MultiModelSendService {
         ),
       ];
 
+      final history = LiveMessageHistory(views, assistantMessageId);
       await for (final event in comboStream) {
         switch (event) {
           case ComboReasoningDelta(:final text):
@@ -727,7 +729,7 @@ class MultiModelSendService {
               thinking: reasoningBuf.toString(),
               blocks: liveBlocks(),
             );
-            views = [...views.take(views.length - 1), assistantView];
+            views = history.withReply(assistantView);
             _ctx.emitTurn(topicId, views, streaming: true);
           case ComboTextDelta(:final text):
             mainBuf.write(text);
@@ -735,7 +737,7 @@ class MultiModelSendService {
               text: mainBuf.toString(),
               blocks: liveBlocks(),
             );
-            views = [...views.take(views.length - 1), assistantView];
+            views = history.withReply(assistantView);
             _ctx.emitTurn(topicId, views, streaming: true);
           case ComboPhaseStart() || ComboPhaseDone() || ComboDone():
             break;

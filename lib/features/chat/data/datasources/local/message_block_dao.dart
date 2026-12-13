@@ -1,3 +1,4 @@
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:drift/drift.dart';
 
 import 'package:aetherlink_flutter/core/database/app_database.dart';
@@ -57,6 +58,26 @@ class MessageBlockDao extends DatabaseAccessor<AppDatabase>
       for (final id in ids)
         if (byId.containsKey(id)) byId[id]!,
     ];
+  }
+
+  Future<Map<String, List<MessageBlock>>> getByMessageIds(
+    List<String> messageIds,
+  ) async {
+    const kBatchSize = 300;
+    final perf = PerfMonitor.instance.chat;
+    final grouped = <String, List<MessageBlock>>{};
+    final ids = messageIds.toSet().toList();
+    for (var i = 0; i < ids.length; i += kBatchSize) {
+      final batchIds = ids.getRange(i, (i + kBatchSize).clamp(0, ids.length));
+      perf?.blockQueries++;
+      final rows = await (select(
+        messageBlockRows,
+      )..where((t) => t.messageId.isIn(batchIds))).get();
+      for (final row in rows) {
+        (grouped[row.messageId] ??= []).add(row.data);
+      }
+    }
+    return grouped;
   }
 
   Future<List<MessageBlock>> getByMessageId(String messageId) async {
