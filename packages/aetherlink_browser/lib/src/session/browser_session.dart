@@ -114,7 +114,10 @@ class HeadlessBrowserSession implements BrowserSession {
   HeadlessInAppWebView? _headless;
   InAppWebViewController? _controller;
   InAppWebViewKeepAlive? _keepAlive;
-  bool _visibleAttached = false;
+  Object? _visibleOwner;
+  void Function()? onViewChanged;
+  void Function()? onDetached;
+  bool get isReady => !_disposed && _controller != null;
   int _runGeneration = 0;
   Completer<void>? _loadStart;
   Completer<void>? _loadStop;
@@ -138,12 +141,19 @@ class HeadlessBrowserSession implements BrowserSession {
 
   /// 是否已被可见 InAppWebView 接管渲染。
   @override
-  bool get visibleAttached => _visibleAttached;
+  bool get visibleAttached => _visibleOwner != null;
+
+  void mountVisible(Object owner) => _visibleOwner = owner;
+
+  void detachVisible(Object owner) {
+    if (!identical(_visibleOwner, owner)) return;
+    _visibleOwner = null;
+    if (!_disposed) onDetached?.call();
+  }
 
   /// 可见 InAppWebView 创建完成：接管同一个原生 WebView 的控制器。
   void attachVisible(InAppWebViewController controller) {
     if (_disposed) return;
-    _visibleAttached = true;
     _headless = null;
     _controller = controller;
   }
@@ -731,6 +741,9 @@ $script
   Future<void> close() async {
     if (_disposed) return;
     _disposed = true;
+    _visibleOwner = null;
+    onViewChanged = null;
+    onDetached = null;
     _controller = null;
     final headless = _headless;
     _headless = null;
@@ -780,6 +793,10 @@ $script
     if (title != null && title.trim().isNotEmpty) _lastTitle = title.trim();
   }
 
+  void noteHistory(String url) {
+    if (url.isNotEmpty && url != 'about:blank') _lastUrl = url;
+  }
+
   Future<void> handleLoadStop(
     InAppWebViewController controller,
     WebUri? url,
@@ -793,10 +810,7 @@ $script
     onPageLoaded?.call(s, _lastTitle ?? '');
   }
 
-  void handleDownload(
-    InAppWebViewController _,
-    DownloadStartRequest request,
-  ) {
+  void handleDownload(InAppWebViewController _, DownloadStartRequest request) {
     onDownload?.call(
       request.url.toString(),
       request.suggestedFilename,
@@ -811,7 +825,7 @@ $script
 
   /// 页面请求新窗口（target=_blank / window.open）时的回调：会话管理器
   /// 设置为"在同一对话里新开一个标签会话"。未设置时退化为当前窗口打开。
-  void Function(String? url, int windowId)? onOpenWindow;
+  bool Function(String? url, int windowId)? onOpenWindow;
 
   /// 页面调用 window.close() 时的回调（弹窗登录完成后常见）。
   void Function()? onCloseWindow;
@@ -828,6 +842,11 @@ $script
   Future<void> goBack() async => _controller?.goBack();
   Future<void> goForward() async => _controller?.goForward();
   Future<void> reload() async => _controller?.reload();
+  Future<void> stopLoading() async {
+    await _controller?.stopLoading();
+    notifyLoadStop();
+  }
+
   Future<bool> canGoBack() async => await _controller?.canGoBack() ?? false;
   Future<bool> canGoForward() async =>
       await _controller?.canGoForward() ?? false;
@@ -869,8 +888,7 @@ $script
     if (open != null) {
       // 返回 true：由我们用 windowId 建的新 WebView 承接这个窗口，
       // 页面拿到真实的 window 对象（opener 关系保留）。
-      open(blank ? null : target.toString(), action.windowId);
-      return true;
+      return open(blank ? null : target.toString(), action.windowId);
     }
     if (!blank) await controller.loadUrl(urlRequest: URLRequest(url: target));
     return false;
@@ -904,19 +922,24 @@ $script
     InAppWebViewController _,
     RenderProcessGoneDetail detail,
   ) {
-    _crashed = true;
+    _markCrashed();
   }
 
   Future<WebViewRenderProcessAction?> handleRenderProcessUnresponsive(
     InAppWebViewController _,
     WebUri? url,
   ) async {
-    _crashed = true;
+    _markCrashed();
     return WebViewRenderProcessAction.TERMINATE;
   }
 
   void handleWebContentProcessTerminated(InAppWebViewController _) {
+    _markCrashed();
+  }
+
+  void _markCrashed() {
     _crashed = true;
+    onViewChanged?.call();
   }
 
   Future<InAppWebViewController> _ensureWebView() async {
@@ -948,7 +971,11 @@ $script
     );
     _headless = headless;
     await headless.run();
-    return _controller = await created.future;
+    final controller = await created.future;
+    _ensureAlive();
+    _controller = controller;
+    onViewChanged?.call();
+    return controller;
   }
 
   /// 探页面是否加载完成；导航中 JS 上下文可能不可用（求值超时/抛错），

@@ -200,13 +200,10 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
     super.dispose();
   }
 
-  /// 后台策略（浏览器设计稿 §8 M3）：内存吃紧或 App 退出时释放
-  /// 共享无头 WebView（cookies 由 CookieManager 持久，登录态不丢；
-  /// 下次调用懒重建）。普通切后台（paused）不释放，避免打断
-  /// 后台智能体任务正在进行的浏览。
+  /// 内存压力只释放可恢复的后台网页，避免关闭前台页面持有的共享管理器。
   @override
   void didHaveMemoryPressure() {
-    unawaited(disposeSharedBrowserManager());
+    unawaited(releaseBackgroundBrowserSessions());
   }
 
   @override

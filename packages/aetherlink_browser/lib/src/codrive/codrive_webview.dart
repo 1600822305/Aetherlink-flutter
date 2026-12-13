@@ -14,6 +14,9 @@ class CoDriveWebView extends StatefulWidget {
     this.onUrlChanged,
     this.onProgress,
     this.onTitleChanged,
+    this.onNavigationChanged,
+    this.onScroll,
+    this.isUserControlled = false,
   });
 
   /// 要可见化的会话（必须是 headless 实现）。
@@ -26,12 +29,29 @@ class CoDriveWebView extends StatefulWidget {
 
   /// 页面标题变化。
   final ValueChanged<String?>? onTitleChanged;
+  final VoidCallback? onNavigationChanged;
+  final ValueChanged<int>? onScroll;
+  final bool isUserControlled;
 
   @override
   State<CoDriveWebView> createState() => _CoDriveWebViewState();
 }
 
 class _CoDriveWebViewState extends State<CoDriveWebView> {
+  final _owner = Object();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.session.mountVisible(_owner);
+  }
+
+  @override
+  void dispose() {
+    widget.session.detachVisible(_owner);
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = widget.session;
@@ -47,30 +67,46 @@ class _CoDriveWebViewState extends State<CoDriveWebView> {
       // 新窗口、崩溃处理，转可见后都不能丢。
       onLoadStart: (controller, url) {
         session.handleLoadStart(controller, url);
+        if (mounted) widget.onProgress?.call(0);
       },
-      onLoadStop: (controller, url) {
-        session.handleLoadStop(controller, url);
+      onLoadStop: (controller, url) async {
+        await session.handleLoadStop(controller, url);
+        if (!mounted) return;
+        widget.onProgress?.call(1);
+        widget.onNavigationChanged?.call();
       },
       shouldOverrideUrlLoading: session.handleNavigation,
       onCreateWindow: session.handleCreateWindow,
       onCloseWindow: session.handleCloseWindow,
       onDownloadStartRequest: session.handleDownload,
-      onJsAlert: session.handleJsAlert,
-      onJsConfirm: session.handleJsConfirm,
-      onJsPrompt: session.handleJsPrompt,
+      onJsAlert: (c, r) async => mounted && widget.isUserControlled
+          ? null
+          : session.handleJsAlert(c, r),
+      onJsConfirm: (c, r) async => mounted && widget.isUserControlled
+          ? null
+          : session.handleJsConfirm(c, r),
+      onJsPrompt: (c, r) async => mounted && widget.isUserControlled
+          ? null
+          : session.handleJsPrompt(c, r),
       onRenderProcessGone: session.handleRenderProcessGone,
       onRenderProcessUnresponsive: session.handleRenderProcessUnresponsive,
       onWebContentProcessDidTerminate:
           session.handleWebContentProcessTerminated,
-      onProgressChanged: (controller, progress) =>
-          widget.onProgress?.call(progress / 100.0),
+      onScrollChanged: (_, x, y) {
+        if (mounted) widget.onScroll?.call(y);
+      },
+      onProgressChanged: (controller, progress) {
+        if (mounted) widget.onProgress?.call(progress / 100.0);
+      },
       onTitleChanged: (controller, title) {
         session.noteTitle(title);
-        widget.onTitleChanged?.call(title);
+        if (mounted) widget.onTitleChanged?.call(title);
       },
       onUpdateVisitedHistory: (controller, url, isReload) {
         final s = url?.toString();
-        if (s != null) widget.onUrlChanged?.call(s);
+        if (s == null) return;
+        session.noteHistory(s);
+        if (mounted) widget.onUrlChanged?.call(s);
       },
     );
   }

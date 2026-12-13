@@ -1,5 +1,5 @@
 // 内置浏览器页（布局参考 kelivo）：
-// - 手机：网页铺满，底部悬浮玻璃工具条（后退 · 地址胶囊 · 标签数 · 更多），
+// - 手机：可收起的底部工具条（后退 · 地址胶囊 · 标签数 · 更多），
 //   标签页用全屏卡片网格切换；
 // - 宽屏：顶部标签条 + 导航/地址/操作工具栏。
 // 实时渲染智能体正在用的同一个 WebView（headless 转可见 + keepAlive）。
@@ -8,8 +8,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -36,7 +34,9 @@ class _UserTabStore {
   load() async {
     try {
       final file = await _file();
-      if (!await file.exists()) return (tabs: <(String, String)>[], selected: null);
+      if (!await file.exists()) {
+        return (tabs: <(String, String)>[], selected: null);
+      }
       final data = jsonDecode(await file.readAsString());
       if (data is! Map || data['version'] != 1) {
         return (tabs: <(String, String)>[], selected: null);
@@ -75,7 +75,9 @@ class _UserTabStore {
 }
 
 class BrowserCoDrivePage extends StatefulWidget {
-  const BrowserCoDrivePage({super.key});
+  const BrowserCoDrivePage({super.key, this.previewPath});
+
+  final String? previewPath;
 
   @override
   State<BrowserCoDrivePage> createState() => _BrowserCoDrivePageState();
@@ -110,6 +112,16 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
   final FocusNode _addressFocus = FocusNode();
   final ValueNotifier<double> _progress = ValueNotifier<double>(1);
   final Map<String, Uint8List> _thumbs = {};
+  final Map<String, ({String url, String message})> _errors = {};
+  final _takingPreview = <String>{};
+  final _previewRevision = <String, int>{};
+  final _previews = ValueNotifier<int>(0);
+  HeadlessBrowserSession? _shownSession;
+  int _navigationRequest = 0;
+  bool _canBack = false;
+  bool _canForward = false;
+  bool _compact = false;
+  int _scrollAnchor = 0;
   String? _selectedId;
   String? _shownId;
   String? _currentId;
@@ -160,6 +172,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     _address.dispose();
     _addressFocus.dispose();
     _progress.dispose();
+    _previews.dispose();
     super.dispose();
   }
 
@@ -173,7 +186,10 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
       final n = int.tryParse(id.replaceFirst('user::web', ''));
       if (n != null && n > _userTabSeq) _userTabSeq = n;
     }
-    final selected = saved.selected;
+    final preview = widget.previewPath;
+    final selected = preview == null
+        ? saved.selected
+        : browserSessionForPreview(preview);
     setState(() {
       _restored = true;
       if (selected != null &&
@@ -181,8 +197,13 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
         _selectedId = selected;
         _draftId = null;
         _shownId = null;
+      } else if (preview != null) {
+        _draftId = _newUserTabId();
       }
     });
+    if (preview != null && _draftId != null) {
+      _toast('这一步的浏览器会话已释放，无法查看实时页面');
+    }
   }
 
   void _scheduleSave() {
@@ -210,25 +231,37 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
 
   /// 恢复出来的标签首次被选中时才真正加载页面。
   void _reopenIfNeeded(String id) {
-    if (!id.startsWith('user::') || _reopening.contains(id)) return;
+    if (!id.startsWith('user::') ||
+        _reopening.contains(id) ||
+        _errors.containsKey(id)) {
+      return;
+    }
     if (_liveSession(id) != null) return;
     final url = _manager.lastUrlOf(id);
     if (url == null || url.isEmpty) return;
     _reopening.add(id);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
+        if (!mounted || _currentId != id || _liveSession(id) != null) return;
         await _manager.run(
           sessionId: id,
           kind: BrowserCallKind.observation,
           (s) => s.open(url),
         );
-      } on BrowserException {
-        // 打不开就留在占位页，用户可在地址栏重新输入。
+      } catch (e) {
+        _errors[id] = (url: url, message: _errorMessage(e));
       } finally {
         _reopening.remove(id);
         if (mounted) setState(() {});
       }
     });
+  }
+
+  String _errorMessage(Object e) {
+    if (e is! BrowserException) return '浏览器初始化失败，请重试';
+    if (e.kind == BrowserErrorKind.sessionLimit) return '没有可用的浏览器实例，请关闭其他标签后重试';
+    if (e.kind == BrowserErrorKind.navigationTimeout) return '网页加载超时，请检查网络后重试';
+    return e.message;
   }
 
   // ---------------------------------------------------------------- 状态
@@ -240,7 +273,8 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     return session;
   }
 
-  String? _urlOf(String id) => _liveSession(id)?.lastUrl ?? _manager.lastUrlOf(id);
+  String? _urlOf(String id) =>
+      _liveSession(id)?.lastUrl ?? _manager.lastUrlOf(id);
 
   String _titleOf(String id) {
     final title = _liveSession(id)?.lastTitle;
@@ -269,6 +303,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
   }
 
   _View? _resolve() {
+    if (!_restored) return null;
     final infos = _manager.sessionInfos;
     final draft = _draftId;
     String id;
@@ -276,7 +311,6 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     if (draft != null && !infos.any((i) => i.id == draft)) {
       id = draft;
     } else if (infos.isEmpty) {
-      if (!_restored) return null;
       _draftId = _newUserTabId();
       id = _draftId!;
     } else {
@@ -289,16 +323,21 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
       );
       id = info.id;
     }
-    final session = _liveSession(id);
-    if (info != null && session == null) _reopenIfNeeded(id);
-    if (_shownId != id) {
+    final live = _liveSession(id);
+    final session = live != null && live.isReady && !live.crashed ? live : null;
+    if (info != null && live == null) _reopenIfNeeded(id);
+    if (_shownId != id || _shownSession != session) {
       _shownId = id;
+      _shownSession = session;
+      _canBack = _canForward = _compact = false;
+      _scrollAnchor = 0;
       final text = _urlOf(id) ?? '';
       // 构建期间不能改 controller / notifier（会在 build 中触发重建）。
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
+        if (!mounted || _currentId != id || _shownSession != session) return;
         if (!_addressFocus.hasFocus) _address.text = text;
         _progress.value = 1;
+        if (session != null) unawaited(_syncNavigation(session));
       });
     }
     _currentId = id;
@@ -317,6 +356,40 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
 
   // ---------------------------------------------------------------- 操作
 
+  Future<void> _syncNavigation(HeadlessBrowserSession session) async {
+    if (!session.isReady || session.crashed) return;
+    final request = ++_navigationRequest;
+    try {
+      final flags = await Future.wait([
+        session.canGoBack(),
+        session.canGoForward(),
+      ]);
+      if (!mounted ||
+          _shownSession != session ||
+          request != _navigationRequest) {
+        return;
+      }
+      if (_canBack == flags.first && _canForward == flags.last) return;
+      setState(() {
+        _canBack = flags.first;
+        _canForward = flags.last;
+      });
+    } catch (_) {
+      // 切换标签时旧控制器可能已经释放。
+    }
+  }
+
+  void _onScroll(int y) {
+    if (_editing || _showTabs || MediaQuery.sizeOf(context).width >= 840) {
+      return;
+    }
+    final delta = y - _scrollAnchor;
+    if (y > 0 && delta.abs() < 64) return;
+    _scrollAnchor = y;
+    final compact = y > 100 && delta > 0;
+    if (_compact != compact) setState(() => _compact = compact);
+  }
+
   void _onAddressFocus() {
     final focused = _addressFocus.hasFocus;
     if (focused) {
@@ -331,6 +404,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
   }
 
   void _newTab() {
+    _addressFocus.unfocus();
     setState(() {
       _draftId = _newUserTabId();
       _selectedId = _draftId;
@@ -338,10 +412,13 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
       _showTabs = false;
       _address.clear();
     });
-    _addressFocus.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _draftId != null) _addressFocus.requestFocus();
+    });
   }
 
   void _select(String id) {
+    _addressFocus.unfocus();
     setState(() {
       if (id != _draftId) _draftId = null;
       _selectedId = id;
@@ -352,6 +429,8 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
 
   void _closeTab(String id) {
     _thumbs.remove(id);
+    _errors.remove(id);
+    _previewRevision.remove(id);
     if (id == _draftId) {
       setState(() => _draftId = null);
       return;
@@ -365,7 +444,11 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     if (_manager.ownershipOf(id) == SessionOwnership.agent) {
       _manager.userClaim(id);
     }
-    await action();
+    try {
+      await action();
+    } catch (_) {
+      if (mounted && _currentId == id) _toast('网页操作失败，请重新加载');
+    }
   }
 
   Future<void> _go(String id, String input) async {
@@ -376,6 +459,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
       _manager.userClaim(id);
     }
     final fresh = _draftId == id;
+    if (_errors.containsKey(id)) setState(() => _errors.remove(id));
     try {
       final run = _manager.run(
         sessionId: id,
@@ -393,8 +477,20 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
         });
       }
       await run;
-    } on BrowserException catch (e) {
-      _toast(e.message);
+      if (mounted && _currentId == id) {
+        final session = _liveSession(id);
+        if (session != null) unawaited(_syncNavigation(session));
+        setState(() {});
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final message = _errorMessage(e);
+      if (_liveSession(id)?.isReady == true &&
+          _liveSession(id)?.crashed == false) {
+        _toast(message);
+      } else {
+        setState(() => _errors[id] = (url: url, message: message));
+      }
     }
   }
 
@@ -420,26 +516,43 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     return 'https://www.bing.com/search?q=${Uri.encodeQueryComponent(input)}';
   }
 
-  Future<void> _openTabs() async {
+  void _openTabs() {
     _addressFocus.unfocus();
-    final id = _currentId;
-    final current = _liveSession(id);
-    if (id != null && current != null) {
-      final bytes = await current.thumbnail(width: 480);
-      if (bytes != null) _thumbs[id] = bytes;
-    }
-    if (!mounted) return;
     setState(() => _showTabs = true);
-    // 其它存活标签的缩略图异步补上（不可见的 WebView 可能截不到，回退字母占位）。
+    final id = _currentId;
+    if (id != null) unawaited(_capturePreview(id));
+    unawaited(_fillPreviews(id));
+  }
+
+  Future<void> _fillPreviews(String? id) async {
     for (final info in _manager.sessionInfos) {
-      if (info.id == id) continue;
-      final s = _liveSession(info.id);
-      if (s == null) continue;
-      unawaited(
-        s.thumbnail(width: 480).then((bytes) {
-          if (bytes != null && mounted) setState(() => _thumbs[info.id] = bytes);
-        }),
-      );
+      if (!mounted || !_showTabs) return;
+      if (info.id != id && !_thumbs.containsKey(info.id)) {
+        await _capturePreview(info.id);
+      }
+    }
+  }
+
+  Future<void> _capturePreview(String id) async {
+    final session = _liveSession(id);
+    if (session == null || !_takingPreview.add(id)) return;
+    final revision = _previewRevision[id];
+    try {
+      final bytes = await session.thumbnail(width: 480);
+      if (!mounted ||
+          !_showTabs ||
+          bytes == null ||
+          bytes.isEmpty ||
+          _liveSession(id) != session ||
+          revision != _previewRevision[id]) {
+        return;
+      }
+      _thumbs.remove(id);
+      _thumbs[id] = bytes;
+      if (_thumbs.length > 24) _thumbs.remove(_thumbs.keys.first);
+      _previews.value++;
+    } finally {
+      _takingPreview.remove(id);
     }
   }
 
@@ -453,8 +566,8 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
       return;
     }
     final id = _currentId;
-    final s = _liveSession(id);
-    if (id != null && s != null && await s.canGoBack()) {
+    final s = _shownSession;
+    if (id != null && s != null && _canBack) {
       await _userAction(id, s.goBack);
       return;
     }
@@ -477,6 +590,8 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     final agentTab = !v.id.startsWith('user::');
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       showDragHandle: true,
       builder: (sheet) {
         void act(VoidCallback f) {
@@ -488,7 +603,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
             bookmarkUrl != null &&
             BrowserLibrary.instance.isBookmarked(bookmarkUrl);
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
             child: Wrap(
               spacing: 4,
@@ -497,7 +612,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                 _MenuTile(
                   icon: LucideIcons.arrowRight,
                   label: '前进',
-                  onTap: s == null
+                  onTap: s == null || !_canForward
                       ? null
                       : () => act(() => _userAction(v.id, s.goForward)),
                 ),
@@ -590,10 +705,14 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([_manager, BrowserLibrary.instance]),
+      listenable: _manager,
       builder: (context, _) {
         final v = _resolve();
-        if (v == null) return const Scaffold(body: SizedBox.shrink());
+        if (v == null) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
         final wide = MediaQuery.sizeOf(context).width >= 840;
         return PopScope(
           canPop: _exiting,
@@ -608,26 +727,73 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
 
   Widget _content(_View v) {
     final s = v.session;
-    if (s != null) {
-      return CoDriveWebView(
-        key: ValueKey(v.id),
-        session: s,
-        onProgress: (p) => _progress.value = p,
-        onTitleChanged: (_) {
-          if (mounted) setState(() {});
-        },
-        onUrlChanged: (url) {
-          if (!_addressFocus.hasFocus && _address.text != url) {
-            _address.text = url;
-          }
-          _scheduleSave();
-          if (mounted) setState(() {});
-        },
+    final error = _errors[v.id];
+    final live = _liveSession(v.id);
+    if (error != null || live?.crashed == true) {
+      final retry = error?.url ?? _urlOf(v.id);
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(LucideIcons.cloudOff, size: 40),
+              const SizedBox(height: 12),
+              Text(error?.message ?? '网页进程已停止', textAlign: TextAlign.center),
+              if (retry != null) ...[
+                const SizedBox(height: 16),
+                FilledButton.tonal(
+                  onPressed: () => _go(v.id, retry),
+                  child: const Text('重新加载'),
+                ),
+              ],
+            ],
+          ),
+        ),
       );
+    }
+    if (s != null) {
+      return Listener(
+        onPointerDown: (_) {
+          if (_manager.ownershipOf(v.id) == SessionOwnership.agent) {
+            _manager.userClaim(v.id);
+          }
+        },
+        child: CoDriveWebView(
+          key: ObjectKey(s),
+          session: s,
+          isUserControlled: v.info?.ownership != SessionOwnership.agent,
+          onScroll: _onScroll,
+          onNavigationChanged: () => _syncNavigation(s),
+          onProgress: (p) => _progress.value = p,
+          onTitleChanged: (_) {
+            if (mounted &&
+                (_showTabs || MediaQuery.sizeOf(context).width >= 840)) {
+              setState(() {});
+            }
+          },
+          onUrlChanged: (url) {
+            _previewRevision[v.id] = (_previewRevision[v.id] ?? 0) + 1;
+            _thumbs.remove(v.id);
+            unawaited(_syncNavigation(s));
+            if (!_addressFocus.hasFocus && _address.text != url) {
+              _address.text = url;
+            }
+            _scheduleSave();
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    }
+    if (live != null) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
     final url = _manager.lastUrlOf(v.id);
     if (url == null || url.isEmpty) {
-      return BrowserStartPage(onOpen: (u) => _go(v.id, u));
+      return BrowserStartPage(
+        onOpen: (u) => _go(v.id, u),
+        onSearch: _addressFocus.requestFocus,
+      );
     }
     if (v.id.startsWith('user::')) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
@@ -641,27 +807,31 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     final userTab = v.id.startsWith('user::');
     if (userTab && info.ownership == SessionOwnership.user) return null;
     final note = info.handOffNote;
-    final (IconData icon, String label, String action, VoidCallback onTap) =
-        switch (info.ownership) {
-          SessionOwnership.agent => (
-            LucideIcons.bot,
-            '智能体正在操作此标签',
-            '接管',
-            () => _manager.userClaim(v.id),
-          ),
-          SessionOwnership.delegatedToUser => (
-            LucideIcons.hand,
-            note == null || note.isEmpty ? '智能体请你接手处理' : '智能体请你处理：$note',
-            '交回给智能体',
-            () => _manager.takeOver(v.id),
-          ),
-          SessionOwnership.user => (
-            LucideIcons.user,
-            '你已接管，智能体已暂停',
-            '交回给智能体',
-            () => _manager.takeOver(v.id),
-          ),
-        };
+    final (
+      IconData icon,
+      String label,
+      String action,
+      VoidCallback onTap,
+    ) = switch (info.ownership) {
+      SessionOwnership.agent => (
+        LucideIcons.bot,
+        '智能体正在操作此标签',
+        '接管',
+        () => _manager.userClaim(v.id),
+      ),
+      SessionOwnership.delegatedToUser => (
+        LucideIcons.hand,
+        note == null || note.isEmpty ? '智能体请你接手处理' : '智能体请你处理：$note',
+        '交回给智能体',
+        () => _manager.takeOver(v.id),
+      ),
+      SessionOwnership.user => (
+        LucideIcons.user,
+        '你已接管，智能体已暂停',
+        '交回给智能体',
+        () => _manager.takeOver(v.id),
+      ),
+    };
     final cs = Theme.of(context).colorScheme;
     return _Glass(
       radius: 16,
@@ -701,11 +871,18 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
       textInputAction: TextInputAction.go,
       autocorrect: false,
       style: theme.textTheme.bodyMedium,
-      decoration: const InputDecoration(
+      decoration: InputDecoration(
         isDense: true,
         border: InputBorder.none,
         hintText: '搜索或输入网址',
-        contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        suffixIcon: _editing
+            ? IconButton(
+                tooltip: '清空',
+                icon: const Icon(LucideIcons.circleX, size: 16),
+                onPressed: _address.clear,
+              )
+            : null,
       ),
       onSubmitted: (value) => _go(v.id, value),
     );
@@ -725,34 +902,37 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                 behavior: HitTestBehavior.opaque,
                 onTap: _addressFocus.requestFocus,
                 child: Container(
-                    color: cs.surfaceContainerHighest,
-                    padding: const EdgeInsets.symmetric(horizontal: 40),
-                    alignment: Alignment.center,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (display.isNotEmpty)
-                          Icon(
-                            secure ? LucideIcons.lock : LucideIcons.globe,
-                            size: 13,
-                            color: cs.onSurface.withValues(alpha: 0.55),
-                          ),
-                        if (display.isNotEmpty) const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            display.isEmpty ? '搜索或输入网址' : display,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: display.isEmpty
-                                  ? cs.onSurface.withValues(alpha: 0.5)
-                                  : null,
-                            ),
+                  color: cs.surfaceContainerHighest,
+                  padding: EdgeInsets.only(
+                    left: 12,
+                    right: s == null ? 12 : 40,
+                  ),
+                  alignment: Alignment.center,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (display.isNotEmpty)
+                        Icon(
+                          secure ? LucideIcons.lock : LucideIcons.globe,
+                          size: 13,
+                          color: cs.onSurface.withValues(alpha: 0.55),
+                        ),
+                      if (display.isNotEmpty) const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          display.isEmpty ? '搜索或输入网址' : display,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: display.isEmpty
+                                ? cs.onSurface.withValues(alpha: 0.5)
+                                : null,
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
+                ),
               ),
             ),
           if (!_editing && s != null)
@@ -760,11 +940,26 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
               right: 0,
               top: 0,
               bottom: 0,
-              child: IconButton(
-                tooltip: '刷新',
-                iconSize: 16,
-                icon: const Icon(LucideIcons.rotateCw),
-                onPressed: () => _userAction(v.id, s.reload),
+              child: ValueListenableBuilder<double>(
+                valueListenable: _progress,
+                builder: (context, progress, _) => IconButton(
+                  tooltip: progress < 1 ? '停止加载' : '刷新',
+                  iconSize: 16,
+                  icon: Icon(
+                    progress < 1 ? LucideIcons.x : LucideIcons.rotateCw,
+                  ),
+                  onPressed: () => _userAction(
+                    v.id,
+                    progress < 1
+                        ? () async {
+                            await s.stopLoading();
+                            if (mounted && _shownSession == s) {
+                              _progress.value = 1;
+                            }
+                          }
+                        : s.reload,
+                  ),
+                ),
               ),
             ),
           Positioned(
@@ -791,7 +986,8 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     final s = v.session;
     final bottomSafe = MediaQuery.paddingOf(context).bottom;
     const dockHeight = 56.0;
-    final reserve = dockHeight + 16 + bottomSafe;
+    final compact = _compact && !_editing && !_showTabs && s != null;
+    final reserve = (compact ? 36 : dockHeight + 8) + bottomSafe;
     final status = _statusChip(v);
     return Scaffold(
       resizeToAvoidBottomInset: true,
@@ -802,22 +998,44 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
               bottom: false,
               child: Padding(
                 padding: EdgeInsets.only(bottom: reserve),
-                child: _content(v),
+                child: Column(
+                  children: [
+                    Expanded(child: _content(v)),
+                    if (status != null && !_showTabs)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: status,
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
-          if (status != null && !_showTabs)
+          if (compact)
             Positioned(
               left: 12,
               right: 12,
-              bottom: reserve + 4,
-              child: status,
+              bottom: bottomSafe,
+              child: InkWell(
+                onTap: () => setState(() => _compact = false),
+                child: SizedBox(
+                  height: 36,
+                  child: Center(
+                    child: Text(
+                      _hostOf(_urlOf(v.id)),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                  ),
+                ),
+              ),
             ),
-          if (!_showTabs)
+          if (!_showTabs && !compact)
             Positioned(
               left: 10,
               right: 10,
-              bottom: 8 + bottomSafe,
+              bottom: 4 + bottomSafe,
               child: _Glass(
                 radius: dockHeight / 2,
                 child: SizedBox(
@@ -827,7 +1045,10 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                     child: Row(
                       children: _editing
                           ? [
-                              Expanded(child: _addressPill(v, height: 42)),
+                              Expanded(
+                                key: const ValueKey('address'),
+                                child: _addressPill(v, height: 42),
+                              ),
                               TextButton(
                                 onPressed: _addressFocus.unfocus,
                                 child: const Text('取消'),
@@ -837,10 +1058,15 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                               _DockButton(
                                 tooltip: '后退',
                                 icon: LucideIcons.chevronLeft,
-                                onTap: s == null ? null : _handleBack,
+                                onTap: s == null || !_canBack
+                                    ? null
+                                    : () => _userAction(v.id, s.goBack),
                               ),
                               const SizedBox(width: 2),
-                              Expanded(child: _addressPill(v, height: 42)),
+                              Expanded(
+                                key: const ValueKey('address'),
+                                child: _addressPill(v, height: 42),
+                              ),
                               const SizedBox(width: 2),
                               _DockButton(
                                 tooltip: '标签页',
@@ -858,7 +1084,13 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                 ),
               ),
             ),
-          if (_showTabs) Positioned.fill(child: _tabSwitcher(v)),
+          if (_showTabs)
+            Positioned.fill(
+              child: ValueListenableBuilder(
+                valueListenable: _previews,
+                builder: (context, _, _) => _tabSwitcher(v),
+              ),
+            ),
         ],
       ),
     );
@@ -870,11 +1102,6 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     final status = _statusChip(v);
     final url = s?.lastUrl;
     final bookmarkUrl = url != null && url.startsWith('http') ? url : null;
-    final marked =
-        bookmarkUrl != null && BrowserLibrary.instance.isBookmarked(bookmarkUrl);
-    final downloading = BrowserLibrary.instance.downloads.any(
-      (d) => d.status == BrowserDownloadStatus.running,
-    );
     return Scaffold(
       body: SafeArea(
         child: Column(
@@ -925,7 +1152,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                     tooltip: '后退',
                     iconSize: 18,
                     icon: const Icon(LucideIcons.arrowLeft),
-                    onPressed: s == null
+                    onPressed: s == null || !_canBack
                         ? null
                         : () => _userAction(v.id, s.goBack),
                   ),
@@ -933,7 +1160,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                     tooltip: '前进',
                     iconSize: 18,
                     icon: const Icon(LucideIcons.arrowRight),
-                    onPressed: s == null
+                    onPressed: s == null || !_canForward
                         ? null
                         : () => _userAction(v.id, s.goForward),
                   ),
@@ -947,28 +1174,42 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  IconButton(
-                    tooltip: marked ? '取消收藏' : '收藏',
-                    iconSize: 18,
-                    icon: Icon(
-                      LucideIcons.star,
-                      color: marked ? Colors.amber : null,
-                    ),
-                    onPressed: bookmarkUrl == null
-                        ? null
-                        : () => BrowserLibrary.instance.toggleBookmark(
-                            bookmarkUrl,
-                            s?.lastTitle ?? '',
+                  ListenableBuilder(
+                    listenable: BrowserLibrary.instance,
+                    builder: (context, _) {
+                      final marked =
+                          bookmarkUrl != null &&
+                          BrowserLibrary.instance.isBookmarked(bookmarkUrl);
+                      final downloading = BrowserLibrary.instance.isDownloading;
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: marked ? '取消收藏' : '收藏',
+                            iconSize: 18,
+                            icon: Icon(
+                              LucideIcons.star,
+                              color: marked ? Colors.amber : null,
+                            ),
+                            onPressed: bookmarkUrl == null
+                                ? null
+                                : () => BrowserLibrary.instance.toggleBookmark(
+                                    bookmarkUrl,
+                                    s?.lastTitle ?? '',
+                                  ),
                           ),
-                  ),
-                  IconButton(
-                    tooltip: '书签 / 历史 / 下载',
-                    iconSize: 18,
-                    icon: Badge(
-                      isLabelVisible: downloading,
-                      child: const Icon(LucideIcons.libraryBig),
-                    ),
-                    onPressed: () => _openLibrary(downloading ? 2 : 0),
+                          IconButton(
+                            tooltip: '书签 / 历史 / 下载',
+                            iconSize: 18,
+                            icon: Badge(
+                              isLabelVisible: downloading,
+                              child: const Icon(LucideIcons.libraryBig),
+                            ),
+                            onPressed: () => _openLibrary(downloading ? 2 : 0),
+                          ),
+                        ],
+                      );
+                    },
                   ),
                   IconButton(
                     tooltip: '更多',
@@ -1063,7 +1304,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
 
 // ------------------------------------------------------------------ 组件
 
-/// 磨砂玻璃底板（悬浮工具条/状态条）。
+/// 工具条和状态条的共用底板。
 class _Glass extends StatelessWidget {
   const _Glass({required this.child, this.radius = 28});
 
@@ -1087,18 +1328,13 @@ class _Glass extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: shape,
-        child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: cs.surface.withValues(alpha: 0.86),
-              borderRadius: shape,
-              border: Border.all(
-                color: cs.outlineVariant.withValues(alpha: 0.5),
-              ),
-            ),
-            child: child,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: cs.surface,
+            borderRadius: shape,
+            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.5)),
           ),
+          child: child,
         ),
       ),
     );
@@ -1106,12 +1342,7 @@ class _Glass extends StatelessWidget {
 }
 
 class _DockButton extends StatelessWidget {
-  const _DockButton({
-    required this.tooltip,
-    this.icon,
-    this.child,
-    this.onTap,
-  });
+  const _DockButton({required this.tooltip, this.icon, this.child, this.onTap});
 
   final String tooltip;
   final IconData? icon;
@@ -1140,8 +1371,8 @@ class _TabCount extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = IconTheme.of(context).color ??
-        Theme.of(context).colorScheme.onSurface;
+    final color =
+        IconTheme.of(context).color ?? Theme.of(context).colorScheme.onSurface;
     return Container(
       width: 22,
       height: 22,
