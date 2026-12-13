@@ -414,8 +414,7 @@ class BrowserSessionManager extends ChangeNotifier {
     );
   }
 
-  /// agent 把会话交给用户（登录/验证码/滑块等）：标记主导方并提醒
-  /// 用户去共驾页操作；不限制 agent 后续调用（宽松共驾）。
+  /// 交接后仅允许智能体观察，直到用户主动交回。
   void handOff(String? sessionId, {String? note, String? url}) {
     final entry = _existingEntry(sessionId);
     if (entry == null) return; // 从未用过的会话无可交接，不建幽灵条目。

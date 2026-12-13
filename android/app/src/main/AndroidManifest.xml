@@ -22,10 +22,13 @@
     <!-- Termux-B（设计文档 §10.5 方式 B）：RUN_COMMAND intent 代跑一键接入脚本。
          还需 Termux 端 allow-external-apps=true（UI 引导用户开启）。 -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+    <!-- WebView can navigate to user-supplied HTTP sites. Android applies this
+         flag app-wide; browser navigations still go through UrlPolicy. -->
     <application
         android:label="aetherlink_flutter"
         android:name=".AetherlinkApplication"
         android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true"
         android:requestLegacyExternalStorage="true">
         <activity
             android:name=".MainActivity"

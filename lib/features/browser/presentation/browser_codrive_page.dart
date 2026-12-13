@@ -3,21 +3,26 @@
 //   标签页用全屏卡片网格切换；
 // - 宽屏：顶部标签条 + 导航/地址/操作工具栏。
 // 实时渲染智能体正在用的同一个 WebView（headless 转可见 + keepAlive）。
-// 用户在智能体的标签上导航即接管（智能体暂停），点「交回给智能体」恢复。
+// 旁观不改变控制权。只有明确接管或智能体主动交接后才能操作同一页。
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_browser/aetherlink_browser.dart';
+import 'package:aetherlink_flutter/features/browser/application/browser_address_controller.dart';
+import 'package:aetherlink_flutter/features/browser/presentation/browser_address_panel.dart';
 import 'package:aetherlink_flutter/features/browser/presentation/browser_library_views.dart';
+import 'package:aetherlink_flutter/features/browser/presentation/browser_theme.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_library.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
+import 'package:aetherlink_flutter/shared/widgets/app_confirm_dialog.dart';
+import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 
 /// 用户标签持久化：`<应用支持目录>/browser/user_tabs.json`，
 /// 记录用户自己开的标签（id、URL）和最后选中的标签。智能体的标签
@@ -74,13 +79,24 @@ class _UserTabStore {
   }
 }
 
-class BrowserCoDrivePage extends StatefulWidget {
+class BrowserCoDrivePage extends StatelessWidget {
   const BrowserCoDrivePage({super.key, this.previewPath});
 
   final String? previewPath;
 
   @override
-  State<BrowserCoDrivePage> createState() => _BrowserCoDrivePageState();
+  Widget build(BuildContext context) => Theme(
+    data: browserTheme(Theme.of(context)),
+    child: _BrowserBody(previewPath: previewPath),
+  );
+}
+
+class _BrowserBody extends StatefulWidget {
+  const _BrowserBody({this.previewPath});
+  final String? previewPath;
+
+  @override
+  State<_BrowserBody> createState() => _BrowserCoDrivePageState();
 }
 
 /// 一个标签（会话条目或尚未打开页面的新标签）。
@@ -104,15 +120,20 @@ class _View {
   final BrowserSessionInfo? info;
   final HeadlessBrowserSession? session;
   final List<_TabItem> tabs;
+  bool get isWatching => info?.ownership == SessionOwnership.agent;
 }
 
-class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
+class _BrowserCoDrivePageState extends State<_BrowserBody> {
   final BrowserSessionManager _manager = sharedBrowserManager();
+  final _search = BrowserAddressController();
+  final _closing = <String>{};
   final TextEditingController _address = TextEditingController();
   final FocusNode _addressFocus = FocusNode();
   final ValueNotifier<double> _progress = ValueNotifier<double>(1);
   final Map<String, Uint8List> _thumbs = {};
   final Map<String, ({String url, String message})> _errors = {};
+  final _httpOptions = <String, Uri>{};
+  final _navigations = <String, Completer<void>>{};
   final _takingPreview = <String>{};
   final _previewRevision = <String, int>{};
   final _previews = ValueNotifier<int>(0);
@@ -125,6 +146,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
   String? _selectedId;
   String? _shownId;
   String? _currentId;
+  String? _homeId;
   bool _editing = false;
   bool _showTabs = false;
   bool _exiting = false;
@@ -179,6 +201,11 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
   // ---------------------------------------------------------------- 持久化
 
   Future<void> _restore() async {
+    try {
+      await _search.load();
+    } catch (_) {
+      // 偏好读取失败仍可使用默认搜索。
+    }
     final saved = await _UserTabStore.load();
     if (!mounted) return;
     for (final (id, url) in saved.tabs) {
@@ -202,7 +229,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
       }
     });
     if (preview != null && _draftId != null) {
-      _toast('这一步的浏览器会话已释放，无法查看实时页面');
+      AppToast.info(context, '这一步的浏览器会话已释放，无法查看实时页面');
     }
   }
 
@@ -242,14 +269,14 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     _reopening.add(id);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
-        if (!mounted || _currentId != id || _liveSession(id) != null) return;
-        await _manager.run(
-          sessionId: id,
-          kind: BrowserCallKind.observation,
-          (s) => s.open(url),
-        );
-      } catch (e) {
-        _errors[id] = (url: url, message: _errorMessage(e));
+        if (!mounted ||
+            _currentId != id ||
+            _liveSession(id) != null ||
+            _navigations.containsKey(id) ||
+            _homeId == id) {
+          return;
+        }
+        await _navigate(id, url);
       } finally {
         _reopening.remove(id);
         if (mounted) setState(() {});
@@ -295,16 +322,16 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     if (url == null || url.isEmpty || url == 'about:blank') return '';
     final uri = Uri.tryParse(url);
     if (uri == null) return url;
-    final q = uri.queryParameters['q'] ?? uri.queryParameters['wd'];
-    final isSearch =
-        uri.path.contains('search') || uri.host.contains('baidu.com');
-    if (q != null && q.isNotEmpty && isSearch) return q;
+    final q = BrowserAddressController.searchText(uri);
+    if (q != null && q.isNotEmpty) return q;
     return _hostOf(url);
   }
 
   _View? _resolve() {
     if (!_restored) return null;
-    final infos = _manager.sessionInfos;
+    final infos = _manager.sessionInfos
+        .where((i) => !_closing.contains(i.id))
+        .toList();
     final draft = _draftId;
     String id;
     BrowserSessionInfo? info;
@@ -323,15 +350,21 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
       );
       id = info.id;
     }
+    if (_homeId != id) _homeId = null;
     final live = _liveSession(id);
-    final session = live != null && live.isReady && !live.crashed ? live : null;
-    if (info != null && live == null) _reopenIfNeeded(id);
+    final home = _homeId == id;
+    final session = !home && live != null && live.isReady && !live.crashed
+        ? live
+        : null;
+    if (!home && info != null && live == null && !_showTabs) {
+      _reopenIfNeeded(id);
+    }
     if (_shownId != id || _shownSession != session) {
       _shownId = id;
       _shownSession = session;
       _canBack = _canForward = _compact = false;
       _scrollAnchor = 0;
-      final text = _urlOf(id) ?? '';
+      final text = home ? '' : _urlOf(id) ?? '';
       // 构建期间不能改 controller / notifier（会在 build 中触发重建）。
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || _currentId != id || _shownSession != session) return;
@@ -394,7 +427,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     final focused = _addressFocus.hasFocus;
     if (focused) {
       final id = _currentId;
-      _address.text = id == null ? '' : (_urlOf(id) ?? '');
+      _address.text = id == null || _homeId == id ? '' : (_urlOf(id) ?? '');
       _address.selection = TextSelection(
         baseOffset: 0,
         extentOffset: _address.text.length,
@@ -403,9 +436,27 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     if (focused != _editing) setState(() => _editing = focused);
   }
 
+  void _home(_View v) {
+    _addressFocus.unfocus();
+    if (v.id == _draftId || v.id == _homeId) return;
+    setState(() {
+      _selectedId = v.id;
+      _homeId = v.id;
+      _compact = false;
+      _shownId = null;
+      _address.clear();
+    });
+  }
+
+  void _leaveHome() => setState(() {
+    _homeId = null;
+    _shownId = null;
+  });
+
   void _newTab() {
     _addressFocus.unfocus();
     setState(() {
+      _homeId = null;
       _draftId = _newUserTabId();
       _selectedId = _draftId;
       _shownId = _draftId;
@@ -420,6 +471,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
   void _select(String id) {
     _addressFocus.unfocus();
     setState(() {
+      _homeId = null;
       if (id != _draftId) _draftId = null;
       _selectedId = id;
       _showTabs = false;
@@ -427,44 +479,138 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     _scheduleSave();
   }
 
-  void _closeTab(String id) {
-    _thumbs.remove(id);
-    _errors.remove(id);
-    _previewRevision.remove(id);
+  Future<void> _closeTab(String id) async {
+    if (_isWatching(id)) {
+      _explainPreview();
+      return;
+    }
     if (id == _draftId) {
+      _errors.remove(id);
+      _httpOptions.remove(id);
       setState(() => _draftId = null);
       return;
     }
-    if (_selectedId == id) _selectedId = null;
-    unawaited(_manager.closeSession(id));
+    await _closeSessions([id]);
   }
 
-  /// 用户亲自操作页面：智能体主导时自动接管（真暂停，避免双方抢页面）。
+  Future<void> _closePersonalTabs(_View v) async {
+    final ids = v.tabs
+        .where((t) => t.info != null && t.id.startsWith('user::'))
+        .map((t) => t.id)
+        .toList();
+    if (ids.isEmpty) return;
+    final confirmed = await showAppConfirmDialog(
+      context,
+      title: '关闭 ${ids.length} 个个人标签？',
+      message: '智能体标签不受影响。撤销只能恢复网址，不能恢复表单内容。',
+      confirmLabel: '关闭',
+    );
+    if (mounted && confirmed) await _closeSessions(ids);
+  }
+
+  Future<void> _closeSessions(List<String> ids) async {
+    final closing = ids.where(_closing.add).toList();
+    if (closing.isEmpty) return;
+    final previous = _currentId;
+    final urls = <String, String>{};
+    for (final id in closing) {
+      _navigations.remove(id)?.complete();
+      final url = _urlOf(id);
+      if (id.startsWith('user::') && url != null && url.startsWith('http')) {
+        urls[id] = url;
+      }
+      _thumbs.remove(id);
+      _errors.remove(id);
+      _httpOptions.remove(id);
+      _previewRevision.remove(id);
+    }
+    setState(() {
+      if (closing.contains(_homeId)) _homeId = null;
+      if (closing.contains(_selectedId)) _selectedId = null;
+    });
+    try {
+      await Future.wait(closing.map(_manager.closeSession));
+    } catch (_) {
+      if (mounted) AppToast.error(context, '部分标签未能关闭');
+      return;
+    } finally {
+      _closing.removeAll(closing);
+      if (mounted) setState(() {});
+    }
+    if (!mounted || urls.isEmpty) return;
+    AppToast.info(
+      context,
+      '已关闭 ${closing.length} 个标签',
+      duration: const Duration(seconds: 4),
+      action: AppToastAction(
+        label: '撤销',
+        onPressed: () {
+          if (!mounted) return;
+          String? restore;
+          for (final entry in urls.entries) {
+            final id = _newUserTabId();
+            _manager.restoreUserSession(id, entry.value);
+            if (entry.key == previous) restore = id;
+          }
+          if (restore != null) _select(restore);
+          _scheduleSave();
+        },
+      ),
+    );
+  }
+
+  bool _isWatching(String id) =>
+      !id.startsWith('user::') &&
+      _manager.ownershipOf(id) == SessionOwnership.agent;
+
+  void _explainPreview() => AppToast.info(context, '正在旁观，操作网页请先点「接管」');
+
   Future<void> _userAction(String id, Future<void> Function() action) async {
-    if (_manager.ownershipOf(id) == SessionOwnership.agent) {
-      _manager.userClaim(id);
+    if (_isWatching(id)) {
+      _explainPreview();
+      return;
     }
     try {
       await action();
     } catch (_) {
-      if (mounted && _currentId == id) _toast('网页操作失败，请重新加载');
+      if (mounted && _currentId == id) AppToast.error(context, '网页操作失败，请重新加载');
     }
   }
 
   Future<void> _go(String id, String input) async {
-    final url = _normalizeAddress(input);
+    final url = _search.resolve(input);
     if (url == null) return;
     _addressFocus.unfocus();
-    if (_manager.ownershipOf(id) == SessionOwnership.agent) {
-      _manager.userClaim(id);
+    final fromHome = _homeId == id;
+    if (fromHome) _leaveHome();
+    if (_isWatching(id) || (fromHome && !id.startsWith('user::'))) {
+      id = _newUserTabId();
+      setState(() => _draftId = id);
     }
+    _httpOptions.remove(id);
+    final option = BrowserAddressController.httpOption(input, url);
+    if (option != null && id.startsWith('user::')) _httpOptions[id] = option;
+    await _navigate(id, url);
+  }
+
+  Future<void> _navigate(String id, String url) async {
     final fresh = _draftId == id;
-    if (_errors.containsKey(id)) setState(() => _errors.remove(id));
+    final request = Completer<void>();
+    _navigations[id]?.complete();
+    _navigations[id] = request;
+    setState(() => _errors.remove(id));
     try {
-      final run = _manager.run(
+      final run = _manager.run<void>(
         sessionId: id,
         kind: BrowserCallKind.observation,
-        (s) => s.open(url),
+        (s) async {
+          if (request.isCompleted) return;
+          if (s is HeadlessBrowserSession && id.startsWith('user::')) {
+            await s.open(url, superseded: request.future);
+          } else {
+            await s.open(url);
+          }
+        },
       );
       if (fresh) {
         // 新标签：条目在 run 时才建，建好后标记为用户主导（不被回收、
@@ -477,43 +623,79 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
         });
       }
       await run;
+      if (request.isCompleted) return;
+      _httpOptions.remove(id);
       if (mounted && _currentId == id) {
         final session = _liveSession(id);
         if (session != null) unawaited(_syncNavigation(session));
-        setState(() {});
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request.isCompleted) return;
       final message = _errorMessage(e);
-      if (_liveSession(id)?.isReady == true &&
+      final failure = _liveSession(id)?.loadFailure;
+      if (failure != null &&
+          e is BrowserException &&
+          e.message == failure.message) {
+        return;
+      }
+      if (failure == null &&
+          _liveSession(id)?.isReady == true &&
           _liveSession(id)?.crashed == false) {
-        _toast(message);
+        if (_currentId == id) AppToast.error(context, message);
       } else {
-        setState(() => _errors[id] = (url: url, message: message));
+        _errors[id] = (url: url, message: message);
+      }
+    } finally {
+      if (_navigations[id] == request) {
+        _navigations.remove(id);
+        if (mounted && _currentId == id) setState(() {});
       }
     }
   }
 
-  void _toast(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+  Future<void> _tryHttp(String id, Uri target) async {
+    final confirmed = await showAppConfirmDialog(
+      context,
+      title: '使用未加密连接？',
+      message: '将使用 HTTP 打开 ${target.host}。传输内容可能被查看或修改，请勿输入密码、银行卡号等敏感信息。',
+      confirmLabel: '使用 HTTP',
+    );
+    if (mounted &&
+        confirmed &&
+        _currentId == id &&
+        _httpOptions[id] == target) {
+      await _go(id, target.toString());
+    }
   }
 
-  /// 地址栏输入：像网址就补 https://，否则走搜索。
-  static String? _normalizeAddress(String raw) {
-    final input = raw.trim();
-    if (input.isEmpty) return null;
-    final uri = Uri.tryParse(input);
-    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
-      return input;
-    }
-    final looksLikeHost =
-        !input.contains(' ') &&
-        RegExp(r'^[\w-]+(\.[\w-]+)+(:\d+)?(/.*)?$').hasMatch(input);
-    if (looksLikeHost) return 'https://$input';
-    return 'https://www.bing.com/search?q=${Uri.encodeQueryComponent(input)}';
+  Widget _viewport(_View v) {
+    final live = _liveSession(v.id);
+    final home = _homeId == v.id;
+    final failed = _errors.containsKey(v.id) || live?.failedUrl != null;
+    final session = live != null && live.isReady && !live.crashed ? live : null;
+    // keepAlive 只保留原生实例。卸载 Flutter 视图会断开控制器通道，
+    // 错误页和首页必须覆盖在原视图上，才能接收下一次导航回调。
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (session != null)
+          Offstage(offstage: home || failed, child: _webView(v, session)),
+        if (session == null || home || failed)
+          if (!home && failed && _navigations.containsKey(v.id))
+            const Center(child: CircularProgressIndicator(strokeWidth: 2))
+          else
+            _content(v),
+        if (_editing && !_showTabs)
+          BrowserAddressPanel(
+            controller: _search,
+            input: _address,
+            currentUrl: _homeId == v.id ? null : _urlOf(v.id),
+            isWatching: v.isWatching,
+            onDismiss: _addressFocus.unfocus,
+            onOpen: (input) => _go(v.id, input),
+          ),
+      ],
+    );
   }
 
   void _openTabs() {
@@ -565,9 +747,13 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
       _addressFocus.unfocus();
       return;
     }
+    if (_homeId != null && _homeId == _currentId) {
+      _leaveHome();
+      return;
+    }
     final id = _currentId;
     final s = _shownSession;
-    if (id != null && s != null && _canBack) {
+    if (id != null && !_isWatching(id) && s != null && _canBack) {
       await _userAction(id, s.goBack);
       return;
     }
@@ -580,6 +766,70 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
       initialTab: tab,
       onOpen: (url) => _go(_currentId ?? _newUserTabId(), url),
     );
+  }
+
+  Future<void> _chooseSearch() async {
+    final next = await showModalBottomSheet<BrowserSearchEngine>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheet) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              title: Text(
+                '默认搜索引擎',
+                style: Theme.of(
+                  sheet,
+                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+              ),
+            ),
+            for (final engine in BrowserSearchEngine.values)
+              ListTile(
+                title: Text(engine.label),
+                subtitle: Text(engine.host),
+                trailing: engine == _search.engine
+                    ? const Icon(LucideIcons.check)
+                    : null,
+                onTap: () => Navigator.pop(sheet, engine),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || next == null) return;
+    try {
+      await _search.select(next);
+      if (!mounted) return;
+      setState(() {});
+      if (_search.engine == next) {
+        AppToast.success(context, '默认搜索：${next.label}');
+      } else {
+        AppToast.error(context, '搜索设置保存失败');
+      }
+    } catch (_) {
+      if (mounted) AppToast.error(context, '搜索设置保存失败');
+    }
+  }
+
+  Future<void> _clearCache() async {
+    final confirmed = await showAppConfirmDialog(
+      context,
+      title: '清除网页缓存？',
+      message: '清除所有浏览器标签共享的网络资源缓存和图标缓存，不删除书签、浏览历史或 Cookie。',
+      confirmLabel: '清除',
+    );
+    if (!mounted || !confirmed) return;
+    try {
+      await HeadlessBrowserSession.clearCache();
+      if (!mounted) return;
+      setState(() => _thumbs.clear());
+      AppToast.success(context, '网页缓存已清除');
+    } catch (_) {
+      if (mounted) AppToast.error(context, '当前平台无法清除网页缓存');
+    }
   }
 
   void _showMenu(_View v) {
@@ -605,92 +855,148 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
         return SafeArea(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: Wrap(
-              spacing: 4,
-              runSpacing: 4,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _MenuTile(
-                  icon: LucideIcons.arrowRight,
-                  label: '前进',
-                  onTap: s == null || !_canForward
-                      ? null
-                      : () => act(() => _userAction(v.id, s.goForward)),
-                ),
-                _MenuTile(
-                  icon: LucideIcons.rotateCw,
-                  label: '刷新',
-                  onTap: s == null
-                      ? null
-                      : () => act(() => _userAction(v.id, s.reload)),
-                ),
-                _MenuTile(
-                  icon: LucideIcons.star,
-                  label: marked ? '取消收藏' : '收藏',
-                  highlighted: marked,
-                  onTap: bookmarkUrl == null
-                      ? null
-                      : () => act(
-                          () => BrowserLibrary.instance.toggleBookmark(
-                            bookmarkUrl,
-                            s?.lastTitle ?? '',
-                          ),
-                        ),
-                ),
-                _MenuTile(
-                  icon: LucideIcons.squarePlus,
-                  label: '新标签',
-                  onTap: () => act(_newTab),
-                ),
-                _MenuTile(
-                  icon: LucideIcons.bookMarked,
-                  label: '书签',
-                  onTap: () => act(() => _openLibrary(0)),
-                ),
-                _MenuTile(
-                  icon: LucideIcons.history,
-                  label: '历史',
-                  onTap: () => act(() => _openLibrary(1)),
-                ),
-                _MenuTile(
-                  icon: LucideIcons.download,
-                  label: '下载',
-                  onTap: () => act(() => _openLibrary(2)),
-                ),
-                _MenuTile(
-                  icon: LucideIcons.link,
-                  label: '复制链接',
-                  onTap: url == null || url.isEmpty
-                      ? null
-                      : () => act(() {
-                          Clipboard.setData(ClipboardData(text: url));
-                          _toast('链接已复制');
-                        }),
-                ),
-                if (info != null &&
-                    agentTab &&
-                    info.ownership == SessionOwnership.agent)
-                  _MenuTile(
-                    icon: LucideIcons.hand,
-                    label: '接管',
-                    onTap: () => act(() => _manager.userClaim(v.id)),
+                ListTile(
+                  leading: const Icon(LucideIcons.globe),
+                  title: Text(
+                    _homeId == v.id ? '首页' : _titleOf(v.id),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                if (info != null &&
-                    agentTab &&
-                    info.ownership != SessionOwnership.agent)
-                  _MenuTile(
-                    icon: LucideIcons.bot,
-                    label: '交回智能体',
-                    onTap: () => act(() => _manager.takeOver(v.id)),
+                  subtitle: Text(
+                    _homeId == v.id
+                        ? '内置浏览器'
+                        : v.isWatching
+                        ? '旁观中 · 网页操作需先接管'
+                        : _hostOf(url).isEmpty
+                        ? '内置浏览器'
+                        : _hostOf(url),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                _MenuTile(
-                  icon: LucideIcons.x,
-                  label: '关闭标签',
-                  onTap: () => act(() => _closeTab(v.id)),
                 ),
-                _MenuTile(
-                  icon: LucideIcons.logOut,
-                  label: '退出浏览器',
-                  onTap: () => act(_exit),
+                Wrap(
+                  runSpacing: 4,
+                  children: [
+                    _MenuTile(
+                      icon: LucideIcons.arrowRight,
+                      label: '前进',
+                      onTap: v.isWatching || s == null || !_canForward
+                          ? null
+                          : () => act(() => _userAction(v.id, s.goForward)),
+                    ),
+                    _MenuTile(
+                      icon: LucideIcons.rotateCw,
+                      label: '刷新',
+                      onTap: v.isWatching || s == null
+                          ? null
+                          : () => act(() => _userAction(v.id, s.reload)),
+                    ),
+                    _MenuTile(
+                      icon: LucideIcons.star,
+                      label: marked ? '取消收藏' : '收藏',
+                      highlighted: marked,
+                      onTap: bookmarkUrl == null
+                          ? null
+                          : () => act(
+                              () => BrowserLibrary.instance.toggleBookmark(
+                                bookmarkUrl,
+                                s?.lastTitle ?? '',
+                              ),
+                            ),
+                    ),
+                    _MenuTile(
+                      icon: LucideIcons.squarePlus,
+                      label: '新标签',
+                      onTap: () => act(_newTab),
+                    ),
+                    _MenuTile(
+                      icon: LucideIcons.bookMarked,
+                      label: '书签',
+                      onTap: () => act(() => _openLibrary(0)),
+                    ),
+                    _MenuTile(
+                      icon: LucideIcons.history,
+                      label: '历史',
+                      onTap: () => act(() => _openLibrary(1)),
+                    ),
+                    _MenuTile(
+                      icon: LucideIcons.download,
+                      label: '下载',
+                      onTap: () => act(() => _openLibrary(2)),
+                    ),
+                    _MenuTile(
+                      icon: LucideIcons.link,
+                      label: '复制链接',
+                      onTap: url == null || url.isEmpty
+                          ? null
+                          : () => act(
+                              () =>
+                                  AppToast.copy(context, url, message: '链接已复制'),
+                            ),
+                    ),
+                  ],
+                ),
+                const Divider(),
+                if (info != null && agentTab && _homeId != v.id)
+                  ListTile(
+                    leading: Icon(
+                      v.isWatching ? LucideIcons.hand : LucideIcons.bot,
+                    ),
+                    title: Text(v.isWatching ? '接管' : '交回给智能体'),
+                    onTap: () => act(
+                      () => v.isWatching
+                          ? _manager.userClaim(v.id)
+                          : _manager.takeOver(v.id),
+                    ),
+                  ),
+                if (Platform.isAndroid || Platform.isIOS)
+                  ListTile(
+                    leading: const Icon(LucideIcons.monitor),
+                    title: const Text('请求桌面网站'),
+                    trailing: s?.isDesktopMode == true
+                        ? const Icon(LucideIcons.check)
+                        : null,
+                    enabled: s != null && !v.isWatching,
+                    onTap: s == null || v.isWatching
+                        ? null
+                        : () =>
+                              act(() => _userAction(v.id, s.toggleDesktopMode)),
+                  ),
+                ListTile(
+                  leading: const Icon(LucideIcons.search),
+                  title: const Text('默认搜索引擎'),
+                  trailing: Text(_search.engine.label),
+                  onTap: () => act(_chooseSearch),
+                ),
+                ListTile(
+                  leading: const Icon(LucideIcons.trash2),
+                  title: const Text('清除网页缓存'),
+                  onTap: () => act(_clearCache),
+                ),
+                const Divider(),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextButton.icon(
+                        icon: const Icon(LucideIcons.x, size: 18),
+                        label: const Text('关闭标签'),
+                        onPressed: v.isWatching
+                            ? null
+                            : () => act(() => _closeTab(v.id)),
+                      ),
+                    ),
+                    Expanded(
+                      child: TextButton.icon(
+                        icon: const Icon(LucideIcons.logOut, size: 18),
+                        label: const Text('退出浏览器'),
+                        onPressed: () => act(_exit),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -726,62 +1032,65 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
   }
 
   Widget _content(_View v) {
-    final s = v.session;
+    if (_homeId == v.id || v.id == _draftId && !_errors.containsKey(v.id)) {
+      return _startPage(v);
+    }
     final error = _errors[v.id];
     final live = _liveSession(v.id);
-    if (error != null || live?.crashed == true) {
-      final retry = error?.url ?? _urlOf(v.id);
+    if (error != null || live?.crashed == true || live?.failedUrl != null) {
+      final retry = error?.url ?? live?.failedUrl ?? _urlOf(v.id);
+      final failure = live?.loadFailure;
+      final option = _httpOptions[v.id];
+      final failed = Uri.tryParse(live?.failedUrl ?? '');
+      final isTlsError =
+          failure == BrowserLoadFailure.certificate ||
+          failure == BrowserLoadFailure.tls;
       return Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(LucideIcons.cloudOff, size: 40),
+              Icon(
+                isTlsError ? LucideIcons.shieldAlert : LucideIcons.cloudOff,
+                size: 40,
+              ),
               const SizedBox(height: 12),
-              Text(error?.message ?? '网页进程已停止', textAlign: TextAlign.center),
+              Text(
+                error?.message ??
+                    (live?.crashed == true
+                        ? '网页进程已停止'
+                        : failure?.message ?? '网页加载失败'),
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              if (retry != null)
+                Text(
+                  _hostOf(retry),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               if (retry != null) ...[
                 const SizedBox(height: 16),
                 FilledButton.tonal(
                   onPressed: () => _go(v.id, retry),
-                  child: const Text('重新加载'),
+                  child: Text(v.isWatching ? '在新标签打开' : '重新加载'),
                 ),
+                if (failure == BrowserLoadFailure.connection &&
+                    option != null &&
+                    failed != null &&
+                    failed.scheme == 'https' &&
+                    option.host == failed.host &&
+                    !failed.hasPort &&
+                    (failed.path.isEmpty || failed.path == '/') &&
+                    !failed.hasQuery)
+                  TextButton(
+                    onPressed: () => _tryHttp(v.id, option),
+                    child: const Text('尝试 HTTP（不安全）'),
+                  ),
               ],
             ],
           ),
-        ),
-      );
-    }
-    if (s != null) {
-      return Listener(
-        onPointerDown: (_) {
-          if (_manager.ownershipOf(v.id) == SessionOwnership.agent) {
-            _manager.userClaim(v.id);
-          }
-        },
-        child: CoDriveWebView(
-          key: ObjectKey(s),
-          session: s,
-          isUserControlled: v.info?.ownership != SessionOwnership.agent,
-          onScroll: _onScroll,
-          onNavigationChanged: () => _syncNavigation(s),
-          onProgress: (p) => _progress.value = p,
-          onTitleChanged: (_) {
-            if (mounted &&
-                (_showTabs || MediaQuery.sizeOf(context).width >= 840)) {
-              setState(() {});
-            }
-          },
-          onUrlChanged: (url) {
-            _previewRevision[v.id] = (_previewRevision[v.id] ?? 0) + 1;
-            _thumbs.remove(v.id);
-            unawaited(_syncNavigation(s));
-            if (!_addressFocus.hasFocus && _address.text != url) {
-              _address.text = url;
-            }
-            _scheduleSave();
-            if (mounted) setState(() {});
-          },
         ),
       );
     }
@@ -790,10 +1099,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     }
     final url = _manager.lastUrlOf(v.id);
     if (url == null || url.isEmpty) {
-      return BrowserStartPage(
-        onOpen: (u) => _go(v.id, u),
-        onSearch: _addressFocus.requestFocus,
-      );
+      return _startPage(v);
     }
     if (v.id.startsWith('user::')) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
@@ -801,7 +1107,45 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     return const _ReleasedPlaceholder();
   }
 
+  Widget _webView(_View v, HeadlessBrowserSession s) {
+    return CoDriveWebView(
+      key: ObjectKey(s),
+      session: s,
+      isUserControlled: !v.isWatching,
+      onPreviewTap: _explainPreview,
+      onNavigationBlocked: (message) => AppToast.warning(context, message),
+      onScroll: _onScroll,
+      onNavigationChanged: () => _syncNavigation(s),
+      onProgress: (p) => _progress.value = p,
+      onTitleChanged: (_) {
+        if (mounted && (_showTabs || MediaQuery.sizeOf(context).width >= 840)) {
+          setState(() {});
+        }
+      },
+      onUrlChanged: (url) {
+        _previewRevision[v.id] = (_previewRevision[v.id] ?? 0) + 1;
+        _thumbs.remove(v.id);
+        unawaited(_syncNavigation(s));
+        if (_homeId != v.id &&
+            !_addressFocus.hasFocus &&
+            _address.text != url) {
+          _address.text = url;
+        }
+        _scheduleSave();
+        if (mounted) setState(() {});
+      },
+    );
+  }
+
+  Widget _startPage(_View v) => BrowserStartPage(
+    onOpen: (u) => _go(v.id, u),
+    onSearch: _addressFocus.requestFocus,
+    engine: _search.engine.label,
+    onLibrary: _openLibrary,
+  );
+
   Widget? _statusChip(_View v) {
+    if (_homeId == v.id) return null;
     final info = v.info;
     if (info == null) return null;
     final userTab = v.id.startsWith('user::');
@@ -815,7 +1159,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     ) = switch (info.ownership) {
       SessionOwnership.agent => (
         LucideIcons.bot,
-        '智能体正在操作此标签',
+        '旁观中 · 智能体可继续操作',
         '接管',
         () => _manager.userClaim(v.id),
       ),
@@ -833,10 +1177,11 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
       ),
     };
     final cs = Theme.of(context).colorScheme;
-    return _Glass(
-      radius: 16,
+    return Material(
+      color: v.isWatching ? cs.surfaceContainerHigh : cs.secondaryContainer,
+      borderRadius: BorderRadius.circular(20),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+        padding: const EdgeInsets.fromLTRB(12, 0, 4, 0),
         child: Row(
           children: [
             Icon(icon, size: 16, color: cs.primary),
@@ -846,10 +1191,16 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                 label,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall,
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: cs.onSurface),
               ),
             ),
-            TextButton(onPressed: onTap, child: Text(action)),
+            TextButton(
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+              onPressed: onTap,
+              child: Text(action),
+            ),
           ],
         ),
       ),
@@ -861,9 +1212,21 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final s = v.session;
-    final url = _urlOf(v.id);
-    final secure = url != null && url.startsWith('https://');
+    final url = _homeId == v.id ? null : _urlOf(v.id);
+    final scheme = Uri.tryParse(url ?? '')?.scheme;
+    final insecure = scheme == 'http';
+    final secure =
+        scheme == 'https' &&
+        s != null &&
+        s.failedUrl == null &&
+        !_errors.containsKey(v.id);
     final display = _displayOf(url);
+    final showReload =
+        !_editing &&
+        s != null &&
+        !insecure &&
+        !v.isWatching &&
+        MediaQuery.sizeOf(context).width >= 380;
     final field = TextField(
       controller: _address,
       focusNode: _addressFocus,
@@ -875,6 +1238,9 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
         isDense: true,
         border: InputBorder.none,
         hintText: '搜索或输入网址',
+        hintStyle: theme.textTheme.bodyMedium?.copyWith(
+          color: cs.onSurfaceVariant,
+        ),
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         suffixIcon: _editing
             ? IconButton(
@@ -905,17 +1271,35 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                   color: cs.surfaceContainerHighest,
                   padding: EdgeInsets.only(
                     left: 12,
-                    right: s == null ? 12 : 40,
+                    right: showReload ? 40 : 12,
                   ),
                   alignment: Alignment.center,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (display.isNotEmpty)
+                      if (insecure)
+                        Tooltip(
+                          message: 'HTTP 连接未加密，请勿输入敏感信息',
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(LucideIcons.triangleAlert, size: 14),
+                              const SizedBox(width: 3),
+                              Text(
+                                '不安全',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: cs.onSurface,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else if (display.isNotEmpty)
                         Icon(
                           secure ? LucideIcons.lock : LucideIcons.globe,
                           size: 13,
-                          color: cs.onSurface.withValues(alpha: 0.55),
+                          color: cs.onSurfaceVariant,
                         ),
                       if (display.isNotEmpty) const SizedBox(width: 6),
                       Flexible(
@@ -925,8 +1309,8 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: display.isEmpty
-                                ? cs.onSurface.withValues(alpha: 0.5)
-                                : null,
+                                ? cs.onSurfaceVariant
+                                : cs.onSurface,
                           ),
                         ),
                       ),
@@ -935,7 +1319,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                 ),
               ),
             ),
-          if (!_editing && s != null)
+          if (showReload)
             Positioned(
               right: 0,
               top: 0,
@@ -1000,7 +1384,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                 padding: EdgeInsets.only(bottom: reserve),
                 child: Column(
                   children: [
-                    Expanded(child: _content(v)),
+                    Expanded(child: _viewport(v)),
                     if (status != null && !_showTabs)
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -1016,18 +1400,41 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
               left: 12,
               right: 12,
               bottom: bottomSafe,
-              child: InkWell(
-                onTap: () => setState(() => _compact = false),
-                child: SizedBox(
-                  height: 36,
-                  child: Center(
-                    child: Text(
-                      _hostOf(_urlOf(v.id)),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelMedium,
+              child: TweenAnimationBuilder<double>(
+                duration: const Duration(milliseconds: 170),
+                tween: Tween(begin: 0, end: 1),
+                builder: (_, value, child) =>
+                    Opacity(opacity: value, child: child),
+                child: Row(
+                  children: [
+                    IconButton(
+                      tooltip: '首页',
+                      icon: const Icon(LucideIcons.house, size: 18),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 44,
+                        height: 36,
+                      ),
+                      onPressed: () => _home(v),
                     ),
-                  ),
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setState(() => _compact = false),
+                        child: SizedBox(
+                          height: 36,
+                          child: Center(
+                            child: Text(
+                              '${Uri.tryParse(_urlOf(v.id) ?? '')?.scheme == 'http' ? '不安全 · ' : ''}${_hostOf(_urlOf(v.id))}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelMedium,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 44),
+                  ],
                 ),
               ),
             ),
@@ -1036,49 +1443,73 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
               left: 10,
               right: 10,
               bottom: 4 + bottomSafe,
-              child: _Glass(
-                radius: dockHeight / 2,
-                child: SizedBox(
-                  height: dockHeight,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    child: Row(
-                      children: _editing
-                          ? [
-                              Expanded(
-                                key: const ValueKey('address'),
-                                child: _addressPill(v, height: 42),
-                              ),
-                              TextButton(
-                                onPressed: _addressFocus.unfocus,
-                                child: const Text('取消'),
-                              ),
-                            ]
-                          : [
-                              _DockButton(
-                                tooltip: '后退',
-                                icon: LucideIcons.chevronLeft,
-                                onTap: s == null || !_canBack
-                                    ? null
-                                    : () => _userAction(v.id, s.goBack),
-                              ),
-                              const SizedBox(width: 2),
-                              Expanded(
-                                key: const ValueKey('address'),
-                                child: _addressPill(v, height: 42),
-                              ),
-                              const SizedBox(width: 2),
-                              _DockButton(
-                                tooltip: '标签页',
-                                onTap: _openTabs,
-                                child: _TabCount(count: v.tabs.length),
-                              ),
-                              _DockButton(
-                                tooltip: '更多',
-                                icon: LucideIcons.ellipsis,
-                                onTap: () => _showMenu(v),
-                              ),
-                            ],
+              child: TweenAnimationBuilder<double>(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                tween: Tween(begin: 0, end: 1),
+                builder: (_, value, child) => Transform.translate(
+                  offset: Offset(0, 12 * (1 - value)),
+                  child: child,
+                ),
+                child: _Glass(
+                  radius: dockHeight / 2,
+                  child: SizedBox(
+                    height: dockHeight,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Row(
+                        children: _editing
+                            ? [
+                                Expanded(
+                                  key: const ValueKey('address'),
+                                  child: _addressPill(v, height: 42),
+                                ),
+                                TextButton(
+                                  onPressed: _addressFocus.unfocus,
+                                  child: const Text('取消'),
+                                ),
+                              ]
+                            : [
+                                _DockButton(
+                                  tooltip: _homeId == v.id
+                                      ? '返回网页'
+                                      : v.isWatching
+                                      ? '退出旁观'
+                                      : '后退',
+                                  icon: LucideIcons.chevronLeft,
+                                  onTap: _homeId == v.id
+                                      ? _leaveHome
+                                      : v.isWatching
+                                      ? _exit
+                                      : s == null || !_canBack
+                                      ? null
+                                      : () => _userAction(v.id, s.goBack),
+                                ),
+                                _DockButton(
+                                  tooltip: '首页',
+                                  icon: LucideIcons.house,
+                                  onTap: _homeId == v.id || _draftId == v.id
+                                      ? null
+                                      : () => _home(v),
+                                ),
+                                const SizedBox(width: 2),
+                                Expanded(
+                                  key: const ValueKey('address'),
+                                  child: _addressPill(v, height: 42),
+                                ),
+                                const SizedBox(width: 2),
+                                _DockButton(
+                                  tooltip: '标签页',
+                                  onTap: _openTabs,
+                                  child: _TabCount(count: v.tabs.length),
+                                ),
+                                _DockButton(
+                                  tooltip: '更多',
+                                  icon: LucideIcons.ellipsis,
+                                  onTap: () => _showMenu(v),
+                                ),
+                              ],
+                      ),
                     ),
                   ),
                 ),
@@ -1152,7 +1583,9 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                     tooltip: '后退',
                     iconSize: 18,
                     icon: const Icon(LucideIcons.arrowLeft),
-                    onPressed: s == null || !_canBack
+                    onPressed: _homeId == v.id
+                        ? _leaveHome
+                        : v.isWatching || s == null || !_canBack
                         ? null
                         : () => _userAction(v.id, s.goBack),
                   ),
@@ -1160,9 +1593,16 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                     tooltip: '前进',
                     iconSize: 18,
                     icon: const Icon(LucideIcons.arrowRight),
-                    onPressed: s == null || !_canForward
+                    onPressed: v.isWatching || s == null || !_canForward
                         ? null
                         : () => _userAction(v.id, s.goForward),
+                  ),
+                  IconButton(
+                    tooltip: '首页',
+                    icon: const Icon(LucideIcons.house, size: 18),
+                    onPressed: _homeId == v.id || _draftId == v.id
+                        ? null
+                        : () => _home(v),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -1189,7 +1629,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                             iconSize: 18,
                             icon: Icon(
                               LucideIcons.star,
-                              color: marked ? Colors.amber : null,
+                              color: marked ? cs.primary : cs.onSurfaceVariant,
                             ),
                             onPressed: bookmarkUrl == null
                                 ? null
@@ -1226,7 +1666,7 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                 child: status,
               ),
             Divider(height: 1, color: cs.outlineVariant),
-            Expanded(child: _content(v)),
+            Expanded(child: _viewport(v)),
           ],
         ),
       ),
@@ -1253,6 +1693,14 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                     ),
                   ),
                   const Spacer(),
+                  if (v.tabs.any(
+                    (t) => t.info != null && t.id.startsWith('user::'),
+                  ))
+                    IconButton(
+                      tooltip: '关闭所有个人标签',
+                      icon: const Icon(LucideIcons.trash2, size: 18),
+                      onPressed: () => _closePersonalTabs(v),
+                    ),
                   TextButton(
                     onPressed: () => setState(() => _showTabs = false),
                     child: const Text('完成'),
@@ -1269,17 +1717,27 @@ class _BrowserCoDrivePageState extends State<BrowserCoDrivePage> {
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
                 children: [
                   for (final t in v.tabs)
-                    _TabCard(
-                      title: t.info == null ? '新标签' : _titleOf(t.id),
-                      host: _hostOf(_urlOf(t.id)),
-                      agent: !t.id.startsWith('user::'),
-                      paused:
-                          !t.id.startsWith('user::') &&
-                          t.info?.ownership != SessionOwnership.agent,
-                      selected: t.id == v.id,
-                      thumbnail: _thumbs[t.id],
-                      onTap: () => _select(t.id),
-                      onClose: () => _closeTab(t.id),
+                    Dismissible(
+                      key: ValueKey(t.id),
+                      direction: t.id.startsWith('user::')
+                          ? DismissDirection.horizontal
+                          : DismissDirection.none,
+                      confirmDismiss: (_) async {
+                        await _closeTab(t.id);
+                        return false;
+                      },
+                      child: _TabCard(
+                        title: t.info == null ? '新标签' : _titleOf(t.id),
+                        host: _hostOf(_urlOf(t.id)),
+                        agent: !t.id.startsWith('user::'),
+                        paused:
+                            !t.id.startsWith('user::') &&
+                            t.info?.ownership != SessionOwnership.agent,
+                        selected: t.id == v.id,
+                        thumbnail: _thumbs[t.id],
+                        onTap: () => _select(t.id),
+                        onClose: () => _closeTab(t.id),
+                      ),
                     ),
                 ],
               ),
@@ -1332,7 +1790,7 @@ class _Glass extends StatelessWidget {
           decoration: BoxDecoration(
             color: cs.surface,
             borderRadius: shape,
-            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.5)),
+            border: Border.all(color: cs.outlineVariant),
           ),
           child: child,
         ),
@@ -1355,7 +1813,9 @@ class _DockButton extends StatelessWidget {
     return IconButton(
       tooltip: tooltip,
       onPressed: onTap,
-      iconSize: 22,
+      constraints: const BoxConstraints.tightFor(width: 42, height: 48),
+      padding: EdgeInsets.zero,
+      iconSize: 20,
       color: cs.onSurface,
       disabledColor: cs.onSurface.withValues(alpha: 0.28),
       icon: child ?? Icon(icon),
@@ -1412,9 +1872,9 @@ class _MenuTile extends StatelessWidget {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final enabled = onTap != null;
-    final color = cs.onSurface.withValues(alpha: enabled ? 1 : 0.3);
-    return SizedBox(
-      width: 80,
+    final color = enabled ? cs.onSurface : theme.disabledColor;
+    return FractionallySizedBox(
+      widthFactor: 0.25,
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: onTap,
@@ -1426,13 +1886,15 @@ class _MenuTile extends StatelessWidget {
                 width: 44,
                 height: 44,
                 decoration: BoxDecoration(
-                  color: cs.surfaceContainerHighest,
+                  color: highlighted
+                      ? cs.primaryContainer
+                      : cs.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: Icon(
                   icon,
                   size: 20,
-                  color: highlighted ? Colors.amber : color,
+                  color: highlighted ? cs.primary : color,
                 ),
               ),
               const SizedBox(height: 6),
@@ -1546,7 +2008,7 @@ class _TabCard extends StatelessWidget {
                         child: Text(
                           letter,
                           style: theme.textTheme.headlineMedium?.copyWith(
-                            color: cs.onSurface.withValues(alpha: 0.35),
+                            color: cs.onSurfaceVariant,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -1595,7 +2057,7 @@ class _DesktopTab extends StatelessWidget {
                 Icon(
                   agent ? LucideIcons.bot : LucideIcons.globe,
                   size: 14,
-                  color: cs.onSurface.withValues(alpha: 0.6),
+                  color: cs.onSurfaceVariant,
                 ),
                 const SizedBox(width: 6),
                 Expanded(

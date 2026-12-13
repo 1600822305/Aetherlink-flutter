@@ -619,8 +619,8 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
       name: 'browser_hand_off',
       description:
           '把内置浏览器会话交给用户主导（登录、验证码、滑块等 agent 无法'
-          '完成的环节）。用户在「浏览共驾」页面直接看到并操作同一个'
-          '页面（同登录态）。交出后智能体暂停：在用户点「交回给智能体」'
+          '完成的环节）。用户打开内置浏览器旁观时无需调用。主动交出或'
+          '用户点「接管」后，该会话在用户点「交回给智能体」'
           '之前只能观察（read/snapshot），导航/交互会被拒绝。用户交回后用 '
           'browser_take_over 确认并重新快照。',
       inputSchema: {

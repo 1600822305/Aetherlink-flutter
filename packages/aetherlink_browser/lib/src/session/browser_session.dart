@@ -14,6 +14,7 @@ import '../models/page_load_result.dart';
 import '../security/url_policy.dart';
 import '../snapshot/element_target.dart';
 import '../snapshot/screenshot.dart';
+import 'load_failure.dart';
 import 'page_load.dart';
 
 /// 单页浏览器会话（设计稿 §3/§16）：导航 / 正文提取 / 截图。
@@ -175,15 +176,19 @@ class HeadlessBrowserSession implements BrowserSession {
 
   /// 可见挂载使用：与 headless 同一套逐跳 URL 安全复检。
   Future<NavigationActionPolicy> policeNavigation(
-    NavigationAction action,
-  ) async {
+    NavigationAction action, {
+    void Function(String message)? onBlocked,
+  }) async {
     final target = action.request.url;
     if (target == null) return NavigationActionPolicy.CANCEL;
     try {
       await _urlPolicy.validate(target.toString());
       return NavigationActionPolicy.ALLOW;
     } on BrowserException catch (e) {
-      _blockedNavigation = e;
+      if (action.isForMainFrame) {
+        _blockedNavigation = e;
+        onBlocked?.call(e.message);
+      }
       return NavigationActionPolicy.CANCEL;
     }
   }
@@ -225,11 +230,28 @@ class HeadlessBrowserSession implements BrowserSession {
   }
 
   @override
-  Future<PageLoadResult> open(String url, {Duration? timeout}) async {
+  Future<PageLoadResult> open(
+    String url, {
+    Duration? timeout,
+    Future<void>? superseded,
+  }) async {
     _ensureAlive();
     _pendingRestoreUrl = null; // 显式 open 优先于透明恢复。
-    final uri = await _urlPolicy.validate(url);
+    // 用户连续提交地址时，旧的 DNS 查询不能占住同一标签的串行队列。
+    // 只中断等待，不允许已过期的校验结果继续调用 loadUrl。
+    const replaced = BrowserException(BrowserErrorKind.network, '已切换到新网址');
+    var cancelled = false;
+    final cancel = superseded?.then<void>((_) => cancelled = true);
+    final validation = _urlPolicy.validate(url);
+    final uri = cancel == null
+        ? await validation
+        : await Future.any<Uri>([
+            validation,
+            cancel.then<Uri>((_) => throw replaced),
+          ]);
+    if (cancelled) throw replaced;
     final controller = await _ensureWebView();
+    if (cancelled) throw replaced;
     // 新建两个门控再 loadUrl：导航真正开始（onLoadStart）前，旧页/
     // about:blank 的 readyState='complete' 和抢跑的 onLoadStop 都不作数。
     final loadStart = _loadStart = Completer<void>();
@@ -240,12 +262,22 @@ class HeadlessBrowserSession implements BrowserSession {
         ? _poller
         : PageLoadPoller(timeout: timeout, pollInterval: _poller.pollInterval);
     final completed = await poller.wait(
-      loadStop: loadStop.future,
+      loadStop: cancel == null
+          ? loadStop.future
+          : Future.any<void>([loadStop.future, cancel]),
       probe: () async {
-        if (!loadStart.isCompleted) return false;
+        if (cancelled || !loadStart.isCompleted) return false;
         return await _probeReadyState();
       },
     );
+    if (cancelled) {
+      await controller.stopLoading();
+      throw replaced;
+    }
+    final failure = _loadFailure;
+    if (failure != null) {
+      throw BrowserException(BrowserErrorKind.network, failure.message);
+    }
     if (!completed) {
       await controller.stopLoading();
       // 重定向被 SSRF 复检拦下时页面会停在半路直到超时：
@@ -767,6 +799,7 @@ $script
     allowFileAccess: false,
     allowFileAccessFromFileURLs: false,
     allowUniversalAccessFromFileURLs: false,
+    mixedContentMode: MixedContentMode.MIXED_CONTENT_NEVER_ALLOW,
     mediaPlaybackRequiresUserGesture: true,
     useShouldOverrideUrlLoading: true,
   );
@@ -774,8 +807,88 @@ $script
   // ---- 全套回调：headless 与 CoDriveWebView 必须挂同一套，转可见后
   // 对话框/新窗口/崩溃处理不能丢，否则一个 alert 就把页面 JS 卡死。----
 
-  void handleLoadStart(InAppWebViewController _, WebUri? url) =>
-      notifyLoadStart(url?.toString());
+  String? _failedUrl;
+  String? get failedUrl => _failedUrl;
+  BrowserLoadFailure? _loadFailure;
+  BrowserLoadFailure? get loadFailure => _loadFailure;
+  String? _certificateErrorHost;
+
+  Future<ServerTrustAuthResponse?> handleTrustChallenge(
+    InAppWebViewController _,
+    URLAuthenticationChallenge challenge,
+  ) async {
+    final space = challenge.protectionSpace;
+    if (space.sslError != null) {
+      _certificateErrorHost = space.host.toLowerCase();
+    }
+    // 只记录诊断信息，由系统执行默认证书校验。
+    return null;
+  }
+
+  void handleLoadStart(InAppWebViewController _, WebUri? url) {
+    _certificateErrorHost = null;
+    notifyLoadStart(url?.toString());
+    if (_failedUrl != null) {
+      _failedUrl = null;
+      _loadFailure = null;
+      onViewChanged?.call();
+    }
+  }
+
+  void handleLoadError(
+    InAppWebViewController _,
+    WebResourceRequest request,
+    WebResourceError error,
+  ) {
+    if (_disposed || request.isForMainFrame != true) return;
+    final url = request.url.toString();
+    if (request.url.scheme != 'http' && request.url.scheme != 'https') return;
+    final current = Uri.tryParse(lastUrl ?? '');
+    if (current?.removeFragment() != request.url.removeFragment()) return;
+    final certificateError =
+        request.url.host.toLowerCase() == _certificateErrorHost;
+    if (!certificateError &&
+        (error.type == WebResourceErrorType.CANCELLED ||
+            error.description.contains('ERR_ABORTED'))) {
+      return;
+    }
+    _failedUrl = url;
+    _loadFailure = certificateError
+        ? BrowserLoadFailure.certificate
+        : BrowserLoadFailure.classify(error);
+    notifyLoadStop();
+    onViewChanged?.call();
+  }
+
+  static final _icons = <String, Uint8List>{};
+  static Uint8List? iconFor(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        (uri.scheme != 'https' && uri.scheme != 'http')) {
+      return null;
+    }
+    return _icons[uri.origin];
+  }
+
+  void handleIcon(InAppWebViewController _, Uint8List bytes) {
+    final uri = Uri.tryParse(lastUrl ?? '');
+    if (uri == null ||
+        uri.host.isEmpty ||
+        (uri.scheme != 'https' && uri.scheme != 'http') ||
+        bytes.isEmpty ||
+        bytes.length > 65536) {
+      return;
+    }
+    _icons.remove(uri.origin);
+    _icons[uri.origin] = bytes;
+    if (_icons.length > 64) _icons.remove(_icons.keys.first);
+  }
+
+  static Future<void> clearCache() async {
+    await InAppWebViewController.clearAllCache();
+    _icons.clear();
+  }
 
   /// 页面加载完成（历史记录用）：URL + 标题。
   void Function(String url, String title)? onPageLoaded;
@@ -803,7 +916,7 @@ $script
   ) async {
     notifyLoadStop(url?.toString());
     final s = url?.toString();
-    if (s == null || s.isEmpty || s == 'about:blank') return;
+    if (s == null || s.isEmpty || s == 'about:blank' || s == _failedUrl) return;
     try {
       _lastTitle = await controller.getTitle();
     } catch (_) {}
@@ -840,6 +953,22 @@ $script
 
   /// 用户界面导航（不经过智能体控制检查）。
   Future<void> goBack() async => _controller?.goBack();
+  Future<void> scrollPreview(int dy) async =>
+      _controller?.scrollBy(x: 0, y: dy);
+  bool _desktopMode = false;
+  bool get isDesktopMode => _desktopMode;
+
+  Future<void> toggleDesktopMode() async {
+    final controller = _ensureNavigated();
+    final settings = await controller.getSettings() ?? viewSettings;
+    settings.preferredContentMode = _desktopMode
+        ? UserPreferredContentMode.MOBILE
+        : UserPreferredContentMode.DESKTOP;
+    await controller.setSettings(settings: settings);
+    _desktopMode = !_desktopMode;
+    await controller.reload();
+  }
+
   Future<void> goForward() async => _controller?.goForward();
   Future<void> reload() async => _controller?.reload();
   Future<void> stopLoading() async {
@@ -958,6 +1087,9 @@ $script
       },
       onLoadStart: handleLoadStart,
       onLoadStop: handleLoadStop,
+      onReceivedError: handleLoadError,
+      onReceivedServerTrustAuthRequest: handleTrustChallenge,
+      onReceivedIcon: handleIcon,
       shouldOverrideUrlLoading: handleNavigation,
       onCreateWindow: handleCreateWindow,
       onCloseWindow: handleCloseWindow,

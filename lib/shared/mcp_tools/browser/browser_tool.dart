@@ -17,7 +17,7 @@ import 'package:path_provider/path_provider.dart';
 
 /// 需用户确认的浏览器工具：交互类（会改变页面/站点状态），
 /// 均不进 Ask/Plan 只读集。hand_off / take_over 只切换“谁在主导”
-/// 标记（宽松共驾，不限制双方操作），无需确认。
+/// 状态，无需审批。交回只能由用户发起。
 const Set<String> kBrowserInteractiveTools = {
   'browser_click',
   'browser_input',
@@ -137,7 +137,7 @@ Future<McpToolResult> runBrowserTool(
   }
 }
 
-/// 宽松共驾提示：会话由用户主导时不硬拦工具，只在结果里附提示。
+/// 用户主导时，在允许的观察结果中附加暂停提示。
 McpToolResult _withCoDriveHint(
   String toolName,
   Map<String, Object?> args,
@@ -476,9 +476,7 @@ Future<McpToolResult> _wait(
   });
 }
 
-/// 交给用户（升级设计 §2.4 M4d，宽松共驾）：登录/验证码/滑块等
-/// agent 搞不定的环节提醒用户在「浏览共驾」页面亲自操作；不硬拦
-/// agent 后续调用，只在结果中提示可能存在并发操作。
+/// 交接后，管理器拒绝该会话的智能体导航和交互。
 Future<McpToolResult> _handOff(
   BrowserSessionManager sessions,
   Map<String, Object?> args,
@@ -498,7 +496,7 @@ Future<McpToolResult> _handOff(
   sessions.handOff(sessionId, note: note, url: url);
   return McpToolResult(
     '已将浏览器会话交给用户${note == null ? '' : '（$note）'}。'
-    '用户可在「浏览共驾」页面直接操作同一页面'
+    '用户可在内置浏览器直接操作同一页面'
     '${url == null ? '' : '（当前 $url）'}。在用户点「交回给智能体」之前，'
     '该会话的导航/交互会被拒绝，只能观察；请告诉用户需要做什么并等待，'
     '之后用 browser_take_over 确认控制权并重新快照。',
@@ -515,7 +513,7 @@ Future<McpToolResult> _takeOver(
   if (sessions.ownershipOf(sessionId) != SessionOwnership.agent) {
     return const McpToolResult(
       '用户尚未交回该浏览器会话，无法收回控制权。请提示用户完成后在'
-      '「浏览共驾」页点「交回给智能体」，期间只能观察页面。',
+      '内置浏览器点「交回给智能体」，期间只能观察页面。',
       isError: true,
     );
   }
