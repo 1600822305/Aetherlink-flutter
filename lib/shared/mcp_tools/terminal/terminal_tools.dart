@@ -14,6 +14,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/features/terminal/application/terminal_engine_manager.dart';
@@ -415,7 +416,9 @@ Future<McpToolResult> _execute(
   // 兼容旧参数名 session_id。
   final sessionRef =
       optionalString(args, 'session') ?? optionalString(args, 'session_id');
+  final timer = Stopwatch()..start();
   final target = await _resolveTarget(ref, args);
+  final resolveMs = timer.elapsedMilliseconds;
   bool invalid() => canceled() || !_isCurrentTarget(ref, target);
   if (invalid() ||
       (invocation != null && invocation.workspaceId != target.workspaceId)) {
@@ -464,7 +467,15 @@ Future<McpToolResult> _execute(
       isCanceled: invalid,
     );
   }
-  return _executeInSession(
+  final acquiredMs = timer.elapsedMilliseconds;
+  final isFirstCommand = session.executionGeneration == 0;
+  if (isFirstCommand || acquiredMs >= 500) {
+    debugPrint(
+      '[TerminalTiming] ${session.id} first=$isFirstCommand '
+      'resolve=${resolveMs}ms acquire=${acquiredMs - resolveMs}ms',
+    );
+  }
+  final result = await _executeInSession(
     session,
     args,
     command,
@@ -474,6 +485,14 @@ Future<McpToolResult> _execute(
     invocation: invocation,
     onOutput: onOutput,
   );
+  if (isFirstCommand || timer.elapsedMilliseconds >= 500) {
+    debugPrint(
+      '[TerminalTiming] ${session.id} '
+      'reply=${timer.elapsedMilliseconds - acquiredMs}ms '
+      'background=${args['background'] == true}',
+    );
+  }
+  return result;
 }
 
 Future<McpToolResult> _executeInSession(

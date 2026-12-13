@@ -95,9 +95,10 @@ class TerminalEngineManager {
   /// rootfs 是否已完整安装。标记之外还探测 rootfs 的关键二进制：清理/删除
   /// 中途失败可能剩下标记但 rootfs 已残缺，此时视为未安装，走重新引导。
   Future<bool> isInstalled() async {
-    if (!await File(await _markerPath()).exists()) return false;
-    final distro = await installedDistro() ?? TerminalDistro.alpine;
-    final rootfs = await rootfsPath();
+    final base = await baseDirPath();
+    final distro = await _readDistro(File(p.join(base, '.setup_done')));
+    if (distro == null) return false;
+    final rootfs = p.join(base, 'rootfs');
     final probe = switch (distro) {
       TerminalDistro.alpine => p.join(rootfs, 'bin', 'busybox'),
       TerminalDistro.ubuntu => p.join(rootfs, 'usr', 'bin', 'dpkg'),
@@ -107,10 +108,16 @@ class TerminalEngineManager {
 
   /// 已安装的发行版；未安装返回 null。旧版标记只写了 Alpine 版本号（无
   /// 发行版段），视为 Alpine。
-  Future<TerminalDistro?> installedDistro() async {
-    final marker = File(await _markerPath());
-    if (!await marker.exists()) return null;
-    final content = (await marker.readAsString()).trim();
+  Future<TerminalDistro?> installedDistro() async =>
+      _readDistro(File(await _markerPath()));
+
+  Future<TerminalDistro?> _readDistro(File marker) async {
+    final String content;
+    try {
+      content = (await marker.readAsString()).trim();
+    } on PathNotFoundException {
+      return null;
+    }
     final parts = content.split(' ');
     if (parts.length < 2) return TerminalDistro.alpine;
     return TerminalDistro.fromName(parts.first);
