@@ -17,7 +17,7 @@ import 'package:path_provider/path_provider.dart';
 
 /// 需用户确认的浏览器工具：交互类（会改变页面/站点状态），
 /// 均不进 Ask/Plan 只读集。hand_off / take_over 只切换“谁在主导”
-/// 标记（宽松共驾，不限制双方操作），无需确认。
+/// 状态，无需审批。交回只能由用户发起。
 const Set<String> kBrowserInteractiveTools = {
   'browser_click',
   'browser_input',
@@ -99,7 +99,10 @@ Map<String, Object?> _scopeSession(String? scope, Map<String, Object?> args) {
   final key = scope?.trim() ?? '';
   if (key.isEmpty) return args;
   final raw = (args['session'] as String?)?.trim();
-  return {...args, 'session': '$key::${raw == null || raw.isEmpty ? 'main' : raw}'};
+  return {
+    ...args,
+    'session': '$key::${raw == null || raw.isEmpty ? 'main' : raw}',
+  };
 }
 
 /// 会话 id 的模型可见部分（去掉对话前缀）。
@@ -134,7 +137,7 @@ Future<McpToolResult> runBrowserTool(
   }
 }
 
-/// 宽松共驾提示：会话由用户主导时不硬拦工具，只在结果里附提示。
+/// 用户主导时，在允许的观察结果中附加暂停提示。
 McpToolResult _withCoDriveHint(
   String toolName,
   Map<String, Object?> args,
@@ -187,6 +190,11 @@ Future<McpToolResult> _withPreview(
     final path =
         '${dir.path}/${DateTime.now().microsecondsSinceEpoch}_$suffix.jpg';
     await File(path).writeAsBytes(bytes);
+    _previewSessions[path] =
+        args['session'] as String? ?? BrowserSessionManager.defaultSessionId;
+    if (_previewSessions.length > 512) {
+      _previewSessions.remove(_previewSessions.keys.first);
+    }
     return McpToolResult(
       result.text,
       isError: result.isError,
@@ -250,10 +258,9 @@ Future<McpToolResult> _open(
   }
   final timeoutSeconds = asIntOr(args['timeout_seconds'], 30).clamp(5, 120);
   final sessionId = args['session'] as String?;
-  return sessions.run(
-    sessionId: sessionId,
-    kind: BrowserCallKind.navigation,
-    (session) async {
+  return sessions.run(sessionId: sessionId, kind: BrowserCallKind.navigation, (
+    session,
+  ) async {
     final result = await session.open(
       url,
       timeout: Duration(seconds: timeoutSeconds),
@@ -379,10 +386,9 @@ Future<McpToolResult> _click(
     );
   }
   final sessionId = args['session'] as String?;
-  return sessions.run(
-    sessionId: sessionId,
-    kind: BrowserCallKind.mutation,
-    (session) async {
+  return sessions.run(sessionId: sessionId, kind: BrowserCallKind.mutation, (
+    session,
+  ) async {
     final result = await session.click(target);
     return McpToolResult(_interactResultText('已点击「$target」', result));
   });
@@ -405,10 +411,9 @@ Future<McpToolResult> _input(
   }
   final submit = args['submit'] == true;
   final sessionId = args['session'] as String?;
-  return sessions.run(
-    sessionId: sessionId,
-    kind: BrowserCallKind.mutation,
-    (session) async {
+  return sessions.run(sessionId: sessionId, kind: BrowserCallKind.mutation, (
+    session,
+  ) async {
     final result = await session.fill(target, text, submit: submit);
     return McpToolResult(
       _interactResultText('已向「$target」输入文本${submit ? '并提交' : ''}', result),
@@ -433,10 +438,9 @@ Future<McpToolResult> _select(
     return const McpToolResult('value 不能为空', isError: true);
   }
   final sessionId = args['session'] as String?;
-  return sessions.run(
-    sessionId: sessionId,
-    kind: BrowserCallKind.mutation,
-    (session) async {
+  return sessions.run(sessionId: sessionId, kind: BrowserCallKind.mutation, (
+    session,
+  ) async {
     final result = await session.selectOption(target, value);
     return McpToolResult(
       _interactResultText('已在「$target」选择选项「$value」', result),
@@ -472,9 +476,7 @@ Future<McpToolResult> _wait(
   });
 }
 
-/// 交给用户（升级设计 §2.4 M4d，宽松共驾）：登录/验证码/滑块等
-/// agent 搞不定的环节提醒用户在「浏览共驾」页面亲自操作；不硬拦
-/// agent 后续调用，只在结果中提示可能存在并发操作。
+/// 交接后，管理器拒绝该会话的智能体导航和交互。
 Future<McpToolResult> _handOff(
   BrowserSessionManager sessions,
   Map<String, Object?> args,
@@ -494,7 +496,7 @@ Future<McpToolResult> _handOff(
   sessions.handOff(sessionId, note: note, url: url);
   return McpToolResult(
     '已将浏览器会话交给用户${note == null ? '' : '（$note）'}。'
-    '用户可在「浏览共驾」页面直接操作同一页面'
+    '用户可在内置浏览器直接操作同一页面'
     '${url == null ? '' : '（当前 $url）'}。在用户点「交回给智能体」之前，'
     '该会话的导航/交互会被拒绝，只能观察；请告诉用户需要做什么并等待，'
     '之后用 browser_take_over 确认控制权并重新快照。',
@@ -511,7 +513,7 @@ Future<McpToolResult> _takeOver(
   if (sessions.ownershipOf(sessionId) != SessionOwnership.agent) {
     return const McpToolResult(
       '用户尚未交回该浏览器会话，无法收回控制权。请提示用户完成后在'
-      '「浏览共驾」页点「交回给智能体」，期间只能观察页面。',
+      '内置浏览器点「交回给智能体」，期间只能观察页面。',
       isError: true,
     );
   }
@@ -543,10 +545,9 @@ Future<McpToolResult> _run(
   }
   final timeoutSeconds = asIntOr(args['timeout_seconds'], 60).clamp(5, 120);
   final sessionId = args['session'] as String?;
-  return sessions.run(
-    sessionId: sessionId,
-    kind: BrowserCallKind.mutation,
-    (session) async {
+  return sessions.run(sessionId: sessionId, kind: BrowserCallKind.mutation, (
+    session,
+  ) async {
     var value = await session.runScript(
       script,
       timeout: Duration(seconds: timeoutSeconds),
@@ -582,28 +583,29 @@ Future<McpToolResult> _press(
 ) async {
   final key = (args['key'] as String?)?.trim() ?? '';
   if (key.isEmpty) {
-    return const McpToolResult('key 不能为空（如 Enter / Escape / Tab）', isError: true);
+    return const McpToolResult(
+      'key 不能为空（如 Enter / Escape / Tab）',
+      isError: true,
+    );
   }
   final target = _trimmedOrNull(args['target']);
   final sessionId = args['session'] as String?;
-  return sessions.run(
-    sessionId: sessionId,
-    kind: BrowserCallKind.mutation,
-    (session) async {
-      final before = await session.currentUrl();
-      await session.runScript(
-        'await aether.press(${jsonEncode(key)}, ${target == null ? 'null' : jsonEncode(target)}); return "ok";',
-        timeout: const Duration(seconds: 20),
-      );
-      final after = await session.currentUrl();
-      final navigated = after != null && after != before;
-      return McpToolResult(
-        '已按下 $key${target == null ? '' : '（目标「$target」）'}。'
-        '当前 URL: ${after ?? '未知'}'
-        '${navigated ? '\n页面已导航，旧 @N 编号失效，请重新 browser_snapshot_dom。' : ''}',
-      );
-    },
-  );
+  return sessions.run(sessionId: sessionId, kind: BrowserCallKind.mutation, (
+    session,
+  ) async {
+    final before = await session.currentUrl();
+    await session.runScript(
+      'await aether.press(${jsonEncode(key)}, ${target == null ? 'null' : jsonEncode(target)}); return "ok";',
+      timeout: const Duration(seconds: 20),
+    );
+    final after = await session.currentUrl();
+    final navigated = after != null && after != before;
+    return McpToolResult(
+      '已按下 $key${target == null ? '' : '（目标「$target」）'}。'
+      '当前 URL: ${after ?? '未知'}'
+      '${navigated ? '\n页面已导航，旧 @N 编号失效，请重新 browser_snapshot_dom。' : ''}',
+    );
+  });
 }
 
 /// 滚动：页面或最近的可滚动容器（target 给出时从该元素向上找）。
@@ -613,12 +615,16 @@ Future<McpToolResult> _scroll(
 ) async {
   final direction = (args['direction'] as String?)?.trim() ?? 'down';
   if (!const {'up', 'down', 'left', 'right'}.contains(direction)) {
-    return const McpToolResult('direction 只能是 up/down/left/right', isError: true);
+    return const McpToolResult(
+      'direction 只能是 up/down/left/right',
+      isError: true,
+    );
   }
   final amount = asIntOr(args['amount'], 600).clamp(50, 5000);
   final target = _trimmedOrNull(args['target']);
   final sessionId = args['session'] as String?;
-  final script = '''
+  final script =
+      '''
 const target = ${target == null ? 'null' : jsonEncode(target)};
 let el = null;
 if (target) {
@@ -639,25 +645,23 @@ const top = d === 'up' ? -a : d === 'down' ? a : 0;
 const s = scroller || document.scrollingElement || document.documentElement;
 return JSON.stringify({ y: Math.round(s.scrollTop), max: Math.round(s.scrollHeight - s.clientHeight) });
 ''';
-  return sessions.run(
-    sessionId: sessionId,
-    kind: BrowserCallKind.mutation,
-    (session) async {
-      final raw = await session.runScript(
-        script,
-        timeout: const Duration(seconds: 10),
-      );
-      var pos = '';
-      try {
-        final m = jsonDecode(raw) as Map<String, dynamic>;
-        pos = '（当前 ${m['y']}/${m['max']} px）';
-      } catch (_) {}
-      return McpToolResult(
-        '已向 $direction 滚动 ${amount}px$pos。可视区域内容已变化，'
-        '需要定位元素时请重新 browser_snapshot_dom。',
-      );
-    },
-  );
+  return sessions.run(sessionId: sessionId, kind: BrowserCallKind.mutation, (
+    session,
+  ) async {
+    final raw = await session.runScript(
+      script,
+      timeout: const Duration(seconds: 10),
+    );
+    var pos = '';
+    try {
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      pos = '（当前 ${m['y']}/${m['max']} px）';
+    } catch (_) {}
+    return McpToolResult(
+      '已向 $direction 滚动 ${amount}px$pos。可视区域内容已变化，'
+      '需要定位元素时请重新 browser_snapshot_dom。',
+    );
+  });
 }
 
 String? _trimmedOrNull(Object? value) {
@@ -696,9 +700,18 @@ Future<McpToolResult> _snapshot(
 /// 共享会话管理器（「浏览共驾」页面监听会话/所有权变化用）。
 BrowserSessionManager sharedBrowserManager() => _defaultManager();
 
+final _previewSessions = <String, String>{};
+
+String? browserSessionForPreview(String path) => _previewSessions[path];
+
+Future<void> releaseBackgroundBrowserSessions() async {
+  await _sharedManager?.releaseBackgroundSessions();
+}
+
 /// App 退出/测试收尾：释放共享 WebView。
 Future<void> disposeSharedBrowserManager() async {
   final manager = _sharedManager;
   _sharedManager = null;
+  _previewSessions.clear();
   await manager?.closeAll();
 }

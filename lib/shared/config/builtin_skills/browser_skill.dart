@@ -8,11 +8,11 @@ const Skill kBrowserSkill = Skill(
   name: '内置浏览器',
   description:
       '内置浏览器工具（@aether/browser）的完整用法：fetch 与 browser '
-      '的选择、语义快照与 @N 定位、交互与等待纪律、browser_run 批量脚本',
+      '的选择、语义快照与 @N 定位、交互与等待、批量脚本、旁观与人机交接',
   emoji: '🌏',
   tags: ['浏览器', '网页', '自动化'],
   source: SkillSource.builtin,
-  version: '1.7.0',
+  version: '1.8.1',
   author: 'AetherLink',
   enabled: true,
   content: '''
@@ -24,7 +24,7 @@ const Skill kBrowserSkill = Skill(
 - 静态页面/API/文档：优先用 `fetch`——更快更省。
 - 只有 JS 渲染页面（SPA、动态加载）、需要登录态/cookies、需要交互
   （点击/填表/搜索）时才升级到 browser 工具。
-- browser 会话在多次调用间保留（cookies/登录态不丢失）。
+- 同一任务尽量复用已有会话，恢复后核对页面和登录状态。
 
 ## 标准工作流
 
@@ -64,8 +64,8 @@ const Skill kBrowserSkill = Skill(
   常识猜控件类型（如猜 `input[type=submit]` 而实际是 `button`）。
 - click/input 返回"是否触发导航 + 当前标题/URL"——每步动作后核对
   这个结果再走下一步，不要假设动作已生效。
-- **硬规则**：动作后以“当前 URL”为准——URL 相对动作前变了就是
-  已导航，必须重新 `browser_snapshot_dom`，不要只信导航布尔。
+- 动作后核对 URL。整页导航必须重新快照；明确提示“页内路由变化”
+  时页面未重载，但内容可能已变，目标不确定就重新快照。
 - `browser_wait` 超时返回"未成立"而非报错：把它当分支条件用
   （成立→继续；未成立→重新快照换策略）。
 
@@ -124,18 +124,19 @@ browser_run(script: `
 
 - 工具的 `session` 参数只在本对话内有效：不同 id 是独立浏览器窗口
   （登录态/cookie 全局共享），其他对话的会话互不可见；缺省为 main。
-- 用户在「浏览共驾」页看到/操作的就是你正在用的同一个页面。
-- 页面弹出的新窗口（target=_blank / window.open）会在本对话里新开一个
-  真弹窗会话，名字依次为 tab1、tab2……，保留 window.opener：OAuth/第三方
-  登录弹窗完成后会把结果回传原页面并自动关闭。点击后若当前页没变化，
-  用 `browser_snapshot_dom(session: "tab1")` 查看弹窗；弹窗关闭后回到原
-  会话重新快照。登录弹窗里需要输入账号密码/验证码时交给用户。
+- 用户点步骤预览或从侧栏进入内置浏览器，可以旁观同一实时页面。
+  打开、滑动查看、切换标签、退出旁观都不代表接管，不要因此停工、
+  调交接工具或要求用户“交回”。用户自己的浏览标签不属于你的会话。
+- 新窗口可能打开为独立弹窗，名称如 tab1；也可能因实例已满未打开。
+  不要猜测弹窗编号或盲目重点击。用户完成弹窗操作后，回原会话核对结果。
 - 遇到登录、验证码、滑块等自己搞不定的环节：`browser_hand_off`
   （带 note 说明要用户做什么）提醒用户亲自操作，完成后
   等用户在共驾页点「交回给智能体」后再 `browser_take_over` 确认。
-- 用户主导（交出或用户主动接管）期间你只能观察：open/click/input/
-  select/run 会返回 userControlled 错误——这是硬暂停，不要重试，
-  告诉用户你在等什么即可。交回后旧 @N 已不可信，先重新快照。
+- 用户点「接管」或你主动交出后，该会话只能观察：open/click/input/
+  select/press/scroll/run 被拒绝。收到 userControlled 就停止操作，
+  不轮询、不换会话绕过；不要读取用户正在输入的敏感信息。只有用户点
+  「交回给智能体」才能恢复，browser_take_over 只确认，不能强制收回。
+  交回后重新快照，不沿用旧 @N。
 - 改页面的操作超时（结果未确认）后，该会话会拒绝新的改动操作
   （observationRequired），直到你用 browser_snapshot_dom /
   browser_read 成功观察一次；观察后再判断上一步是否已生效，
@@ -155,27 +156,20 @@ browser_run(script: `
 
 ## 已知限制
 
-- 快照与交互都**不进 iframe**：iframe 内的登录表单/验证码无法用
-  @N/role/CSS 定位（快照会标注可见 iframe 但不收录内容）；遇到时
-  考虑 `browser_hand_off` 让用户操作。
+- 跨域 iframe 无法进入；同源 iframe 以实际快照为准。
 - `browser_run` 超时后残留脚本会被协作式取消（在下一个等待点终止），
   但已执行的动作不会回滚；超时后先重新快照确认页面状态。
 
-- Android WebView 可能拒绝明文 `http://`（ERR_CLEARTEXT_NOT_PERMITTED），
-  优先用 `https://`。
+- 优先用 `https://`。可访问明确指定的公网 `http://` 网页，但连接未加密，
+  不在其中输入密码或敏感信息。证书错误时不要切换到 HTTP，内网访问限制不变。
 - run 内动作触发导航会丢失脚本返回值（工具会提示无返回值）；
   提交后要拿结果的，拆成“提交”和“读结果”两次调用。
 - 若交互报“结果丢失/无返回值”：动作可能已生效（多为导航销毁了
   JS 上下文），立即 `browser_snapshot_dom` 或核对当前 URL 确认，
   不要假设未导航就盲目重试同一动作。
-- 会话空闲约 5 分钟会被回收；同时存活会话有上限（超出后最久
-  未用的被回收）。被回收的会话在下次调用时会**自动重开上次
-  页面透明恢复**（登录态不丢，但旧 @N 失效需重新快照，表单未
-  提交内容会丢）；仍报 sessionGone 时直接重新 `browser_open(url)`。
-- 页面的 alert/confirm/prompt 对话框会被自动处理（alert 确认，
-  confirm/prompt 取消）；需要「确认」的危险操作不会被默认同意。
-- 点 target=_blank / window.open 链接会在**当前窗口**打开（不支持
-  多窗口），旧页面需要时用历史回退或重新 open。
-- 交互结果报「页内路由变化」时（SPA pushState）旧 @N 仍有效，
-  不必重新快照；报「页面已导航」才需要。''',
+- 后台智能体页面可能因空闲约 5 分钟、内存压力或实例上限被释放。
+  恢复时可能仅重开上次 URL，表单和滚动位置可能丢失，先重新快照。
+  sessionLimit 时优先复用已有会话，不连续新建，也不要关闭用户标签。
+- 无头或智能体主导时 alert 自动确认，confirm/prompt 自动取消；
+  用户接管并正在查看页面时，由用户处理网页对话框。''',
 );

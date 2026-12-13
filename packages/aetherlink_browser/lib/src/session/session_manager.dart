@@ -34,7 +34,7 @@ enum SessionOwnership {
   /// 空闲释放/LRU 回收。
   delegatedToUser,
 
-  /// 用户主导（在共驾页主动标记）；同上，不参与回收。
+  /// 用户主导。仅独立浏览的后台标签可按 URL 休眠。
   user,
 }
 
@@ -59,10 +59,7 @@ class BrowserSessionInfo {
 
 /// 会话管理（升级设计 §2.4 M4d）：从"单实例忽略 sessionId"升级为
 /// 真多会话池——按 id 建/复用独立 WebView（上限 [maxSessions]，LRU
-/// 回收 agent 拥有的空闲会话），cookie 全局共享（WebView 平台特性）。
-/// 每个会话独立互斥队列串行 + 空闲超时释放；所有权为 agent 之外的
-/// 会话不参与 LRU 回收与空闲释放（用户可能正在看/操作），但不限制
-/// agent 工具调用（宽松共驾）。
+/// 保留可恢复的用户标签，保护正在接管中的智能体会话）。
 class BrowserSessionManager extends ChangeNotifier {
   BrowserSessionManager({
     required SessionFactory factory,
@@ -91,10 +88,11 @@ class BrowserSessionManager extends ChangeNotifier {
   /// 缺省会话 id（工具不带 session 参数时使用）。
   static const String defaultSessionId = 'default';
 
-  /// 插入顺序即 LRU 顺序：每次使用移到末尾，回收从头部找。
+  /// 标签展示顺序独立于最近使用时间。
   final LinkedHashMap<String, _SessionEntry> _entries =
       LinkedHashMap<String, _SessionEntry>();
   bool _closed = false;
+  int _usageSequence = 0;
 
   /// 已回收会话的最后 URL（条目被移除后仍保留，供透明恢复），
   /// 容量封顶防无限增长。
@@ -114,18 +112,29 @@ class BrowserSessionManager extends ChangeNotifier {
     }
     final id = _normalize(sessionId);
     _checkControl(_entries[id], kind);
-    final entry = _entryFor(id);
+    final entry = _entries[id] ?? _SessionEntry(id);
     // 即将新建 WebView 时先回收触底的 LRU 会话，并等回收完成再建，
     // 保证存活 WebView 数不瞬时超过 maxSessions。
     final evicted = entry.session == null && entry.pending == 0
         ? _evictIfNeeded(entry)
         : null;
+    final isNew = !_entries.containsKey(id);
+    _entries[id] = entry;
     entry.pending++;
     final result = entry.queue.then((_) async {
-      if (evicted != null) await evicted;
+      try {
+        if (evicted != null) await evicted;
+        if (_closed || _entries[id] != entry) {
+          throw const BrowserException(BrowserErrorKind.sessionGone, '标签已关闭');
+        }
+      } catch (_) {
+        entry.pending--;
+        rethrow;
+      }
       return _runLocked(entry, action, kind);
     });
     entry.queue = result.then<void>((_) {}, onError: (_) {});
+    if (isNew) notifyListeners();
     return result;
   }
 
@@ -186,26 +195,12 @@ class BrowserSessionManager extends ChangeNotifier {
     } finally {
       entry.pending--;
       entry.lastUsed = DateTime.now();
+      entry.usageOrder = ++_usageSequence;
       final liveSession = entry.session;
       if (liveSession != null) {
         entry.lastUrl = liveSession.lastUrl ?? entry.lastUrl;
       }
-      if (!_closed &&
-          entry.session != null &&
-          entry.ownership == SessionOwnership.agent) {
-        entry.idleTimer = Timer(idleTimeout, () {
-          // 共驾页可见挂载的会话不回收（用户可能正在看）。
-          if (entry.session?.visibleAttached == true) return;
-          if (_isAttachedPopup(entry)) return;
-          // 有存活弹窗的父会话也不回收：页面还在等弹窗回传结果。
-          if (_entries.values.any(
-            (e) => e.popupParentId == entry.id && e.session != null,
-          )) {
-            return;
-          }
-          _disposeEntry(entry);
-        });
-      }
+      _scheduleIdle(entry);
     }
   }
 
@@ -246,10 +241,23 @@ class BrowserSessionManager extends ChangeNotifier {
   void Function(String sessionId, String url, String title)? onPageVisited;
 
   /// 任一会话触发下载。
-  void Function(String sessionId, String url, String? fileName, String? mimeType)?
+  void Function(
+    String sessionId,
+    String url,
+    String? fileName,
+    String? mimeType,
+  )?
   onDownloadRequested;
 
   void _wireWindows(_SessionEntry entry, HeadlessBrowserSession session) {
+    session.onViewChanged = notifyListeners;
+    session.onDetached = () {
+      if (entry.session == session) {
+        entry.lastUsed = DateTime.now();
+        entry.usageOrder = ++_usageSequence;
+        _scheduleIdle(entry);
+      }
+    };
     session.onPageLoaded = (url, title) =>
         onPageVisited?.call(entry.id, url, title);
     session.onDownload = (url, name, mime) =>
@@ -266,16 +274,19 @@ class BrowserSessionManager extends ChangeNotifier {
   /// windowId 承接（window.opener / postMessage / OAuth 回传保留）。
   /// 必须同步建好条目并立刻创建 WebView——页面那边在等这个窗口，
   /// 不能排进可能被阻塞的会话队列。
-  void _openWindow(
+  bool _openWindow(
     _SessionEntry parent,
     HeadlessBrowserSession parentSession,
     String? url,
     int windowId,
   ) {
-    if (_closed) return;
+    if (_closed || _occupied >= maxSessions) return false;
     final i = parent.id.indexOf('::');
     final scope = i < 0 ? '' : parent.id.substring(0, i + 2);
-    final id = '${scope}tab${++_windowSeq}';
+    String id;
+    do {
+      id = '${scope}tab${++_windowSeq}';
+    } while (_entries.containsKey(id));
     final entry = _SessionEntry(id)
       ..popupParentId = parent.id
       ..lastUrl = url
@@ -296,6 +307,7 @@ class BrowserSessionManager extends ChangeNotifier {
         unawaited(closeSession(id));
       }),
     );
+    return true;
   }
 
   /// 父会话仍存活的弹窗不参与回收（回收会断开 opener 关系）。
@@ -312,7 +324,7 @@ class BrowserSessionManager extends ChangeNotifier {
     final done = entry.queue.then((_) => _disposeEntry(entry));
     entry.queue = done.then<void>((_) {}, onError: (_) {});
     await done;
-    _entries.remove(id);
+    if (_entries[id] == entry) _entries.remove(id);
     _recentUrls.remove(id);
     notifyListeners();
   }
@@ -339,42 +351,61 @@ class BrowserSessionManager extends ChangeNotifier {
   bool requiresObservation(String? sessionId) =>
       _entries[_normalize(sessionId)]?.awaitingObservation ?? false;
 
-  /// 取/建会话条目（不触发回收；回收在 [run] 即将新建 WebView 时做）。
-  _SessionEntry _entryFor(String id) {
-    final existing = _entries.remove(id);
-    if (existing != null) {
-      _entries[id] = existing; // 移到末尾（最近使用）。
-      return existing;
+  int get _occupied =>
+      _entries.values.where((e) => e.session != null || e.pending > 0).length;
+
+  bool _canRelease(_SessionEntry e) {
+    if (e.session == null ||
+        e.pending > 0 ||
+        e.session!.visibleAttached ||
+        _isAttachedPopup(e) ||
+        _entries.values.any(
+          (child) => child.popupParentId == e.id && child.session != null,
+        )) {
+      return false;
     }
-    final entry = _SessionEntry(id);
-    _entries[id] = entry;
-    notifyListeners();
-    return entry;
+    if (e.ownership == SessionOwnership.agent) return true;
+    final url = lastUrlOf(e.id);
+    return e.ownership == SessionOwnership.user &&
+        e.id.startsWith('user::') &&
+        url != null &&
+        (url.startsWith('https://') || url.startsWith('http://'));
+  }
+
+  void _scheduleIdle(_SessionEntry entry) {
+    entry.idleTimer?.cancel();
+    if (_closed ||
+        entry.session == null ||
+        entry.pending > 0 ||
+        entry.ownership != SessionOwnership.agent) {
+      return;
+    }
+    entry.idleTimer = Timer(idleTimeout, () {
+      if (!_closed && _canRelease(entry)) unawaited(_disposeEntry(entry));
+    });
+  }
+
+  Future<void> releaseBackgroundSessions() async {
+    for (final entry in _entries.values.toList()) {
+      if (!_closed && _canRelease(entry)) await _disposeEntry(entry);
+    }
   }
 
   /// 只查不建：所有权/交接类操作不应为不存在的会话创建幽灵条目。
   _SessionEntry? _existingEntry(String? sessionId) =>
       _entries[_normalize(sessionId)];
 
-  /// LRU 触底回收（跳过 [about] 自身、非 agent 所有及共驾可见挂载的
-  /// 会话）；返回回收完成的 Future（无需回收时为 null）。
+  /// 在新标签创建前等待旧实例释放，保留用户标签的 URL 和展示顺序。
   Future<void>? _evictIfNeeded(_SessionEntry about) {
-    final live = _entries.values.where((e) => e.session != null).length;
-    if (live < maxSessions) return null;
-    for (final entry in _entries.values) {
-      if (entry == about) continue;
-      if (entry.session != null &&
-          entry.ownership == SessionOwnership.agent &&
-          entry.session?.visibleAttached != true &&
-          !_isAttachedPopup(entry) &&
-          !_entries.values.any(
-            (e) => e.popupParentId == entry.id && e.session != null,
-          )) {
-        // 回收挂进该会话自己的队列，不打断正在执行的操作。
-        final disposed = entry.queue.then((_) => _disposeEntry(entry));
-        entry.queue = disposed.then<void>((_) {}, onError: (_) {});
-        return disposed;
-      }
+    if (_occupied < maxSessions) return null;
+    final candidates =
+        _entries.values.where((e) => e != about && _canRelease(e)).toList()
+          ..sort((a, b) => a.usageOrder.compareTo(b.usageOrder));
+    if (candidates.isNotEmpty) {
+      final entry = candidates.first;
+      final disposed = _disposeEntry(entry);
+      entry.queue = disposed.then<void>((_) {}, onError: (_) {});
+      return disposed;
     }
     throw BrowserException(
       BrowserErrorKind.sessionLimit,
@@ -383,8 +414,7 @@ class BrowserSessionManager extends ChangeNotifier {
     );
   }
 
-  /// agent 把会话交给用户（登录/验证码/滑块等）：标记主导方并提醒
-  /// 用户去共驾页操作；不限制 agent 后续调用（宽松共驾）。
+  /// 交接后仅允许智能体观察，直到用户主动交回。
   void handOff(String? sessionId, {String? note, String? url}) {
     final entry = _existingEntry(sessionId);
     if (entry == null) return; // 从未用过的会话无可交接，不建幽灵条目。
@@ -403,6 +433,7 @@ class BrowserSessionManager extends ChangeNotifier {
     entry.ownership = SessionOwnership.agent;
     entry.handOffNote = null;
     entry.handOffUrl = null;
+    _scheduleIdle(entry);
     notifyListeners();
   }
 
@@ -501,6 +532,7 @@ class _SessionEntry {
   /// 已排队/执行中的调用数：>0 时不从 [_entries] 移除，防止后续
   /// 排队调用在孤儿条目上重建会话。
   int pending = 0;
+  int usageOrder = 0;
   int consecutiveFailures = 0;
   bool awaitingObservation = false;
 

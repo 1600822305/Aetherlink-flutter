@@ -11,6 +11,7 @@ export 'src/models/page_load_result.dart';
 export 'src/security/private_networks.dart';
 export 'src/security/url_policy.dart';
 export 'src/session/browser_session.dart';
+export 'src/session/load_failure.dart';
 export 'src/session/page_load.dart' show PageLoadPoller;
 export 'src/session/session_manager.dart';
 export 'src/interaction/interaction_js.dart';

@@ -12,6 +12,7 @@ import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar/wi
 import 'package:aetherlink_flutter/shared/domain/assistant.dart';
 import 'package:aetherlink_flutter/shared/domain/group.dart';
 import 'package:aetherlink_flutter/shared/domain/topic.dart';
+import 'package:aetherlink_flutter/shared/widgets/app_confirm_dialog.dart';
 
 /// Prompts for a folder name and creates the group (创建分组 / 创建话题分组).
 Future<void> showCreateGroupDialog(
@@ -223,26 +224,9 @@ Future<bool> showConfirmDialog(
   BuildContext context, {
   required String title,
   required String message,
-}) async {
-  final result = await showDialog<bool>(
-    context: context,
-    builder: (dialogContext) {
-      return AlertDialog(
-        title: Text(title),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: TextButton.styleFrom(foregroundColor: kSidebarDanger),
-            child: const Text('确定'),
-          ),
-        ],
-      );
-    },
-  );
-  return result ?? false;
-}
+}) => showAppConfirmDialog(
+  context,
+  title: title,
+  message: message,
+  confirmColor: kSidebarDanger,
+);

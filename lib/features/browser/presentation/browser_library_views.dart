@@ -1,70 +1,156 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_browser/aetherlink_browser.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_library.dart';
+import 'package:aetherlink_flutter/shared/widgets/app_confirm_dialog.dart';
+import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 
 /// 新标签起始页：书签宫格 + 最近访问。
 class BrowserStartPage extends StatelessWidget {
-  const BrowserStartPage({super.key, required this.onOpen});
+  const BrowserStartPage({
+    super.key,
+    required this.onOpen,
+    required this.onSearch,
+    required this.onLibrary,
+    required this.engine,
+  });
 
   final ValueChanged<String> onOpen;
+  final VoidCallback onSearch;
+  final ValueChanged<int> onLibrary;
+  final String engine;
 
   @override
   Widget build(BuildContext context) {
     final library = BrowserLibrary.instance;
     final theme = Theme.of(context);
-    final muted = theme.colorScheme.onSurface.withValues(alpha: 0.55);
+    final muted = theme.colorScheme.onSurfaceVariant;
     return ListenableBuilder(
       listenable: library,
       builder: (context, _) {
         final bookmarks = library.bookmarks;
         final recent = library.history.take(8).toList();
-        if (bookmarks.isEmpty && recent.isEmpty) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32),
-              child: Text(
-                '在地址栏输入网址或搜索词即可浏览，登录态会保留。\n'
-                '点地址栏右侧的星标收藏页面，收藏和最近访问会显示在这里。',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodySmall?.copyWith(color: muted),
-              ),
+        final empty = bookmarks.isEmpty && recent.isEmpty;
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: const Alignment(0, -1),
+              radius: 1.15,
+              colors: [
+                theme.colorScheme.primaryContainer.withValues(alpha: 0.46),
+                theme.colorScheme.surface,
+              ],
             ),
-          );
-        }
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          children: [
-            if (bookmarks.isNotEmpty) ...[
-              _Heading('书签'),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
                 children: [
-                  for (final b in bookmarks.take(16))
-                    _BookmarkTile(
-                      bookmark: b,
-                      onTap: () => onOpen(b.url),
-                      onRemove: () => library.removeBookmark(b.url),
+                  SizedBox(height: empty ? 64 : 8),
+                  Center(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surface,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: theme.colorScheme.primary.withValues(
+                            alpha: 0.14,
+                          ),
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Icon(
+                          LucideIcons.orbit,
+                          size: 40,
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
                     ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'AetherLink',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  Material(
+                    color: theme.colorScheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(28),
+                    child: ListTile(
+                      shape: const StadiumBorder(),
+                      leading: const Icon(LucideIcons.search, size: 20),
+                      title: Text(
+                        '用$engine搜索或输入网址',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: muted,
+                        ),
+                      ),
+                      onTap: onSearch,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 8,
+                    children: [
+                      for (final (tab, icon, label) in [
+                        (0, LucideIcons.bookMarked, '书签'),
+                        (1, LucideIcons.history, '历史'),
+                        (2, LucideIcons.download, '下载'),
+                      ])
+                        TextButton.icon(
+                          onPressed: () => onLibrary(tab),
+                          icon: Icon(icon, size: 16),
+                          label: Text(label),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  if (empty)
+                    Text(
+                      '在「更多」中收藏网页，常用书签和最近访问会显示在这里。',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                    ),
+                  if (bookmarks.isNotEmpty) ...[
+                    const _Heading('书签'),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        for (final b in bookmarks.take(16))
+                          _BookmarkTile(
+                            bookmark: b,
+                            onTap: () => onOpen(b.url),
+                            onRemove: () => library.removeBookmark(b.url),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+                  ],
+                  if (recent.isNotEmpty) ...[
+                    const _Heading('最近访问'),
+                    for (final h in recent)
+                      _HistoryTile(
+                        entry: h,
+                        onTap: () => onOpen(h.url),
+                        onRemove: () => library.removeHistory(h.url),
+                      ),
+                  ],
                 ],
               ),
-              const SizedBox(height: 20),
-            ],
-            if (recent.isNotEmpty) ...[
-              _Heading('最近访问'),
-              for (final h in recent)
-                _HistoryTile(
-                  entry: h,
-                  onTap: () => onOpen(h.url),
-                  onRemove: () => library.removeHistory(h.url),
-                ),
-            ],
-          ],
+            ),
+          ),
         );
       },
     );
@@ -83,7 +169,7 @@ class _Heading extends StatelessWidget {
       text,
       style: theme.textTheme.labelMedium?.copyWith(
         fontWeight: FontWeight.w700,
-        color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+        color: theme.colorScheme.onSurfaceVariant,
       ),
     );
   }
@@ -107,9 +193,9 @@ class _BookmarkTile extends StatelessWidget {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final host = _hostOf(bookmark.url);
-    final letter = host.isEmpty
-        ? '?'
-        : host.replaceFirst('www.', '').characters.first.toUpperCase();
+    final name = host.replaceFirst(RegExp(r'^www\.'), '');
+    final letter = name.isEmpty ? '?' : name.characters.first.toUpperCase();
+    final icon = HeadlessBrowserSession.iconFor(bookmark.url);
     return SizedBox(
       width: 72,
       child: InkWell(
@@ -123,6 +209,7 @@ class _BookmarkTile extends StatelessWidget {
               CircleAvatar(
                 radius: 22,
                 backgroundColor: cs.primaryContainer,
+                foregroundImage: icon == null ? null : MemoryImage(icon),
                 child: Text(
                   letter,
                   style: theme.textTheme.titleMedium?.copyWith(
@@ -152,24 +239,13 @@ Future<void> _confirmRemove(
   String title,
   VoidCallback onRemove,
 ) async {
-  final ok = await showDialog<bool>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('删除书签'),
-      content: Text('删除「$title」？'),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('删除'),
-        ),
-      ],
-    ),
+  final ok = await showAppConfirmDialog(
+    context,
+    title: '删除书签',
+    message: '删除「$title」？',
+    confirmLabel: '删除',
   );
-  if (ok == true) onRemove();
+  if (ok) onRemove();
 }
 
 class _HistoryTile extends StatelessWidget {
@@ -199,7 +275,7 @@ class _HistoryTile extends StatelessWidget {
         '${_hostOf(entry.url)} · ${_timeLabel(entry.visitedAt)}',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: theme.textTheme.labelSmall,
+        style: theme.textTheme.bodySmall,
       ),
       trailing: IconButton(
         tooltip: '删除',
@@ -239,8 +315,13 @@ Future<void> showBrowserLibrarySheet(
         initialIndex: initialTab,
         child: Column(
           children: [
-            const TabBar(
-              tabs: [
+            TabBar(
+              labelColor: Theme.of(context).colorScheme.onSurface,
+              unselectedLabelColor: Theme.of(
+                context,
+              ).colorScheme.onSurfaceVariant,
+              indicatorColor: Theme.of(context).colorScheme.primary,
+              tabs: const [
                 Tab(text: '书签'),
                 Tab(text: '历史'),
                 Tab(text: '下载'),
@@ -249,14 +330,18 @@ Future<void> showBrowserLibrarySheet(
             Expanded(
               child: TabBarView(
                 children: [
-                  _BookmarksList(onOpen: (url) {
-                    Navigator.pop(context);
-                    onOpen(url);
-                  }),
-                  _HistoryList(onOpen: (url) {
-                    Navigator.pop(context);
-                    onOpen(url);
-                  }),
+                  _BookmarksList(
+                    onOpen: (url) {
+                      Navigator.pop(context);
+                      onOpen(url);
+                    },
+                  ),
+                  _HistoryList(
+                    onOpen: (url) {
+                      Navigator.pop(context);
+                      onOpen(url);
+                    },
+                  ),
                   const _DownloadsList(),
                 ],
               ),
@@ -281,29 +366,34 @@ class _BookmarksList extends StatelessWidget {
       builder: (context, _) {
         final items = library.bookmarks;
         if (items.isEmpty) return const _EmptyHint('还没有书签');
-        return ListView(
-          children: [
-            for (final b in items)
-              ListTile(
-                leading: const Icon(LucideIcons.star, size: 18),
-                title: Text(
-                  b.title.isEmpty ? b.url : b.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  b.url,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: IconButton(
-                  tooltip: '删除',
-                  icon: const Icon(LucideIcons.trash2, size: 18),
-                  onPressed: () => library.removeBookmark(b.url),
-                ),
-                onTap: () => onOpen(b.url),
+        return ListView.builder(
+          itemCount: items.length,
+          itemBuilder: (context, index) {
+            final b = items[index];
+            return ListTile(
+              leading: const Icon(LucideIcons.star, size: 18),
+              title: Text(
+                b.title.isEmpty ? b.url : b.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-          ],
+              subtitle: Text(
+                b.url,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: IconButton(
+                tooltip: '删除',
+                icon: const Icon(LucideIcons.trash2, size: 18),
+                onPressed: () => _confirmRemove(
+                  context,
+                  b.title.isEmpty ? b.url : b.title,
+                  () => library.removeBookmark(b.url),
+                ),
+              ),
+              onTap: () => onOpen(b.url),
+            );
+          },
         );
       },
     );
@@ -330,7 +420,16 @@ class _HistoryList extends StatelessWidget {
               child: TextButton.icon(
                 icon: const Icon(LucideIcons.trash2, size: 16),
                 label: const Text('清空历史'),
-                onPressed: library.clearHistory,
+                onPressed: () async {
+                  if (await showAppConfirmDialog(
+                    context,
+                    title: '清空浏览历史',
+                    message: '清空全部浏览历史？此操作无法撤销。',
+                    confirmLabel: '清空',
+                  )) {
+                    await library.clearHistory();
+                  }
+                },
               ),
             ),
             Expanded(
@@ -365,105 +464,110 @@ class _DownloadsList extends StatelessWidget {
       builder: (context, _) {
         final items = library.downloads;
         if (items.isEmpty) return const _EmptyHint('没有下载');
-        return ListView(
-          children: [
-            for (final d in items)
-              ListTile(
-                onTap: d.status == BrowserDownloadStatus.done
-                    ? () async {
-                        final error = await library.openDownload(d);
-                        if (error != null && context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(error)),
-                          );
-                        }
+        return ListView.builder(
+          itemCount: items.length,
+          itemBuilder: (context, index) {
+            final d = items[index];
+            return ListTile(
+              key: ValueKey(d.id),
+              onTap: d.status == BrowserDownloadStatus.done
+                  ? () async {
+                      final error = await library.openDownload(d);
+                      if (error != null && context.mounted) {
+                        AppToast.error(context, error);
                       }
-                    : null,
-                leading: Icon(switch (d.status) {
-                  BrowserDownloadStatus.running => LucideIcons.download,
-                  BrowserDownloadStatus.done => LucideIcons.fileCheck,
-                  BrowserDownloadStatus.failed => LucideIcons.fileX,
-                  BrowserDownloadStatus.cancelled => LucideIcons.ban,
-                }, size: 20),
-                title: Text(
-                  d.fileName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: d.status == BrowserDownloadStatus.running
-                    ? Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: LinearProgressIndicator(value: d.progress),
-                      )
-                    : Text(
-                        switch (d.status) {
-                          BrowserDownloadStatus.done =>
-                            '${_size(d.received)} · ${d.path ?? ''}'
-                                '${d.error == null ? '' : '\n${d.error}'}',
-                          BrowserDownloadStatus.failed =>
-                            '失败：${d.error ?? '未知错误'}',
-                          BrowserDownloadStatus.cancelled => '已取消',
-                          BrowserDownloadStatus.running => '',
-                        },
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall,
-                      ),
-                trailing: d.status == BrowserDownloadStatus.running
-                    ? IconButton(
-                        tooltip: '取消',
-                        icon: const Icon(LucideIcons.x, size: 18),
-                        onPressed: () => library.cancelDownload(d.id),
-                      )
-                    : PopupMenuButton<String>(
-                        onSelected: (v) async {
-                          if (v == 'open') {
-                            final error = await library.openDownload(d);
-                            if (error != null && context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text(error)),
-                              );
-                            }
-                          } else if (v == 'copy' && d.path != null) {
-                            await Clipboard.setData(
-                              ClipboardData(text: d.path!),
-                            );
-                          } else if (v == 'remove') {
-                            await library.removeDownload(d.id);
-                          } else if (v == 'delete') {
-                            await library.removeDownload(
-                              d.id,
-                              deleteFile: true,
-                            );
-                          }
-                        },
-                        itemBuilder: (_) => [
-                          if (d.status == BrowserDownloadStatus.done &&
-                              (d.contentUri != null ||
-                                  (d.path != null &&
-                                      File(d.path!).existsSync())))
-                            const PopupMenuItem(
-                              value: 'open',
-                              child: Text('打开'),
-                            ),
-                          if (d.path != null)
-                            const PopupMenuItem(
-                              value: 'copy',
-                              child: Text('复制文件路径'),
-                            ),
-                          const PopupMenuItem(
-                            value: 'remove',
-                            child: Text('从列表移除'),
-                          ),
-                          if (d.path != null)
-                            const PopupMenuItem(
-                              value: 'delete',
-                              child: Text('删除文件'),
-                            ),
-                        ],
-                      ),
+                    }
+                  : null,
+              leading: Icon(switch (d.status) {
+                BrowserDownloadStatus.running => LucideIcons.download,
+                BrowserDownloadStatus.done => LucideIcons.fileCheck,
+                BrowserDownloadStatus.failed => LucideIcons.fileX,
+                BrowserDownloadStatus.cancelled => LucideIcons.ban,
+              }, size: 20),
+              title: Text(
+                d.fileName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-          ],
+              subtitle: d.status == BrowserDownloadStatus.running
+                  ? Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: ValueListenableBuilder(
+                        valueListenable: library.downloadProgress,
+                        builder: (context, _, _) =>
+                            LinearProgressIndicator(value: d.progress),
+                      ),
+                    )
+                  : Text(
+                      switch (d.status) {
+                        BrowserDownloadStatus.done =>
+                          '${_size(d.received)} · ${d.path ?? ''}'
+                              '${d.error == null ? '' : '\n${d.error}'}',
+                        BrowserDownloadStatus.failed =>
+                          '失败：${d.error ?? '未知错误'}',
+                        BrowserDownloadStatus.cancelled => '已取消',
+                        BrowserDownloadStatus.running => '',
+                      },
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall,
+                    ),
+              trailing: d.status == BrowserDownloadStatus.running
+                  ? IconButton(
+                      tooltip: '取消',
+                      icon: const Icon(LucideIcons.x, size: 18),
+                      onPressed: () => library.cancelDownload(d.id),
+                    )
+                  : PopupMenuButton<String>(
+                      onSelected: (v) async {
+                        if (v == 'open') {
+                          final error = await library.openDownload(d);
+                          if (error != null && context.mounted) {
+                            AppToast.error(context, error);
+                          }
+                        } else if (v == 'copy' && d.path != null) {
+                          await AppToast.copy(
+                            context,
+                            d.path!,
+                            message: '文件路径已复制',
+                          );
+                        } else if (v == 'remove') {
+                          await library.removeDownload(d.id);
+                        } else if (v == 'delete') {
+                          if (!await showAppConfirmDialog(
+                            context,
+                            title: '删除文件',
+                            message: '删除文件「${d.fileName}」？此操作无法撤销。',
+                            confirmLabel: '删除',
+                          )) {
+                            return;
+                          }
+                          await library.removeDownload(d.id, deleteFile: true);
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        if (d.status == BrowserDownloadStatus.done &&
+                            (d.contentUri != null ||
+                                (d.path != null && File(d.path!).existsSync())))
+                          const PopupMenuItem(value: 'open', child: Text('打开')),
+                        if (d.path != null)
+                          const PopupMenuItem(
+                            value: 'copy',
+                            child: Text('复制文件路径'),
+                          ),
+                        const PopupMenuItem(
+                          value: 'remove',
+                          child: Text('从列表移除'),
+                        ),
+                        if (d.path != null)
+                          const PopupMenuItem(
+                            value: 'delete',
+                            child: Text('删除文件'),
+                          ),
+                      ],
+                    ),
+            );
+          },
         );
       },
     );
@@ -488,7 +592,7 @@ class _EmptyHint extends StatelessWidget {
       child: Text(
         text,
         style: theme.textTheme.bodySmall?.copyWith(
-          color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
+          color: theme.colorScheme.onSurfaceVariant,
         ),
       ),
     );
