@@ -75,8 +75,26 @@ abstract class AgentCheckpointBackend {
 
 /// 设置页检查点存储统计与一键清理管理接口（domain 层，零框架依赖）。
 abstract class AgentCheckpointStorageManager {
-  /// 扫描全部已配置工作区的 Git 检查点 ref / 影子索引及本地写前账本占用。
-  Future<List<CheckpointStorageSummary>> inspectAll();
+  /// 列出全部已配置工作区（只读配置，不执行命令、不建立连接）。
+  Future<List<CheckpointStorageWorkspace>> listWorkspaces();
+
+  /// 统计本地写前账本占用（纯本机文件，很快）。
+  Future<CheckpointLedgerUsage> measureLedger(String workspaceId);
+
+  /// 统计 Git 检查点 ref 与影子索引（每个工作区单次 exec）。
+  ///
+  /// 默认只查已记录的检查点仓库；[deep] 为 true 或尚无记录时在工作区内
+  /// 重新发现仓库（发现与统计合并在同一条命令里）。
+  Future<CheckpointGitUsage> measureGit(
+    String workspaceId, {
+    bool deep = false,
+  });
+
+  /// 读取上一次统计快照；没有或损坏时返回 null。
+  Future<CheckpointStorageSnapshot?> readCache();
+
+  /// 保存统计快照。
+  Future<void> writeCache(CheckpointStorageSnapshot snapshot);
 
   /// 清理单个工作区的全部历史检查点 ref、影子索引与写前账本。
   Future<void> clearWorkspace(String workspaceId);

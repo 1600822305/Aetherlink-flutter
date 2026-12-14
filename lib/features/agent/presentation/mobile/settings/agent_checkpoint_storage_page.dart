@@ -40,7 +40,17 @@ class _AgentCheckpointStoragePageState
 
   bool get _busy => _clearingAll || _clearingIds.isNotEmpty;
 
-  void _refresh() => ref.invalidate(agentCheckpointStorageSummariesProvider);
+  AgentCheckpointStorageController get _controller =>
+      ref.read(agentCheckpointStorageControllerProvider.notifier);
+
+  @override
+  void initState() {
+    super.initState();
+    // 先展示上次结果（内存 / 本地缓存），后台再刷新。
+    Future.microtask(() {
+      if (mounted) _controller.refresh();
+    });
+  }
 
   Future<void> _clearAll() => confirmStorageAction(
     context,
@@ -53,7 +63,7 @@ class _AgentCheckpointStoragePageState
     action: () async {
       setState(() => _clearingAll = true);
       try {
-        await clearAllCheckpointStorage(ref);
+        await _controller.clearAll();
       } finally {
         if (mounted) setState(() => _clearingAll = false);
       }
@@ -72,7 +82,7 @@ class _AgentCheckpointStoragePageState
         action: () async {
           setState(() => _clearingIds.add(summary.workspaceId));
           try {
-            await clearWorkspaceCheckpointStorage(ref, summary.workspaceId);
+            await _controller.clearWorkspace(summary.workspaceId);
           } finally {
             if (mounted) {
               setState(() => _clearingIds.remove(summary.workspaceId));
@@ -83,10 +93,11 @@ class _AgentCheckpointStoragePageState
 
   @override
   Widget build(BuildContext context) {
-    final async = ref.watch(agentCheckpointStorageSummariesProvider);
-    final summaries = async.value;
-    final total = summaries?.fold<int>(0, (s, e) => s + e.totalBytes) ?? 0;
-    final enabled = !_busy && !async.isLoading;
+    final theme = Theme.of(context);
+    final state = ref.watch(agentCheckpointStorageControllerProvider);
+    final summaries = state.summaries;
+    final enabled = !_busy && !state.refreshing;
+    final status = _statusLine(state);
 
     return PopScope(
       canPop: !_busy,
@@ -106,19 +117,41 @@ class _AgentCheckpointStoragePageState
             Row(
               children: [
                 Expanded(
-                  child: StorageUsageText('合计 ${formatStorageBytes(total)}'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      StorageUsageText(
+                        '合计 ${formatStorageBytes(state.totalBytes)}',
+                      ),
+                      if (status.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          status,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 12,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
                 IconButton(
-                  tooltip: '重新统计',
-                  onPressed: enabled ? _refresh : null,
+                  tooltip: '完整重新统计（重新查找仓库）',
+                  onPressed: enabled
+                      ? () => _controller.refresh(deep: true)
+                      : null,
                   icon: const Icon(LucideIcons.refreshCw, size: 16),
                 ),
               ],
             ),
-            if (async.isLoading || _busy) const LinearProgressIndicator(),
-            if (async.hasError && summaries == null)
-              StorageNotice('统计检查点占用失败：${async.error}'),
-            if (summaries != null) ...[
+            if (state.refreshing || _busy) ...[
+              const SizedBox(height: 8),
+              const LinearProgressIndicator(),
+            ],
+            if (!state.loaded)
+              const StorageNotice('正在读取工作区…')
+            else ...[
               const SizedBox(height: 16),
               StorageCard(
                 child: Padding(
@@ -136,14 +169,19 @@ class _AgentCheckpointStoragePageState
               ),
               const SizedBox(height: 8),
               if (summaries.isEmpty) const StorageNotice('暂无已配置的工作区'),
-              for (final s in summaries) ...[
+              for (final e in state.entries) ...[
                 WorkspaceCheckpointCard(
-                  summary: s,
+                  entry: e,
                   clearing:
-                      _clearingAll || _clearingIds.contains(s.workspaceId),
-                  onClear: enabled && s.hasAnyData
-                      ? () => _clearWorkspace(s)
+                      _clearingAll ||
+                      _clearingIds.contains(e.summary.workspaceId),
+                  onClear: !_busy && !e.gitMeasuring && e.summary.hasAnyData
+                      ? () => _clearWorkspace(e.summary)
                       : null,
+                  onMeasure: _busy || e.gitMeasuring
+                      ? null
+                      : () =>
+                            _controller.measureWorkspace(e.summary.workspaceId),
                 ),
                 const SizedBox(height: 12),
               ],
@@ -153,21 +191,35 @@ class _AgentCheckpointStoragePageState
                   label: _clearingAll ? '正在清理…' : '一键清理全部历史检查点',
                   description: '删除所有工作区的检查点 ref、影子索引与写前账本',
                   isDestructive: true,
-                  onTap: enabled && summaries.any((s) => s.hasAnyData)
-                      ? _clearAll
-                      : null,
+                  onTap: enabled && state.hasAnyData ? _clearAll : null,
                 ),
               ),
             ],
             const StorageNotice(
               '有 Git 的工作区自动使用就地影子索引（10MB 以上未跟踪大文件自动跳过）；'
-              '纯 SAF 或无 Git 目录自动使用本地写前账本。清理不会改动工作区文件与正常 Git 提交。',
+              '纯 SAF 或无 Git 目录自动使用本地写前账本。清理不会改动工作区文件与正常 Git 提交。'
+              '未连接的远程工作区显示上次结果，点按后再连接统计。',
             ),
           ],
         ),
       ),
     );
   }
+}
+
+/// 合计下方的状态行：「3 分钟前统计 · 正在更新」。
+String _statusLine(CheckpointStorageState state) {
+  final at = state.measuredAt;
+  if (at == null) return state.refreshing ? '正在统计…' : '';
+  final ago = _formatAgo(DateTime.now().difference(at));
+  return state.refreshing ? '$ago统计 · 正在更新' : '$ago统计';
+}
+
+String _formatAgo(Duration d) {
+  if (d.inMinutes < 1) return '刚刚';
+  if (d.inHours < 1) return '${d.inMinutes} 分钟前';
+  if (d.inDays < 1) return '${d.inHours} 小时前';
+  return '${d.inDays} 天前';
 }
 
 /// 总览卡：影子索引 / 写前账本两段占比条 + 图例 + 条目数。

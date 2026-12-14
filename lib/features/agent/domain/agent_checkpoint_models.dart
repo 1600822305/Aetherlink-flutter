@@ -334,4 +334,113 @@ class CheckpointStorageSummary {
       gitIndexBytes > 0 ||
       ledgerCount > 0 ||
       ledgerBytes > 0;
+
+  /// 空统计（尚未测量时的占位）。
+  static CheckpointStorageSummary empty(CheckpointStorageWorkspace ws) =>
+      CheckpointStorageSummary(
+        workspaceId: ws.id,
+        workspaceName: ws.name,
+        canExec: ws.canExec,
+      );
+
+  /// 用最新的工作区配置（名称 / 能力）覆盖，保留已有统计值。
+  CheckpointStorageSummary withWorkspace(CheckpointStorageWorkspace ws) =>
+      _copy(name: ws.name, canExec: ws.canExec);
+
+  CheckpointStorageSummary withGit(CheckpointGitUsage git) => _copy(
+    gitRepoCount: git.repoCount,
+    gitRefCount: git.refCount,
+    gitIndexBytes: git.indexBytes,
+    error: git.error,
+    replaceError: true,
+  );
+
+  CheckpointStorageSummary withLedger(CheckpointLedgerUsage ledger) => _copy(
+    ledgerCount: ledger.ledgerCount,
+    ledgerObjectCount: ledger.objectCount,
+    ledgerBytes: ledger.bytes,
+  );
+
+  CheckpointStorageSummary _copy({
+    String? name,
+    bool? canExec,
+    int? gitRepoCount,
+    int? gitRefCount,
+    int? gitIndexBytes,
+    int? ledgerCount,
+    int? ledgerObjectCount,
+    int? ledgerBytes,
+    String? error,
+    bool replaceError = false,
+  }) => CheckpointStorageSummary(
+    workspaceId: workspaceId,
+    workspaceName: name ?? workspaceName,
+    canExec: canExec ?? this.canExec,
+    gitRepoCount: gitRepoCount ?? this.gitRepoCount,
+    gitRefCount: gitRefCount ?? this.gitRefCount,
+    gitIndexBytes: gitIndexBytes ?? this.gitIndexBytes,
+    ledgerCount: ledgerCount ?? this.ledgerCount,
+    ledgerObjectCount: ledgerObjectCount ?? this.ledgerObjectCount,
+    ledgerBytes: ledgerBytes ?? this.ledgerBytes,
+    error: replaceError ? error : this.error,
+  );
+}
+
+/// 设置页可统计的工作区（列出时不执行命令、不建立连接）。
+class CheckpointStorageWorkspace {
+  const CheckpointStorageWorkspace({
+    required this.id,
+    required this.name,
+    required this.canExec,
+    this.isRemote = false,
+    this.connected = true,
+  });
+
+  final String id;
+  final String name;
+  final bool canExec;
+  final bool isRemote;
+  final bool connected;
+
+  /// 远程且当前未连接：自动统计时跳过 Git 部分，避免白等连接超时。
+  bool get offline => isRemote && !connected;
+}
+
+/// 单个工作区 Git 检查点 ref 与影子索引占用。
+class CheckpointGitUsage {
+  const CheckpointGitUsage({
+    this.repoCount = 0,
+    this.refCount = 0,
+    this.indexBytes = 0,
+    this.error,
+  });
+
+  final int repoCount;
+  final int refCount;
+  final int indexBytes;
+  final String? error;
+}
+
+/// 单个工作区本地写前账本占用。
+class CheckpointLedgerUsage {
+  const CheckpointLedgerUsage({
+    this.ledgerCount = 0,
+    this.objectCount = 0,
+    this.bytes = 0,
+  });
+
+  final int ledgerCount;
+  final int objectCount;
+  final int bytes;
+}
+
+/// 上一次统计结果的快照（持久化，用于设置页秒开）。
+class CheckpointStorageSnapshot {
+  const CheckpointStorageSnapshot({
+    required this.measuredAt,
+    required this.summaries,
+  });
+
+  final DateTime measuredAt;
+  final List<CheckpointStorageSummary> summaries;
 }

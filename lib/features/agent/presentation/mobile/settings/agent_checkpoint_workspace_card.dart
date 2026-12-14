@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/agent/application/agent_checkpoint_storage_provider.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
 import 'package:aetherlink_flutter/features/backup/domain/storage_report.dart';
 import 'package:aetherlink_flutter/features/backup/presentation/storage_widgets.dart';
@@ -9,18 +10,24 @@ import 'package:aetherlink_flutter/features/backup/presentation/storage_widgets.
 const kCheckpointIndexColor = Color(0xFF2563EB);
 const kCheckpointLedgerColor = Color(0xFFD97706);
 
-/// 单个工作区：信息区（名称 / 类型标签 / 占用 / 明细）+ 分隔线 + 清理行。
+/// 单个工作区：信息区（名称 / 类型标签 / 占用 / 明细 / 统计状态）+ 分隔线 + 清理行。
 class WorkspaceCheckpointCard extends StatelessWidget {
   const WorkspaceCheckpointCard({
     super.key,
-    required this.summary,
+    required this.entry,
     required this.clearing,
     required this.onClear,
+    required this.onMeasure,
   });
 
-  final CheckpointStorageSummary summary;
+  final CheckpointStorageEntry entry;
   final bool clearing;
   final VoidCallback? onClear;
+
+  /// 离线卡片点按「统计」时触发（会按需建立连接）。
+  final VoidCallback? onMeasure;
+
+  CheckpointStorageSummary get summary => entry.summary;
 
   @override
   Widget build(BuildContext context) {
@@ -114,6 +121,8 @@ class WorkspaceCheckpointCard extends StatelessWidget {
                     style: detailStyle?.copyWith(color: cs.error),
                   ),
                 ],
+                if (summary.canExec && (entry.gitMeasuring || entry.offline))
+                  _GitStatusLine(entry: entry, onMeasure: onMeasure),
               ],
             ),
           ),
@@ -128,6 +137,56 @@ class WorkspaceCheckpointCard extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// Git 部分的统计状态：统计中小转圈；远程未连接时可点按去统计。
+class _GitStatusLine extends StatelessWidget {
+  const _GitStatusLine({required this.entry, required this.onMeasure});
+
+  final CheckpointStorageEntry entry;
+  final VoidCallback? onMeasure;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final measuring = entry.gitMeasuring;
+    final color = measuring ? cs.onSurfaceVariant : cs.primary;
+    final style = theme.textTheme.bodySmall?.copyWith(
+      fontSize: 12,
+      height: 1.4,
+      color: color,
+    );
+    final row = Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (measuring)
+            SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(strokeWidth: 1.5, color: color),
+            )
+          else
+            Icon(LucideIcons.wifiOff, size: 13, color: color),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              measuring ? 'Git 检查点统计中…' : '未连接 · 显示上次结果，点按统计',
+              style: style,
+            ),
+          ),
+        ],
+      ),
+    );
+    if (measuring) return row;
+    return InkWell(
+      onTap: onMeasure,
+      borderRadius: BorderRadius.circular(6),
+      child: row,
     );
   }
 }

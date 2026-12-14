@@ -56,13 +56,20 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
     required CheckpointTargetResolver resolveTarget,
     Duration repoCacheTtl = const Duration(minutes: 10),
     DateTime Function()? now,
+    void Function(String workspaceId, List<String> repoRoots)?
+    onReposCheckpointed,
   }) : _resolveTarget = resolveTarget,
        _repoCacheTtl = repoCacheTtl,
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       _onReposCheckpointed = onReposCheckpointed;
 
   final CheckpointTargetResolver _resolveTarget;
   final Duration _repoCacheTtl;
   final DateTime Function() _now;
+
+  /// 快照成功后回报本次写入检查点的仓库（设置页统计据此免扫描）。
+  final void Function(String workspaceId, List<String> repoRoots)?
+  _onReposCheckpointed;
 
   /// 实例级仓库发现缓存：cacheKey → (discovery, cachedAt)。
   final Map<String, (CheckpointRepoDiscovery, DateTime)> _repoCache = {};
@@ -1222,6 +1229,10 @@ class GitBatchCheckpointBackend implements AgentCheckpointBackend {
       final detail = firstError ?? (stderr.isNotEmpty ? stderr : '未知错误');
       return AgentCheckpointResult.unavailable('git 快照失败：$detail');
     }
+
+    try {
+      _onReposCheckpointed?.call(target.workspaceId, commits.keys.toList());
+    } catch (_) {}
 
     return AgentCheckpointResult.ok(
       commits,

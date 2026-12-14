@@ -323,6 +323,11 @@ class WorkspaceChangeEvent {
 abstract class WorkspaceBackend {
   WorkspaceCapabilities get capabilities;
 
+  /// 传输层当前是否已连通。无连接概念的后端（SAF / PRoot / mock）恒为 true；
+  /// SSH 后端尚未建连或连接已断开时为 false。调用方可据此跳过非必要的后台
+  /// 统计，避免触发一次可能要等很久才超时的连接。
+  bool get isConnected => true;
+
   /// Round-trips [value] through the backend's transport. Used to verify
   /// the underlying channel / connection is wired before doing real work.
   Future<String> echo(String value);

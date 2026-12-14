@@ -126,6 +126,9 @@ class RemoteSshBackend extends WorkspaceBackend {
       );
 
   @override
+  bool get isConnected => _sftp != null && _alive;
+
+  @override
   Stream<WorkspaceChangeEvent> watch() => _changes.stream;
 
   // ===== connection lifecycle =====

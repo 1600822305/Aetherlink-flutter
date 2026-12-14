@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -6,17 +7,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'package:aetherlink_flutter/app/di/agent_checkpoint_storage_manager.dart';
 import 'package:aetherlink_flutter/app/di/agent_workspace_access.dart';
+import 'package:aetherlink_flutter/features/agent/data/checkpoint_storage_store.dart';
 import 'package:aetherlink_flutter/features/agent/data/file_ledger_checkpoint_backend.dart';
 import 'package:aetherlink_flutter/features/agent/data/git_batch_checkpoint_backend.dart';
 import 'package:aetherlink_flutter/features/agent/data/hybrid_checkpoint_backend.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_backend.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
-import 'package:aetherlink_flutter/features/workspace/application/workspace_backend_provider.dart';
 import 'package:aetherlink_flutter/features/workspace/application/workspace_git_status.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace_backend.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
 
 export 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_backend.dart';
 export 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
@@ -26,10 +27,32 @@ Future<Directory> _fileHistoryDirForWorkspace(String workspaceId) async {
   return Directory(p.join(support.path, 'file_history', workspaceId));
 }
 
+Future<File> _checkpointStoreFile(String name) async {
+  final support = await getApplicationSupportDirectory();
+  return File(p.join(support.path, 'agent_checkpoints', name));
+}
+
+/// 各工作区建过检查点的 Git 仓库登记表（设置页统计免扫描）。
+final _checkpointRepoRegistryProvider = Provider<CheckpointRepoRegistry>(
+  (ref) => CheckpointRepoRegistry(
+    resolveFile: () => _checkpointStoreFile('repo_registry.json'),
+  ),
+);
+
+/// 设置页上一次检查点占用统计结果（秒开用）。
+final _checkpointStorageCacheProvider = Provider<CheckpointStorageCacheStore>(
+  (ref) => CheckpointStorageCacheStore(
+    resolveFile: () => _checkpointStoreFile('storage_cache.json'),
+  ),
+);
+
 final _gitCheckpointBackendProvider = Provider<GitBatchCheckpointBackend>((
   ref,
 ) {
+  final registry = ref.watch(_checkpointRepoRegistryProvider);
   return GitBatchCheckpointBackend(
+    onReposCheckpointed: (workspaceId, roots) =>
+        unawaited(registry.addIfTracked(workspaceId, roots)),
     resolveTarget: (workspaceId) async {
       // 检查点/回滚是破坏性操作，绑定解析失败不回退到其他工作区。
       final resolved = await resolveAgentWorkspace(
@@ -83,9 +106,11 @@ final agentCheckpointBackendProvider = Provider<AgentCheckpointBackend>((ref) {
 /// 设置页检查点存储统计与一键清理管理器组合根。
 final agentCheckpointStorageManagerProvider =
     Provider<AgentCheckpointStorageManager>((ref) {
-      return _AppAgentCheckpointStorageManager(
+      return AppAgentCheckpointStorageManager(
         ref,
-        ref.watch(_fileLedgerCheckpointBackendProvider),
+        ledgerBackend: ref.watch(_fileLedgerCheckpointBackendProvider),
+        registry: ref.watch(_checkpointRepoRegistryProvider),
+        cache: ref.watch(_checkpointStorageCacheProvider),
       );
     });
 
@@ -114,115 +139,6 @@ Future<void> cleanupAgentCheckpointTasks(
       taskIds: entry.value,
       knownRepoRoots: groupedRoots[entry.key] ?? const {},
     );
-  }
-}
-
-class _AppAgentCheckpointStorageManager
-    implements AgentCheckpointStorageManager {
-  const _AppAgentCheckpointStorageManager(this._ref, this._ledgerBackend);
-
-  final Ref _ref;
-  final FileLedgerCheckpointBackend _ledgerBackend;
-
-  @override
-  Future<List<CheckpointStorageSummary>> inspectAll() async {
-    List<Workspace> workspaces;
-    try {
-      workspaces = await loadWorkspaces(_ref);
-    } catch (_) {
-      workspaces = const [];
-    }
-    final summaries = <CheckpointStorageSummary>[];
-    for (final ws in workspaces) {
-      final ledger = await _ledgerBackend.measureStorage(ws.id);
-      final backend = _ref.read(workspaceBackendProvider(ws));
-      final canExec = backend.capabilities.canExec;
-      var gitRepoCount = 0;
-      var gitRefCount = 0;
-      var gitIndexBytes = 0;
-      String? error;
-
-      if (canExec) {
-        try {
-          final discovery = await discoverGitReposDetailed(backend, ws.root);
-          if (discovery.roots.isNotEmpty) {
-            final cmd =
-                GitBatchCheckpointBackend.buildMeasureAllCheckpointsCommand(
-                  discovery.roots,
-                );
-            final res = await backend.exec(
-              cmd,
-              workingDirectory: ws.root,
-              timeout: const Duration(seconds: 30),
-            );
-            final measured =
-                GitBatchCheckpointBackend.parseMeasureAllCheckpointsOutput(
-                  res.stdout,
-                );
-            gitRepoCount = measured.repoCount;
-            gitRefCount = measured.refCount;
-            gitIndexBytes = measured.indexBytes;
-          }
-        } catch (e) {
-          error = '$e';
-        }
-      }
-
-      summaries.add(
-        CheckpointStorageSummary(
-          workspaceId: ws.id,
-          workspaceName: ws.name,
-          canExec: canExec,
-          gitRepoCount: gitRepoCount,
-          gitRefCount: gitRefCount,
-          gitIndexBytes: gitIndexBytes,
-          ledgerCount: ledger.ledgerCount,
-          ledgerObjectCount: ledger.objectCount,
-          ledgerBytes: ledger.totalBytes,
-          error: error,
-        ),
-      );
-    }
-    return summaries;
-  }
-
-  @override
-  Future<void> clearWorkspace(String workspaceId) async {
-    await _ledgerBackend.clearAllLedgers(workspaceId);
-    final resolved = await resolveAgentWorkspace(
-      _ref,
-      workspaceId,
-      allowFallback: false,
-    );
-    if (resolved == null) return;
-    final (ws, backend) = resolved;
-    if (!backend.capabilities.canExec) return;
-    try {
-      final discovery = await discoverGitReposDetailed(backend, ws.root);
-      if (discovery.roots.isEmpty) return;
-      final cmd = GitBatchCheckpointBackend.buildClearAllCheckpointsCommand(
-        discovery.roots,
-      );
-      if (cmd.isEmpty) return;
-      await backend.exec(
-        cmd,
-        workingDirectory: ws.root,
-        timeout: const Duration(minutes: 1),
-      );
-    } catch (_) {}
-  }
-
-  @override
-  Future<void> clearAll() async {
-    List<Workspace> workspaces;
-    try {
-      workspaces = await loadWorkspaces(_ref);
-    } catch (_) {
-      workspaces = const [];
-    }
-    for (final ws in workspaces) {
-      await clearWorkspace(ws.id);
-    }
   }
 }
 
