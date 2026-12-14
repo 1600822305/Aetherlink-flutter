@@ -124,6 +124,9 @@ class AgentRuntime {
     bool enableSubagents = true,
     String? boundWorkspaceId,
     Model? modelOverride,
+    // 浏览器会话的作用域：传任务 id，同一话题跨轮次复用同一批浏览器会话
+    //（交接给用户后，下一轮还能回到那一页），共驾页也据此找回所属话题。
+    String? taskId,
   }) async {
     // 模式动态目录（免重启模式切换）：按模式懒装配并缓存，LLM
     // 客户端每轮按任务当前模式解析，enter/exit_plan_mode 落库后
@@ -152,6 +155,7 @@ class AgentRuntime {
         _refOf,
         catalog,
         boundWorkspaceId: boundWorkspaceId,
+        browserScope: taskId,
       ),
       catalog,
       boundWorkspaceId: boundWorkspaceId,
@@ -1350,8 +1354,10 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
     Ref Function() refOf,
     this._catalog, {
     String? boundWorkspaceId,
+    String? browserScope,
   }) : _refOf = refOf,
-       _boundWorkspaceId = boundWorkspaceId {
+       _boundWorkspaceId = boundWorkspaceId,
+       _browserScope = browserScope {
     _executor = ChatToolExecutor(
       refOf,
       assistantId: () => '',
@@ -1370,6 +1376,10 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
   /// 锚定它（而不是内置终端/当前工作区），避免智能体越出绑定工作区
   /// 看到/操作其他终端会话。
   final String? _boundWorkspaceId;
+
+  /// 浏览器会话作用域（任务 id）。为空时退回运行级会话键，行为同旧版。
+  final String? _browserScope;
+
   final Ref Function() _refOf;
   late final ChatToolExecutor _executor;
 
@@ -1503,6 +1513,10 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
       // skills 目录），合并全局技能库后执行；其余路由照常分发。
       final pending = route is SkillReadToolRoute
           ? _readSkillWithProjectSkills(args)
+          : route is BuiltinToolRoute &&
+                route.serverName == kBrowserServerName &&
+                (_browserScope?.isNotEmpty ?? false)
+          ? runBrowserTool(route.toolName, args, scope: _browserScope)
           : _executor.runTool(
               route,
               call.name,

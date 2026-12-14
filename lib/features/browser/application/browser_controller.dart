@@ -55,13 +55,13 @@ class BrowserController {
   BrowserSessionManager get manager => tabs.manager;
 
   /// 见 [BrowserTabsController.restore]。
-  Future<bool> restore({String? previewPath}) async {
+  Future<bool> restore({String? previewPath, String? sessionId}) async {
     try {
       await Future.wait([search.load(), home.load()]);
     } catch (_) {
       // 偏好读取失败仍可使用默认搜索。
     }
-    return tabs.restore(previewPath: previewPath);
+    return tabs.restore(previewPath: previewPath, sessionId: sessionId);
   }
 
   /// 清除所有标签共享的网络资源缓存和图标缓存（不删书签、历史、Cookie）。

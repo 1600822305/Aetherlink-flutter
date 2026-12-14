@@ -10,6 +10,7 @@ import 'package:aetherlink_flutter/features/agent/application/timeline_blocks.da
 import 'package:aetherlink_flutter/features/agent/application/timeline_view.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/browser_handoff_banner.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/plan_panel.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/agent_event_tile.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/plan_ready_card.dart';
@@ -256,6 +257,8 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
           retryKey: agentLlmRetryKey(widget.taskId),
           margin: const EdgeInsets.fromLTRB(12, 0, 12, 4),
         ),
+        // 智能体在内置浏览器里请你接手时：「去处理」直达那个标签。
+        BrowserHandoffBanner(taskId: widget.taskId),
         _TaskBuilder(
           taskId: widget.taskId,
           watchKey: (t) => t.status,

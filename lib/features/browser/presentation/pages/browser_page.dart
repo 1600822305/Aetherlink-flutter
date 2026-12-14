@@ -20,34 +20,39 @@ import 'package:aetherlink_flutter/features/browser/presentation/layouts/browser
 import 'package:aetherlink_flutter/features/browser/presentation/library/library_sheet.dart';
 import 'package:aetherlink_flutter/features/browser/presentation/menu/browser_menu_sheet.dart';
 import 'package:aetherlink_flutter/features/browser/presentation/pages/browser_chrome.dart';
+import 'package:aetherlink_flutter/features/browser/presentation/pages/browser_page_codrive.dart';
 import 'package:aetherlink_flutter/features/browser/presentation/pages/browser_page_dialogs.dart';
 import 'package:aetherlink_flutter/features/browser/presentation/theme/browser_theme.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 
 class BrowserPage extends StatelessWidget {
-  const BrowserPage({super.key, this.previewPath});
+  const BrowserPage({super.key, this.previewPath, this.sessionId});
 
   /// 从工具结果缩略图进入时的缩略图路径，用来定位产生它的会话。
   final String? previewPath;
 
+  /// 直接打开的会话（话题页交接横幅「去处理」）。
+  final String? sessionId;
+
   @override
   Widget build(BuildContext context) => Theme(
     data: browserTheme(Theme.of(context)),
-    child: _BrowserBody(previewPath: previewPath),
+    child: _BrowserBody(previewPath: previewPath, sessionId: sessionId),
   );
 }
 
 class _BrowserBody extends ConsumerStatefulWidget {
-  const _BrowserBody({this.previewPath});
+  const _BrowserBody({this.previewPath, this.sessionId});
 
   final String? previewPath;
+  final String? sessionId;
 
   @override
   ConsumerState<_BrowserBody> createState() => _BrowserBodyState();
 }
 
 class _BrowserBodyState extends ConsumerState<_BrowserBody>
-    with BrowserPageDialogs<_BrowserBody>
+    with BrowserPageDialogs<_BrowserBody>, BrowserPageCoDrive<_BrowserBody>
     implements BrowserChrome {
   @override
   late final BrowserController browser;
@@ -80,11 +85,13 @@ class _BrowserBodyState extends ConsumerState<_BrowserBody>
       if (mounted) AppToast.error(context, message);
     };
     addressFocus.addListener(_onAddressFocus);
+    startFollowingAgent();
     unawaited(_restore());
   }
 
   @override
   void dispose() {
+    stopFollowingAgent();
     addressFocus.removeListener(_onAddressFocus);
     browser.dispose();
     address.dispose();
@@ -94,7 +101,10 @@ class _BrowserBodyState extends ConsumerState<_BrowserBody>
   }
 
   Future<void> _restore() async {
-    final released = await browser.restore(previewPath: widget.previewPath);
+    final released = await browser.restore(
+      previewPath: widget.previewPath,
+      sessionId: widget.sessionId,
+    );
     if (mounted && released) {
       AppToast.info(context, '这一步的浏览器会话已释放，无法查看实时页面');
     }

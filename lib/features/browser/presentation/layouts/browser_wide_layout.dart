@@ -28,8 +28,8 @@ class BrowserWideLayout extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = BrowserPalette.of(context);
     final capsule = CoDriveCapsule.maybe(
+      chrome: chrome,
       view: view,
-      manager: chrome.browser.manager,
       isFloating: false,
     );
     return Scaffold(

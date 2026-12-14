@@ -82,7 +82,8 @@ class BrowserTabsController extends ChangeNotifier {
 
   /// 恢复上次的用户标签。[previewPath] 是工具结果里的缩略图时，优先选中产生
   /// 它的会话；该会话已经释放时返回 true，页面据此提示无法查看实时页面。
-  Future<bool> restore({String? previewPath}) async {
+  /// [sessionId] 指定直接打开的会话（话题页「去处理」），优先级最高。
+  Future<bool> restore({String? previewPath, String? sessionId}) async {
     final saved = await _repository.load();
     if (_disposed) return false;
     for (final tab in saved.tabs) {
@@ -90,9 +91,11 @@ class BrowserTabsController extends ChangeNotifier {
       final n = int.tryParse(tab.id.replaceFirst(_kUserTabStem, ''));
       if (n != null && n > _userTabSeq) _userTabSeq = n;
     }
-    final selected = previewPath == null
-        ? saved.selectedId
-        : browserSessionForPreview(previewPath);
+    final selected =
+        sessionId ??
+        (previewPath == null
+            ? saved.selectedId
+            : browserSessionForPreview(previewPath));
     _restored = true;
     if (selected != null && manager.sessionInfos.any((i) => i.id == selected)) {
       _selectedId = selected;

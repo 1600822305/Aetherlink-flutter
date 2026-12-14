@@ -434,6 +434,7 @@ class AgentSubagentRunner implements AgentSubagentLauncher {
           enableSubagents: false,
           boundWorkspaceId: child.workspaceId,
           modelOverride: childModel,
+          taskId: child.id,
         );
     runtime.setHookTimeline(_hookTimelineFor(child.id));
     runtime.setHookRewake(_hookRewakeFor(child.id));

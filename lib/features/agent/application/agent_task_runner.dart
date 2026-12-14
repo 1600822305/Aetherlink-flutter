@@ -588,6 +588,7 @@ class AgentTaskRunner extends _$AgentTaskRunner {
           profile,
           mode: task.mode,
           boundWorkspaceId: task.workspaceId,
+          taskId: task.id,
         );
     if (!_canSubmit(task)) {
       _tokens.remove(task.id);

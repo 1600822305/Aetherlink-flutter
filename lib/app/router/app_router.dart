@@ -63,6 +63,7 @@ import 'package:aetherlink_flutter/features/world_book/presentation/mobile/world
 import 'package:aetherlink_flutter/features/world_book/presentation/mobile/world_book_page.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/ssh_connection.dart';
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/file_ops/ssh_connection_form_page.dart';
+import 'package:aetherlink_flutter/app/di/agent_browser_access.dart';
 import 'package:aetherlink_flutter/features/browser/presentation/pages/browser_page.dart';
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/file_ops/termux_setup_page.dart';
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/git/git_review_page.dart';
@@ -239,8 +240,16 @@ abstract final class AppRouter {
       GoRoute(
         path: browserCoDrivePath,
         name: 'browser-codrive',
-        pageBuilder: (context, state) =>
-            _instant(state, BrowserPage(previewPath: state.extra as String?)),
+        pageBuilder: (context, state) => _instant(
+          state,
+          BrowserPage(
+            previewPath: state.extra is String ? state.extra as String : null,
+            sessionId: switch (state.extra) {
+              BrowserSessionTarget(:final sessionId) => sessionId,
+              _ => null,
+            },
+          ),
+        ),
       ),
       GoRoute(
         path: buddyPath,

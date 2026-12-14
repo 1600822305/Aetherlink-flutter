@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'package:aetherlink_flutter/app/di/agent_browser_access.dart';
 import 'package:aetherlink_flutter/app/di/app_main_mode.dart';
 import 'package:aetherlink_flutter/app/di/behavior_settings_access.dart';
 import 'package:aetherlink_flutter/app/di/mobile_background_access.dart';
@@ -120,6 +121,9 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
     // On MIUI devices binding takes several seconds; starting early ensures
     // the engine is ready by the time the user presses speak.
     ref.read(ttsControllerProvider);
+    // 智能体 ↔ 内置浏览器交接桥：常驻监听控制权变化，用户在浏览器点「交回」
+    // 后自动叫醒所属话题（页面不在前台时也要生效，所以在这里起）。
+    ref.read(agentBrowserHandoffsProvider);
     // Instantiate the 刷新率 controller so the persisted preference is
     // re-asserted to the display on every launch (it does not survive process
     // death on the platform side).
@@ -294,6 +298,7 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
         }
         PerfMonitor.instance.setRoute(path);
       }
+
       provider.addListener(report);
       report();
       MobileBackgroundCoordinator.instance.setConversationOpener(

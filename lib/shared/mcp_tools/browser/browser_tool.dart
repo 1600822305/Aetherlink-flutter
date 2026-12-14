@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:aetherlink_browser/aetherlink_browser.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_agent_activity.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_library.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/tools/tool_helpers.dart';
 import 'package:path_provider/path_provider.dart';
@@ -117,9 +118,22 @@ Future<McpToolResult> runBrowserTool(
   BrowserSessionManager? manager,
   ScreenshotDirProvider? screenshotDir,
   String? scope,
+  BrowserAgentActivity? activity,
 }) async {
   final sessions = manager ?? _defaultManager();
   final args = _scopeSession(scope, rawArgs);
+  final sessionId =
+      args['session'] as String? ?? BrowserSessionManager.defaultSessionId;
+  // 先记再跑：共驾胶囊在动作进行中就能显示"正在点击…"。用户主导时
+  // 工具只能观察，不算智能体在动。
+  if (toolName != 'browser_take_over' &&
+      sessions.ownershipOf(sessionId) == SessionOwnership.agent) {
+    (activity ?? BrowserAgentActivity.instance).record(
+      sessionId,
+      toolName,
+      args,
+    );
+  }
   try {
     final result = await _dispatch(toolName, args, sessions, screenshotDir);
     final hinted = _withCoDriveHint(toolName, args, sessions, result);
@@ -497,9 +511,10 @@ Future<McpToolResult> _handOff(
   return McpToolResult(
     '已将浏览器会话交给用户${note == null ? '' : '（$note）'}。'
     '用户可在内置浏览器直接操作同一页面'
-    '${url == null ? '' : '（当前 $url）'}。在用户点「交回给智能体」之前，'
-    '该会话的导航/交互会被拒绝，只能观察；请告诉用户需要做什么并等待，'
-    '之后用 browser_take_over 确认控制权并重新快照。',
+    '${url == null ? '' : '（当前 $url）'}。在用户点「交回」之前，'
+    '该会话的导航/交互会被拒绝，只能观察。请用一句话告诉用户需要做什么，'
+    '然后结束本轮等待：用户交回后系统会自动发消息通知你继续，届时先用 '
+    'browser_take_over 确认控制权并重新快照。不要轮询等待。',
   );
 }
 

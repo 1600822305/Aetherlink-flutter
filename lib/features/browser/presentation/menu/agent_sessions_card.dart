@@ -26,7 +26,6 @@ class AgentSessionsCard extends StatelessWidget {
     final agentTabs = view.agentTabs;
     if (agentTabs.isEmpty) return const SizedBox.shrink();
     final p = BrowserPalette.of(context);
-    final manager = chrome.browser.manager;
     final tabs = chrome.browser.tabs;
     return Container(
       margin: const EdgeInsets.only(top: 4),
@@ -61,8 +60,8 @@ class AgentSessionsCard extends StatelessWidget {
               onOpen: () => act(() => chrome.selectTab(t.id)),
               onToggle: () => act(
                 () => t.info!.ownership == SessionOwnership.agent
-                    ? manager.userClaim(t.id)
-                    : manager.takeOver(t.id),
+                    ? chrome.claim(t.id)
+                    : chrome.handBack(t.id),
               ),
             ),
         ],

@@ -12,7 +12,7 @@ const Skill kBrowserSkill = Skill(
   emoji: '🌏',
   tags: ['浏览器', '网页', '自动化'],
   source: SkillSource.builtin,
-  version: '1.8.1',
+  version: '1.9.0',
   author: 'AetherLink',
   enabled: true,
   content: '''
@@ -124,19 +124,21 @@ browser_run(script: `
 
 - 工具的 `session` 参数只在本对话内有效：不同 id 是独立浏览器窗口
   （登录态/cookie 全局共享），其他对话的会话互不可见；缺省为 main。
+  同一对话跨轮次复用同一批会话，上一轮打开的页面下一轮仍在。
 - 用户点步骤预览或从侧栏进入内置浏览器，可以旁观同一实时页面。
   打开、滑动查看、切换标签、退出旁观都不代表接管，不要因此停工、
   调交接工具或要求用户“交回”。用户自己的浏览标签不属于你的会话。
 - 新窗口可能打开为独立弹窗，名称如 tab1；也可能因实例已满未打开。
   不要猜测弹窗编号或盲目重点击。用户完成弹窗操作后，回原会话核对结果。
 - 遇到登录、验证码、滑块等自己搞不定的环节：`browser_hand_off`
-  （带 note 说明要用户做什么）提醒用户亲自操作，完成后
-  等用户在共驾页点「交回给智能体」后再 `browser_take_over` 确认。
+  （带 note 说明要用户做什么），用一句话告诉用户后**结束本轮**。
+  用户在内置浏览器点「交回」后，系统会自动发消息叫你继续；收到后先
+  `browser_take_over` 确认、重新快照，再接着做。不要轮询等待。
 - 用户点「接管」或你主动交出后，该会话只能观察：open/click/input/
   select/press/scroll/run 被拒绝。收到 userControlled 就停止操作，
   不轮询、不换会话绕过；不要读取用户正在输入的敏感信息。只有用户点
-  「交回给智能体」才能恢复，browser_take_over 只确认，不能强制收回。
-  交回后重新快照，不沿用旧 @N。
+  「交回」才能恢复，browser_take_over 只确认，不能强制收回。用户交回
+  时同样会自动通知你；交回后重新快照，不沿用旧 @N。
 - 改页面的操作超时（结果未确认）后，该会话会拒绝新的改动操作
   （observationRequired），直到你用 browser_snapshot_dom /
   browser_read 成功观察一次；观察后再判断上一步是否已生效，

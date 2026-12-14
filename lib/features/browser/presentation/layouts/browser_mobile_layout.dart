@@ -39,7 +39,7 @@ class BrowserMobileLayout extends StatelessWidget {
         !atStart;
     final capsule = atStart
         ? null
-        : CoDriveCapsule.maybe(view: view, manager: chrome.browser.manager);
+        : CoDriveCapsule.maybe(chrome: chrome, view: view);
     return Scaffold(
       backgroundColor: p.card,
       resizeToAvoidBottomInset: true,

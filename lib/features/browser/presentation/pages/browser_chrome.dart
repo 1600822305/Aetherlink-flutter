@@ -61,6 +61,15 @@ abstract interface class BrowserChrome {
   /// 停止加载；仍在展示该会话时把进度条收起。
   Future<void> stopLoading(HeadlessBrowserSession session);
 
+  /// 共驾：接管智能体的标签（之后它只能看）。
+  void claim(String id);
+
+  /// 共驾：把标签交回给智能体；交接桥会自动叫醒它继续。
+  void handBack(String id);
+
+  /// 离开浏览器，回到智能体对话。
+  void backToChat();
+
   void onPageScroll(int y);
   void onPageTitleChanged();
   void onPageUrlChanged(
