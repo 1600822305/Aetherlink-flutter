@@ -2,40 +2,47 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/features/browser/application/browser_address_controller.dart';
+import 'package:aetherlink_flutter/features/browser/presentation/dialogs/browser_sheet.dart';
+import 'package:aetherlink_flutter/features/browser/presentation/theme/browser_palette.dart';
 
 /// 选择默认搜索引擎。返回 null 表示用户取消。
 Future<BrowserSearchEngine?> showSearchEngineSheet(
   BuildContext context, {
   required BrowserSearchEngine current,
 }) {
-  return showModalBottomSheet<BrowserSearchEngine>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
-    useSafeArea: true,
-    builder: (sheet) => SafeArea(
-      child: ListView(
+  return showBrowserSheet<BrowserSearchEngine>(
+    context,
+    builder: (sheet) {
+      final p = BrowserPalette.of(sheet);
+      return ListView(
         shrinkWrap: true,
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
         children: [
-          ListTile(
-            title: Text(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+            child: Text(
               '默认搜索引擎',
-              style: Theme.of(
-                sheet,
-              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: p.text,
+              ),
             ),
           ),
           for (final engine in BrowserSearchEngine.values)
             ListTile(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
               title: Text(engine.label),
               subtitle: Text(engine.host),
               trailing: engine == current
-                  ? const Icon(LucideIcons.check)
+                  ? Icon(LucideIcons.check, color: p.accent)
                   : null,
               onTap: () => Navigator.pop(sheet, engine),
             ),
         ],
-      ),
-    ),
+      );
+    },
   );
 }

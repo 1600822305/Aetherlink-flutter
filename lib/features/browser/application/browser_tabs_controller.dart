@@ -55,6 +55,7 @@ class BrowserTabsController extends ChangeNotifier {
   String? _shownId;
   HeadlessBrowserSession? _shownSession;
   int _userTabSeq = 0;
+  ClosedTabs? _lastClosed;
   Timer? _saveTimer;
   bool _restored = false;
   bool _disposed = false;
@@ -68,6 +69,10 @@ class BrowserTabsController extends ChangeNotifier {
 
   /// 上一帧实际渲染的会话；异步回调据此判断结果是否已过期。
   HeadlessBrowserSession? get shownSession => _shownSession;
+
+  /// 最近一次可撤销的关闭，多窗口底栏的 ↶ 用它恢复；恢复后清空。只记最近
+  /// 一次，与小米浏览器一致。
+  ClosedTabs? get lastClosed => _lastClosed;
 
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -299,15 +304,18 @@ class BrowserTabsController extends ChangeNotifier {
       _closing.removeAll(closing);
       _notify();
     }
-    return ClosedTabs(
+    final closed = ClosedTabs(
       count: closing.length,
       restorable: restorable,
       previousId: previous,
     );
+    if (restorable.isNotEmpty) _lastClosed = closed;
+    return closed;
   }
 
   /// 撤销关闭：按网址重建标签。返回应重新选中的标签 id。
   String? reopenClosed(ClosedTabs closed) {
+    if (identical(_lastClosed, closed)) _lastClosed = null;
     String? restore;
     for (final entry in closed.restorable.entries) {
       final id = newUserTabId();
@@ -315,6 +323,7 @@ class BrowserTabsController extends ChangeNotifier {
       if (entry.key == closed.previousId) restore = id;
     }
     scheduleSave();
+    _notify();
     return restore;
   }
 

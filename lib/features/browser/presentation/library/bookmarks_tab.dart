@@ -1,17 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/browser/presentation/dialogs/browser_confirm_dialog.dart';
 import 'package:aetherlink_flutter/features/browser/presentation/library/empty_hint.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_library.dart';
-import 'package:aetherlink_flutter/shared/widgets/app_confirm_dialog.dart';
 
-/// 删除书签前确认。起始页书签宫格的长按删除也走这里。
+/// 删除书签前确认。首页快捷网址的长按删除也走这里。
 Future<void> confirmRemoveBookmark(
   BuildContext context,
   String title,
   VoidCallback onRemove,
 ) async {
-  final ok = await showAppConfirmDialog(
+  final ok = await showBrowserConfirmDialog(
     context,
     title: '删除书签',
     message: '删除「$title」？',

@@ -3,9 +3,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/browser/presentation/dialogs/browser_confirm_dialog.dart';
 import 'package:aetherlink_flutter/features/browser/presentation/library/empty_hint.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_library.dart';
-import 'package:aetherlink_flutter/shared/widgets/app_confirm_dialog.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 
 /// 资料库 · 下载页。
@@ -111,7 +111,7 @@ class _DownloadTile extends StatelessWidget {
     } else if (action == 'remove') {
       await library.removeDownload(d.id);
     } else if (action == 'delete') {
-      if (!await showAppConfirmDialog(
+      if (!await showBrowserConfirmDialog(
         context,
         title: '删除文件',
         message: '删除文件「${d.fileName}」？此操作无法撤销。',

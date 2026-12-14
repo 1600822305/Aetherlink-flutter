@@ -58,10 +58,5 @@ class BrowserContentView extends StatelessWidget {
     return const ReleasedPlaceholder();
   }
 
-  Widget _startPage() => BrowserStartPage(
-    onOpen: (url) => chrome.go(view.id, url),
-    onSearch: chrome.addressFocus.requestFocus,
-    engine: chrome.browser.search.engine.label,
-    onLibrary: chrome.openLibrary,
-  );
+  Widget _startPage() => BrowserStartPage(chrome: chrome, view: view);
 }

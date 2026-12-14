@@ -1,12 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-/// 宽屏顶部标签条里的一个标签。
+import 'package:aetherlink_flutter/features/browser/presentation/theme/browser_palette.dart';
+
+/// 宽屏顶部标签条里的一个标签。智能体标签用橙色机器人；主导中再加一个
+/// 橙点代替关闭按钮（旁观中不能关）。
 class WideTab extends StatelessWidget {
   const WideTab({
     super.key,
     required this.title,
     required this.isAgent,
+    required this.isAgentActive,
     required this.isSelected,
     required this.onTap,
     required this.onClose,
@@ -14,19 +18,19 @@ class WideTab extends StatelessWidget {
 
   final String title;
   final bool isAgent;
+  final bool isAgentActive;
   final bool isSelected;
   final VoidCallback onTap;
   final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    const shape = BorderRadius.vertical(top: Radius.circular(10));
+    final p = BrowserPalette.of(context);
+    const shape = BorderRadius.vertical(top: Radius.circular(12));
     return Padding(
-      padding: const EdgeInsets.only(right: 2),
+      padding: const EdgeInsets.only(right: 4),
       child: Material(
-        color: isSelected ? cs.surface : Colors.transparent,
+        color: isSelected ? p.card : Colors.transparent,
         borderRadius: shape,
         child: InkWell(
           borderRadius: shape,
@@ -39,24 +43,41 @@ class WideTab extends StatelessWidget {
                 Icon(
                   isAgent ? LucideIcons.bot : LucideIcons.globe,
                   size: 14,
-                  color: cs.onSurfaceVariant,
+                  color: isAgent ? p.agent : p.textSecondary,
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 7),
                 Expanded(
                   child: Text(
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: isSelected ? p.text : p.textSecondary,
+                    ),
                   ),
                 ),
-                IconButton(
-                  tooltip: '关闭标签',
-                  iconSize: 14,
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(LucideIcons.x),
-                  onPressed: onClose,
-                ),
+                if (isAgentActive)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: p.agent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  )
+                else
+                  IconButton(
+                    tooltip: '关闭标签',
+                    iconSize: 14,
+                    color: p.textSecondary,
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(LucideIcons.x),
+                    onPressed: onClose,
+                  ),
               ],
             ),
           ),

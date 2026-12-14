@@ -20,12 +20,15 @@ abstract interface class BrowserChrome {
   /// 当前网页加载进度，1 表示加载完成。
   ValueNotifier<double> get progress;
 
+  /// 正在输入网址/搜索词：手机上是全屏搜索页，宽屏上是地址栏下的联想面板。
   bool get isEditing;
 
-  /// 手机上网页下滑后工具条收成一行网址。
+  /// 手机上网页下滑后顶栏收成一行网址、底栏隐藏。
   bool get isCompact;
   bool get isShowingTabs;
 
+  void openSearch();
+  void closeSearch();
   void expandToolbar();
   void exit();
 
@@ -35,6 +38,9 @@ abstract interface class BrowserChrome {
   void selectTab(String id);
   Future<void> closeTab(String id);
   Future<void> closePersonalTabs(BrowserView view);
+
+  /// 恢复最近一次关闭的标签（多窗口底栏的 ↶）。
+  void undoClose();
   void openTabs();
   void closeTabSwitcher();
 
@@ -42,6 +48,7 @@ abstract interface class BrowserChrome {
   void openLibrary(int tab);
   Future<void> chooseSearchEngine();
   Future<void> clearCache();
+  Future<void> share(String url, String title);
 
   /// 旁观中尝试操作网页时提示先接管。
   void explainPreview();

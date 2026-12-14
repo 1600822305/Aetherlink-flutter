@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/browser/presentation/dialogs/browser_confirm_dialog.dart';
 import 'package:aetherlink_flutter/features/browser/presentation/library/empty_hint.dart';
 import 'package:aetherlink_flutter/features/browser/presentation/library/history_tile.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_library.dart';
-import 'package:aetherlink_flutter/shared/widgets/app_confirm_dialog.dart';
 
 /// 资料库 · 历史页。
 class HistoryTab extends StatelessWidget {
@@ -28,7 +28,7 @@ class HistoryTab extends StatelessWidget {
                 icon: const Icon(LucideIcons.trash2, size: 16),
                 label: const Text('清空历史'),
                 onPressed: () async {
-                  if (await showAppConfirmDialog(
+                  if (await showBrowserConfirmDialog(
                     context,
                     title: '清空浏览历史',
                     message: '清空全部浏览历史？此操作无法撤销。',

@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 
+import 'package:aetherlink_flutter/features/browser/presentation/theme/browser_palette.dart';
+
 // 应用提供的是 M2 角色；未指定的 M3 容器色会回退到纯主色或 surface。
+// 浏览器自己的配色走 [BrowserPalette]，这里的 colorScheme 只服务于沿用
+// Material 默认样式的控件（ListTile、TextField、开关等）。
 ThemeData browserTheme(ThemeData base) {
   final cs = base.colorScheme;
   final text = base.textTheme;
@@ -26,6 +30,15 @@ ThemeData browserTheme(ThemeData base) {
   );
   return base.copyWith(
     colorScheme: scheme,
+    extensions: [
+      ...base.extensions.values.where((e) => e is! BrowserPalette),
+      dark ? BrowserPalette.dark : BrowserPalette.light,
+    ],
+    switchTheme: base.switchTheme.copyWith(
+      trackColor: WidgetStateProperty.resolveWith(
+        (s) => s.contains(WidgetState.selected) ? BrowserPalette.kAccent : null,
+      ),
+    ),
     dividerColor: line,
     iconTheme: base.iconTheme.copyWith(color: cs.onSurface),
     textTheme: text.copyWith(

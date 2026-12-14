@@ -111,6 +111,7 @@ class BrowserNavigationController extends ChangeNotifier {
     final url = search.resolve(input);
     if (url == null) return;
     onAccepted?.call();
+    if (search.isQuery(input)) unawaited(search.rememberSearch(input));
     final fromHome = tabs.homeId == id;
     if (fromHome) tabs.leaveHome();
     if (tabs.isWatching(id) || (fromHome && !isUserTabId(id))) {

@@ -2,6 +2,7 @@ import 'package:aetherlink_browser/aetherlink_browser.dart';
 import 'package:flutter/foundation.dart';
 
 import 'package:aetherlink_flutter/features/browser/application/browser_address_controller.dart';
+import 'package:aetherlink_flutter/features/browser/application/browser_home_preferences.dart';
 import 'package:aetherlink_flutter/features/browser/application/browser_navigation_controller.dart';
 import 'package:aetherlink_flutter/features/browser/application/browser_preview_controller.dart';
 import 'package:aetherlink_flutter/features/browser/application/browser_tabs_controller.dart';
@@ -25,18 +26,30 @@ class BrowserController {
       navigation.forget(id);
       previews.forget(id);
     };
-    return BrowserController._(search, tabs, navigation, previews);
+    return BrowserController._(
+      search,
+      tabs,
+      navigation,
+      previews,
+      BrowserHomePreferences(),
+    );
   }
 
-  BrowserController._(this.search, this.tabs, this.navigation, this.previews)
-    : listenable = Listenable.merge([tabs.manager, tabs, navigation]);
+  BrowserController._(
+    this.search,
+    this.tabs,
+    this.navigation,
+    this.previews,
+    this.home,
+  ) : listenable = Listenable.merge([tabs.manager, tabs, navigation, home]);
 
   final BrowserAddressController search;
   final BrowserTabsController tabs;
   final BrowserNavigationController navigation;
   final BrowserPreviewController previews;
+  final BrowserHomePreferences home;
 
-  /// 页面重建的信号源：会话增减/所有权变化、标签状态、导航状态。
+  /// 页面重建的信号源：会话增减/所有权变化、标签状态、导航状态、首页模块。
   final Listenable listenable;
 
   BrowserSessionManager get manager => tabs.manager;
@@ -44,7 +57,7 @@ class BrowserController {
   /// 见 [BrowserTabsController.restore]。
   Future<bool> restore({String? previewPath}) async {
     try {
-      await search.load();
+      await Future.wait([search.load(), home.load()]);
     } catch (_) {
       // 偏好读取失败仍可使用默认搜索。
     }
@@ -61,6 +74,7 @@ class BrowserController {
   void dispose() {
     navigation.dispose();
     previews.dispose();
+    home.dispose();
     tabs.dispose();
   }
 }

@@ -1,61 +1,52 @@
 import 'package:flutter/material.dart';
 
-/// 菜单宫格的一格：方形图标底 + 文字，四列排布。[onTap] 为 null 时置灰。
+import 'package:aetherlink_flutter/features/browser/presentation/theme/browser_palette.dart';
+
+/// 菜单宫格的一格：线性图标 + 文字，不带底色（同小米菜单）。
+/// [onTap] 为 null 时置灰；[isOn] 表示开关类功能已开启，图标变蓝。
 class MenuTile extends StatelessWidget {
   const MenuTile({
     super.key,
     required this.icon,
     required this.label,
     this.onTap,
-    this.highlighted = false,
+    this.isOn = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
-
-  /// 开关类功能处于开启状态（如已收藏）。
-  final bool highlighted;
+  final bool isOn;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
+    final p = BrowserPalette.of(context);
     final enabled = onTap != null;
-    final color = enabled ? cs.onSurface : theme.disabledColor;
-    return FractionallySizedBox(
-      widthFactor: 0.25,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          child: Column(
-            children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: highlighted
-                      ? cs.primaryContainer
-                      : cs.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Icon(
-                  icon,
-                  size: 20,
-                  color: highlighted ? cs.primary : color,
-                ),
+    final color = !enabled
+        ? p.textMuted
+        : isOn
+        ? p.accent
+        : p.text;
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: BrowserMetrics.iconSize, color: color),
+            const SizedBox(height: 7),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                color: enabled ? p.text : p.textMuted,
               ),
-              const SizedBox(height: 6),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelSmall?.copyWith(color: color),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

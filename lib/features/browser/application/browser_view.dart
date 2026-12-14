@@ -46,4 +46,20 @@ class BrowserView {
   bool get isUserTab => isUserTabId(id);
   bool get isWatching => info?.ownership == SessionOwnership.agent;
   bool get hasPersonalTabs => tabs.any((t) => t.isOpened && t.isUserTab);
+
+  /// 用户自己的标签（含尚未加载的新标签）。
+  List<BrowserTab> get userTabs => [
+    for (final t in tabs)
+      if (t.isUserTab) t,
+  ];
+
+  /// 智能体开的标签。
+  List<BrowserTab> get agentTabs => [
+    for (final t in tabs)
+      if (!t.isUserTab && t.isOpened) t,
+  ];
+
+  /// 有智能体正在主导的标签：标签数角标上亮橙点。
+  bool get hasActiveAgent =>
+      agentTabs.any((t) => t.info!.ownership == SessionOwnership.agent);
 }

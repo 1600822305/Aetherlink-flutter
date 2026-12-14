@@ -19,20 +19,54 @@ typedef BrowserSuggestion = ({String url, String title, bool isBookmark});
 
 class BrowserAddressController {
   static const _kSearchKey = 'browser.searchEngine';
+  static const _kRecentKey = 'browser.recentSearches';
+  static const int _kRecentCap = 10;
   BrowserSearchEngine engine = BrowserSearchEngine.bing;
 
+  /// 最近搜索词，新的在前。只记搜索词，不记直接输入的网址。
+  List<String> recentSearches = const [];
+
   Future<void> load() async {
-    final saved = (await SharedPreferences.getInstance()).getString(
-      _kSearchKey,
-    );
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_kSearchKey);
     engine =
         BrowserSearchEngine.values.asNameMap()[saved] ??
         BrowserSearchEngine.bing;
+    recentSearches = prefs.getStringList(_kRecentKey) ?? const [];
   }
 
   Future<void> select(BrowserSearchEngine next) async {
     final prefs = await SharedPreferences.getInstance();
     if (await prefs.setString(_kSearchKey, next.name)) engine = next;
+  }
+
+  /// 输入会被当作搜索词（而不是网址）时为 true。
+  bool isQuery(String value) {
+    final url = resolve(value);
+    if (url == null) return false;
+    return searchText(Uri.parse(url)) == value.trim() &&
+        !value.trim().startsWith('https://');
+  }
+
+  Future<void> rememberSearch(String query) async {
+    final text = query.trim();
+    if (text.isEmpty) return;
+    recentSearches = [
+      text,
+      ...recentSearches.where((q) => q != text),
+    ].take(_kRecentCap).toList();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_kRecentKey, recentSearches);
+    } catch (_) {}
+  }
+
+  Future<void> clearRecentSearches() async {
+    recentSearches = const [];
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_kRecentKey);
+    } catch (_) {}
   }
 
   String? resolve(String value) {

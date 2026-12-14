@@ -139,6 +139,26 @@ void main() {
     expect(manager.lastUrlOf('user::web8'), 'https://a.dev/');
   });
 
+  test('the last close is kept for the ↶ button until it is undone', () async {
+    build(_two);
+    await tabs.restore();
+    tabs.resolve(showTabs: false);
+    expect(tabs.lastClosed, isNull);
+
+    final closed = (await tabs.closeSessions(['user::web7']))!;
+    expect(tabs.lastClosed, same(closed));
+
+    tabs.reopenClosed(closed);
+    expect(tabs.lastClosed, isNull);
+  });
+
+  test('drafts without a page are not undoable', () async {
+    build();
+    await tabs.restore();
+    expect(await tabs.closeSessions(['user::nothing']), isNotNull);
+    expect(tabs.lastClosed, isNull);
+  });
+
   test('agent tabs are watched until the user claims them', () async {
     build();
     await tabs.restore();
