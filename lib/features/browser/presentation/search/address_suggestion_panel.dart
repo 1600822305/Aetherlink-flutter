@@ -5,8 +5,10 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:aetherlink_flutter/features/browser/application/browser_address_controller.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 
-class BrowserAddressPanel extends StatelessWidget {
-  const BrowserAddressPanel({
+/// 地址栏获得焦点时覆盖在网页上的联想面板：直达/搜索、粘贴并前往、
+/// 书签与历史联想。
+class AddressSuggestionPanel extends StatelessWidget {
+  const AddressSuggestionPanel({
     super.key,
     required this.controller,
     required this.input,

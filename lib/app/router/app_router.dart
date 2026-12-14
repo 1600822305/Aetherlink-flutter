@@ -63,7 +63,7 @@ import 'package:aetherlink_flutter/features/world_book/presentation/mobile/world
 import 'package:aetherlink_flutter/features/world_book/presentation/mobile/world_book_page.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/ssh_connection.dart';
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/file_ops/ssh_connection_form_page.dart';
-import 'package:aetherlink_flutter/features/browser/presentation/browser_codrive_page.dart';
+import 'package:aetherlink_flutter/features/browser/presentation/pages/browser_page.dart';
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/file_ops/termux_setup_page.dart';
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/git/git_review_page.dart';
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/workspace_management_page.dart';
@@ -239,10 +239,8 @@ abstract final class AppRouter {
       GoRoute(
         path: browserCoDrivePath,
         name: 'browser-codrive',
-        pageBuilder: (context, state) => _instant(
-          state,
-          BrowserCoDrivePage(previewPath: state.extra as String?),
-        ),
+        pageBuilder: (context, state) =>
+            _instant(state, BrowserPage(previewPath: state.extra as String?)),
       ),
       GoRoute(
         path: buddyPath,
@@ -450,8 +448,7 @@ abstract final class AppRouter {
       GoRoute(
         path: worldBookPath,
         name: 'worldBook',
-        pageBuilder: (context, state) =>
-            _instant(state, const WorldBookPage()),
+        pageBuilder: (context, state) => _instant(state, const WorldBookPage()),
       ),
       GoRoute(
         path: worldBookDetailPath,
