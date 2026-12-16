@@ -25,7 +25,11 @@ void main() {
       final out = prepareHtmlForPreview(src);
       expect(out.startsWith('<!DOCTYPE html>'), isTrue);
       expect(out.indexOf(csp), greaterThan(out.indexOf('<head>')));
-      expect(out.indexOf(csp), lessThan(out.indexOf('<script>')));
+      expect(out.indexOf(csp), lessThan(out.indexOf('<script>alert')));
+      expect(
+        out.indexOf(kHtmlPreviewErrorHook),
+        lessThan(out.indexOf('<script>alert')),
+      );
       expect(out, contains('name="viewport"'));
       expect(csp.allMatches(out).length, 1);
     });
@@ -47,7 +51,7 @@ void main() {
 
     test('只有 <html> 没有 <head> 时补一个 head', () {
       final out = prepareHtmlForPreview('<html><body>x</body></html>');
-      expect(out, contains('<html>\n<head>\n<meta charset="utf-8">'));
+      expect(out, contains('<html><head><meta charset="utf-8">'));
       expect(out.indexOf(csp), lessThan(out.indexOf('<body>')));
     });
 
@@ -55,9 +59,45 @@ void main() {
       final out = prepareHtmlForPreview(
         '  <div id="app"></div>\n<script>1</script>',
       );
-      expect(out.startsWith('<!DOCTYPE html>\n<html>\n<head>'), isTrue);
-      expect(out, contains('<body>\n<div id="app"></div>'));
-      expect(out.indexOf(csp), lessThan(out.indexOf('<script>')));
+      expect(out.startsWith('<!DOCTYPE html><html><head>'), isTrue);
+      expect(out, contains('<body>  <div id="app"></div>'));
+      expect(out.indexOf(csp), lessThan(out.indexOf('<script>1')));
+    });
+
+    test('注入不增加行数：控制台行号与源码一致', () {
+      const sources = [
+        '\n\n<!DOCTYPE html>\n<html>\n<head>\n<title>x</title>\n</head>\n'
+            '<body>\n<script>oops()</script>\n</body>\n</html>\n',
+        '<html>\n<body>\n<p>x</p>\n</body>\n</html>',
+        '<div>\n<p>x</p>\n</div>\n<script>\nboom();\n</script>',
+        '<!DOCTYPE html>\n<div>\nfragment\n</div>',
+      ];
+      for (final src in sources) {
+        final out = prepareHtmlForPreview(src, viewportWidth: 1280);
+        expect(
+          '\n'.allMatches(out).length,
+          '\n'.allMatches(src).length,
+          reason: src,
+        );
+      }
+    });
+
+    test('viewportWidth 替换文档自带的 viewport', () {
+      const src =
+          '<html><head>'
+          "<meta name='viewport' content='width=device-width'>"
+          '<META NAME="Viewport" CONTENT="initial-scale=1"/>'
+          '</head></html>';
+      final out = prepareHtmlForPreview(src, viewportWidth: 768);
+      expect(out, contains('<meta name="viewport" content="width=768">'));
+      expect(out, isNot(contains('device-width')));
+      expect(out.toLowerCase(), isNot(contains('initial-scale=1')));
+    });
+
+    test('captureErrors=false 时不注入错误捕获脚本', () {
+      final out = prepareHtmlForPreview('<div></div>', captureErrors: false);
+      expect(out, isNot(contains(kHtmlPreviewErrorHook)));
+      expect(out, isNot(contains('<script>')));
     });
 
     test('CSP 禁止一切网络连接', () {
