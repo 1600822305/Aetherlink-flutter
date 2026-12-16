@@ -8,6 +8,8 @@ import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_setting
 import 'package:aetherlink_flutter/shared/widgets/deferred_content.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 import '../html_preview/html_preview_page.dart';
+import '../html_preview/html_version_scope.dart';
+import '../html_preview/html_versions.dart';
 import 'code_block_body.dart';
 import 'code_block_fullscreen.dart';
 import 'code_block_search.dart';
@@ -125,7 +127,14 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
     });
   }
 
-  void _openFullScreen(_CodeSettings cs, bool isDark) {
+  /// [code]/[language] 缺省时打开本代码块；HTML 预览页借它显示其它版本的
+  /// 源码或版本 diff。
+  void _openFullScreen(
+    _CodeSettings cs,
+    bool isDark, {
+    String? code,
+    String? language,
+  }) {
     final highlightTheme = resolveTheme(cs.highlightTheme, isDark);
     final fontSize = cs.fontSize.toDouble();
     final theme = Theme.of(context);
@@ -147,16 +156,18 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
     Navigator.of(context).push(
       PageRouteBuilder<void>(
         pageBuilder: (_, __, ___) => CodeBlockFullScreen(
-          code: widget.code,
-          language: widget.language,
-          highlightLanguage: _cachedHighlightLanguage,
+          code: code ?? widget.code,
+          language: language ?? widget.language,
+          highlightLanguage: language == null
+              ? _cachedHighlightLanguage
+              : normalizeHighlightLanguage(language),
           highlightTheme: highlightTheme,
           codeStyle: codeStyle,
           lineNumberStyle: lineNumberStyle,
           gutterBorderColor: border,
           showLineNumbers: cs.showLineNumbers,
           wrappable: cs.wrappable,
-          gutterStartLine: widget.gutterStartLine,
+          gutterStartLine: code == null ? widget.gutterStartLine : 1,
         ),
         transitionDuration: Duration.zero,
         reverseTransitionDuration: Duration.zero,
@@ -165,12 +176,18 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
   }
 
   void _openHtmlPreview(_CodeSettings cs, bool isDark) {
+    final scope = HtmlVersionScope.maybeOf(context);
+    final versions = scope == null
+        ? HtmlVersionSet.single(widget.code)
+        : selectRelatedVersions(scope.load(), widget.code);
     Navigator.of(context).push(
       PageRouteBuilder<void>(
         pageBuilder: (_, __, ___) => HtmlPreviewPage(
-          html: widget.code,
-          onViewSource: () {
-            if (mounted) _openFullScreen(cs, isDark);
+          versions: versions,
+          onViewCode: (code, language) {
+            if (mounted) {
+              _openFullScreen(cs, isDark, code: code, language: language);
+            }
           },
         ),
         transitionDuration: Duration.zero,

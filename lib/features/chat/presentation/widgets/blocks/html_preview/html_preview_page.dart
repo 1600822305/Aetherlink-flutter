@@ -14,6 +14,7 @@ import 'package:aetherlink_flutter/features/chat/application/message_export_serv
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/chat_input_bar/chat_input_bar.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 import 'html_fix_prompt.dart';
+import 'html_versions.dart';
 
 // 代码块只需要这两个判定；经由这里转出，包的 import 边界保持在本目录。
 export 'package:aetherlink_html_preview/aetherlink_html_preview.dart'
@@ -49,22 +50,24 @@ bool get _isDesktop =>
 /// 由用户主动从代码块点开，所以 JS 默认开启；消息列表里永远不挂 WebView。
 class HtmlPreviewPage extends StatefulWidget {
   const HtmlPreviewPage({
-    required this.html,
-    required this.onViewSource,
+    required this.versions,
+    required this.onViewCode,
     super.key,
   });
 
-  final String html;
+  /// 同一页面在对话里的各个版本；没有历史时只有当前这一份。
+  final HtmlVersionSet versions;
 
-  /// 打开源码视图（复用代码块的全屏查看器，由调用方提供）。
-  final VoidCallback onViewSource;
+  /// 打开代码查看器（复用代码块的全屏查看器，由调用方提供）：
+  /// 查看源码传 `html`，对比版本传 `diff`。
+  final void Function(String code, String language) onViewCode;
 
   @override
   State<HtmlPreviewPage> createState() => _HtmlPreviewPageState();
 }
 
 class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
-  late final String? _docTitle = extractHtmlTitle(widget.html);
+  late int _index = widget.versions.currentIndex;
   final HtmlConsoleLog _console = HtmlConsoleLog();
   HtmlPreviewHandle? _handle;
   bool _jsEnabled = true;
@@ -73,10 +76,50 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
   int _runId = 0;
   double _progress = 0;
 
+  String get _html => widget.versions.versions[_index].html;
+  String? get _docTitle => extractHtmlTitle(_html);
+
   @override
   void dispose() {
     _console.dispose();
     super.dispose();
+  }
+
+  void _switchVersion(int index) {
+    if (index == _index) return;
+    setState(() {
+      _index = index;
+      _runId++;
+      _progress = 0;
+    });
+  }
+
+  void _compareWithPrevious(int index) {
+    final vs = widget.versions.versions;
+    if (index <= 0) return;
+    final diff = buildHtmlVersionDiff(vs[index - 1].html, vs[index].html);
+    if (diff.isEmpty) {
+      AppToast.info(context, '与上一版内容相同');
+      return;
+    }
+    widget.onViewCode(diff, 'diff');
+  }
+
+  Future<void> _showVersions() async {
+    final set = widget.versions;
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => _VersionSheet(
+        set: set,
+        selected: _index,
+        onCompare: (i) {
+          Navigator.pop(ctx);
+          _compareWithPrevious(i);
+        },
+      ),
+    );
+    if (picked != null && mounted) _switchVersion(picked);
   }
 
   void _rerun() => setState(() {
@@ -121,11 +164,9 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
 
   Future<void> _saveFile() async {
     try {
-      final saved = await saveExportTextFile(
-        widget.html,
-        '${_fileStem()}.html',
-        ['html'],
-      );
+      final saved = await saveExportTextFile(_html, '${_fileStem()}.html', [
+        'html',
+      ]);
       if (saved && mounted) AppToast.success(context, '已保存');
     } catch (e) {
       if (mounted) AppToast.error(context, '保存失败：$e');
@@ -136,7 +177,7 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
   /// 走系统分享，由用户选浏览器或文件管理器。
   Future<void> _openOrShare() async {
     try {
-      final file = await _writeTemp('${_fileStem()}.html', text: widget.html);
+      final file = await _writeTemp('${_fileStem()}.html', text: _html);
       if (_isDesktop) {
         final ok = await launchUrl(Uri.file(file.path));
         if (!ok && mounted) AppToast.error(context, '无法打开浏览器');
@@ -197,7 +238,7 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
     if (errors.isEmpty) return;
     final prompt = buildHtmlFixPrompt(
       errors: errors,
-      source: widget.html,
+      source: _html,
       title: _docTitle,
     );
     final hook = ChatInputBar.insertTextHook;
@@ -242,9 +283,9 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
       case _MoreAction.toggleJs:
         _toggleJs();
       case _MoreAction.viewSource:
-        widget.onViewSource();
+        widget.onViewCode(_html, 'html');
       case _MoreAction.copy:
-        AppToast.copy(context, widget.html);
+        AppToast.copy(context, _html);
       case _MoreAction.saveFile:
         _saveFile();
       case _MoreAction.openOrShare:
@@ -287,6 +328,23 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
           ),
         ),
         actions: [
+          if (widget.versions.hasHistory)
+            TextButton(
+              onPressed: _showVersions,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 32),
+                foregroundColor: labelColor,
+              ),
+              child: Text(
+                'v${_index + 1}/${widget.versions.versions.length}',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
           IconButton(
             icon: Icon(LucideIcons.rotateCw, size: 18, color: labelColor),
             tooltip: '重新运行',
@@ -453,8 +511,8 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
                 height: constraints.maxHeight,
                 child: SandboxedHtmlView(
                   // 换 key = 销毁重建：重新运行、切 JS、改排版宽度都拿到干净环境。
-                  key: ValueKey((_runId, _jsEnabled, override)),
-                  html: widget.html,
+                  key: ValueKey((_runId, _index, _jsEnabled, override)),
+                  html: _html,
                   javaScriptEnabled: _jsEnabled,
                   viewportWidth: override,
                   onExternalLink: _confirmExternal,
@@ -761,6 +819,95 @@ class _PanelIcon extends StatelessWidget {
         icon,
         size: 14,
         color: onTap == null ? color.withValues(alpha: 0.35) : color,
+      ),
+    );
+  }
+}
+
+class _VersionSheet extends StatelessWidget {
+  const _VersionSheet({
+    required this.set,
+    required this.selected,
+    required this.onCompare,
+  });
+
+  final HtmlVersionSet set;
+  final int selected;
+  final ValueChanged<int> onCompare;
+
+  static String _time(DateTime? t) {
+    if (t == null) return '';
+    String two(int v) => v.toString().padLeft(2, '0');
+    final local = t.toLocal();
+    final now = DateTime.now();
+    final hm = '${two(local.hour)}:${two(local.minute)}';
+    final sameDay =
+        local.year == now.year &&
+        local.month == now.month &&
+        local.day == now.day;
+    return sameDay ? hm : '${two(local.month)}-${two(local.day)} $hm';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurface.withValues(alpha: 0.55);
+    final versions = set.versions;
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.6,
+        ),
+        child: ListView.builder(
+          shrinkWrap: true,
+          itemCount: versions.length,
+          itemBuilder: (context, row) {
+            // 新版本在上。
+            final i = versions.length - 1 - row;
+            final v = versions[i];
+            final delta = htmlVersionDelta(set, i);
+            final meta = [
+              _time(v.createdAt),
+              if (v.modelName != null && v.modelName!.isNotEmpty) v.modelName!,
+              if (delta != null) '+${delta.added} −${delta.removed} 行',
+            ].where((e) => e.isNotEmpty).join(' · ');
+            final isSelected = i == selected;
+            return ListTile(
+              selected: isSelected,
+              onTap: () => Navigator.pop(context, i),
+              leading: CircleAvatar(
+                radius: 14,
+                backgroundColor: isSelected
+                    ? theme.colorScheme.primary
+                    : theme.colorScheme.onSurface.withValues(alpha: 0.08),
+                child: Text(
+                  'v${i + 1}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: isSelected
+                        ? theme.colorScheme.onPrimary
+                        : theme.colorScheme.onSurface,
+                  ),
+                ),
+              ),
+              title: Text(
+                i == versions.length - 1 ? '最新版本' : '版本 ${i + 1}',
+                style: const TextStyle(fontSize: 14),
+              ),
+              subtitle: meta.isEmpty
+                  ? null
+                  : Text(meta, style: TextStyle(fontSize: 12, color: muted)),
+              trailing: i == 0
+                  ? null
+                  : IconButton(
+                      tooltip: '与上一版对比',
+                      icon: const Icon(LucideIcons.gitCompare, size: 18),
+                      onPressed: () => onCompare(i),
+                    ),
+            );
+          },
+        ),
       ),
     );
   }
