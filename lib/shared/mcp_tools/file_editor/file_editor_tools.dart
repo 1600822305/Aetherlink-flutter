@@ -12,6 +12,7 @@ import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_read_handlers.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_write_handlers.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/html_preview_handler.dart';
 
 /// The built-in MCP server name this router serves.
 const String kFileEditorServerName = '@aether/file-editor';
@@ -70,6 +71,8 @@ Future<McpToolResult> runFileEditorTool(
         return await deleteFile(ref, args);
       case 'edit':
         return await editFile(ref, args, sessionKey: sessionKey);
+      case 'preview_html':
+        return await previewHtml(ref, args);
     }
     return fileEditorError('未知的工具: $toolName');
   } on FileEditorError catch (e) {

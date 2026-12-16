@@ -1302,6 +1302,36 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
         'required': ['path'],
       },
     ),
+    McpToolDefinition(
+      name: 'preview_html',
+      description:
+          '在离屏沙箱浏览器里渲染一个 HTML 页面并截图，同时返回控制台报错（行号即源码行号）。'
+          '用于写完或改完 HTML 后做视觉自检：截图在智能体模式下以图片随结果返回，'
+          '可直接看出布局错位、文字溢出、空白、配色等问题。'
+          'path（工作区 HTML 文件）与 html（内联源码）二选一。'
+          '页面在断网沙箱中运行：fetch/XHR 被禁止，只能加载内联资源与常见 CDN'
+          '（jsdelivr/unpkg/cdnjs/tailwind），相对路径的 CSS/JS/图片不会加载。',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'path': {
+            'type': 'string',
+            'description': 'HTML 文件路径（与 html 二选一）；相对路径按工作区根目录解析',
+          },
+          'html': {'type': 'string', 'description': '内联 HTML 源码（与 path 二选一）'},
+          'width': {
+            'type': 'integer',
+            'description':
+                '视口宽度（CSS 像素，320–1920），默认 390（手机）；'
+                '桌面布局用 1280',
+          },
+          'full_page': {
+            'type': 'boolean',
+            'description': '是否截整页（高度封顶 6 倍宽），默认 true；false 只截首屏',
+          },
+        },
+      },
+    ),
   ],
   '@aether/knowledge': [
     McpToolDefinition(

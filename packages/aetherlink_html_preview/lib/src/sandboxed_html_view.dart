@@ -5,6 +5,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'console_log.dart';
 import 'html_document.dart';
 import 'navigation_policy.dart';
+import 'webview_config.dart';
 import 'windows_environment.dart';
 
 /// 宿主对预览 WebView 仅有的操作面。刻意不暴露 InAppWebViewController，
@@ -81,62 +82,24 @@ class _SandboxedHtmlViewState extends State<SandboxedHtmlView> {
       HtmlPreviewWindowsEnvironment.instance.get();
   bool _awaitingInitialLoad = true;
 
-  InAppWebViewSettings _settings() {
-    final isApple =
-        defaultTargetPlatform == TargetPlatform.iOS ||
-        defaultTargetPlatform == TargetPlatform.macOS;
-    return InAppWebViewSettings(
-      javaScriptEnabled: widget.javaScriptEnabled,
-      javaScriptCanOpenWindowsAutomatically: false,
-      supportMultipleWindows: false,
-      allowFileAccess: false,
-      allowContentAccess: false,
-      allowFileAccessFromFileURLs: false,
-      allowUniversalAccessFromFileURLs: false,
-      mixedContentMode: MixedContentMode.MIXED_CONTENT_NEVER_ALLOW,
-      mediaPlaybackRequiresUserGesture: true,
-      geolocationEnabled: false,
-      thirdPartyCookiesEnabled: false,
-      // 只在 Apple 平台开：那里是每个 WebView 独立的非持久 data store。
-      // Android 的 incognito 会调 CookieManager.removeAllCookies()，
-      // 把内置浏览器的登录态一起清掉。Windows 靠独立 profile 隔离。
-      incognito: isApple,
-      // Android 需要这两项才按 viewport width=N 排版并缩放到可视宽度。
-      useWideViewPort: true,
-      loadWithOverviewMode: true,
-      useShouldOverrideUrlLoading: true,
-      isInspectable: kDebugMode,
-    );
-  }
-
   Future<NavigationActionPolicy?> _police(
     InAppWebViewController _,
     NavigationAction action,
   ) async {
-    final raw = action.request.url;
-    final url = raw == null ? null : Uri.tryParse(raw.toString());
-    final decision = classifyPreviewNavigation(
-      url,
-      isForMainFrame: action.isForMainFrame,
+    final r = classifyNavigationAction(
+      action,
       isInitialLoad: _awaitingInitialLoad,
     );
-    switch (decision) {
+    switch (r.decision) {
       case HtmlPreviewNavigation.allow:
         return NavigationActionPolicy.ALLOW;
       case HtmlPreviewNavigation.openExternally:
+        final url = r.url;
         if (mounted && url != null) widget.onExternalLink?.call(url);
         return NavigationActionPolicy.CANCEL;
       case HtmlPreviewNavigation.block:
         return NavigationActionPolicy.CANCEL;
     }
-  }
-
-  static HtmlConsoleLevel _level(ConsoleMessageLevel level) {
-    if (level == ConsoleMessageLevel.ERROR) return HtmlConsoleLevel.error;
-    if (level == ConsoleMessageLevel.WARNING) return HtmlConsoleLevel.warning;
-    if (level == ConsoleMessageLevel.DEBUG) return HtmlConsoleLevel.debug;
-    if (level == ConsoleMessageLevel.TIP) return HtmlConsoleLevel.info;
-    return HtmlConsoleLevel.log;
   }
 
   @override
@@ -156,27 +119,22 @@ class _SandboxedHtmlViewState extends State<SandboxedHtmlView> {
         }
         return InAppWebView(
           webViewEnvironment: snapshot.data,
-          initialData: InAppWebViewInitialData(
-            data: _document,
-            baseUrl: WebUri(kHtmlPreviewOrigin.toString()),
-            mimeType: 'text/html',
-            encoding: 'utf-8',
+          initialData: htmlPreviewInitialData(_document),
+          initialSettings: htmlPreviewWebViewSettings(
+            javaScriptEnabled: widget.javaScriptEnabled,
           ),
-          initialSettings: _settings(),
           onWebViewCreated: (controller) {
             if (!mounted) return;
             widget.onCreated?.call(HtmlPreviewHandle._(controller));
           },
           shouldOverrideUrlLoading: _police,
           onCreateWindow: (_, __) async => false,
-          onPermissionRequest: (_, request) async => PermissionResponse(
-            resources: request.resources,
-            action: PermissionResponseAction.DENY,
-          ),
+          onPermissionRequest: (_, request) async =>
+              denyAllPermissions(request),
           onConsoleMessage: (_, message) {
             if (!mounted) return;
             widget.onConsoleMessage?.call(
-              _level(message.messageLevel),
+              htmlConsoleLevelOf(message.messageLevel),
               message.message,
             );
           },

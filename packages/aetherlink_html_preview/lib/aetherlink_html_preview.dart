@@ -6,6 +6,7 @@ library;
 
 export 'src/console_log.dart';
 export 'src/html_document.dart';
+export 'src/html_snapshot.dart';
 export 'src/navigation_policy.dart';
 export 'src/platform_support.dart';
 export 'src/sandboxed_html_view.dart';

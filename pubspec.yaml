@@ -106,7 +106,8 @@ dependencies:
   aetherlink_browser:
     path: packages/aetherlink_browser
   # 聊天 HTML 沙箱预览（锁死配置的 InAppWebView + CSP 注入 + 导航拦截）。
-  # 只有 lib/features/chat/presentation/widgets/blocks/html_preview/ 允许 import 它。
+  # 只有 lib/features/chat/presentation/widgets/blocks/html_preview/ 与
+  # lib/shared/mcp_tools/file_editor/html_preview_handler.dart（preview_html 自检）允许 import 它。
   aetherlink_html_preview:
     path: packages/aetherlink_html_preview
   # AI PPT 生成（@aether/pptx）：纯 Dart deck.json → 原生可编辑 PPTX

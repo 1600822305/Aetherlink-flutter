@@ -1,5 +1,5 @@
 name: aetherlink_html_preview
-description: "Aetherlink 聊天 HTML 沙箱预览：锁死配置的 InAppWebView + CSP 注入 + 导航拦截。只有 lib/features/chat/presentation/widgets/blocks/html_preview/ 允许 import。"
+description: "Aetherlink 聊天 HTML 沙箱预览：锁死配置的 InAppWebView + CSP 注入 + 导航拦截。只有聊天 html_preview 目录与 preview_html 工具允许 import。"
 version: 0.0.1
 publish_to: 'none'
 
