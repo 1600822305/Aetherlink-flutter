@@ -159,6 +159,9 @@ class SidebarSettingsController extends _$SidebarSettingsController
   void setMermaidEnabled(bool value) =>
       persist(state.copyWith(mermaidEnabled: value));
 
+  void setHtmlPreviewEnabled(bool value) =>
+      persist(state.copyWith(htmlPreviewEnabled: value));
+
   // ── 设置 tab 布局模式 ─────────────────────────────────────────────────────
   void setSettingsLayoutMode(SettingsLayoutMode value) =>
       persist(state.copyWith(settingsLayoutMode: value));

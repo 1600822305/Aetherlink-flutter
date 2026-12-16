@@ -1113,6 +1113,7 @@ class BackupService {
     boolKey('codeCollapsible', ['codeCollapsible']);
     boolKey('codeWrappable', ['codeWrappable', 'codeWrapping']);
     boolKey('mermaidEnabled', ['mermaidEnabled']);
+    boolKey('htmlPreviewEnabled', ['htmlPreviewEnabled']);
     boolKey('mathEnableSingleDollar', ['mathEnableSingleDollar']);
     intKey('contextWindowSize', ['contextWindowSize']);
     intKey('contextCount', ['contextCount']);

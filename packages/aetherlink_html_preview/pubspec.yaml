@@ -1,0 +1,21 @@
+name: aetherlink_html_preview
+description: "Aetherlink 聊天 HTML 沙箱预览：锁死配置的 InAppWebView + CSP 注入 + 导航拦截。只有 lib/features/chat/presentation/widgets/blocks/html_preview/ 允许 import。"
+version: 0.0.1
+publish_to: 'none'
+
+environment:
+  sdk: ^3.9.2
+  flutter: '>=3.24.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # 与 aetherlink_browser 锁同一版本，避免两份原生插件版本冲突。
+  flutter_inappwebview: 6.1.5
+  path: ^1.9.0
+  path_provider: ^2.1.5
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0

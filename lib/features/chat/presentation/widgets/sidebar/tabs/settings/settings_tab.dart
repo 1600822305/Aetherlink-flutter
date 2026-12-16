@@ -276,6 +276,12 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           value: s.mermaidEnabled,
           onChanged: c.setMermaidEnabled,
         ),
+        _SwitchSettingRow(
+          title: 'HTML 预览',
+          description: 'HTML 代码块显示预览按钮，在隔离沙箱中运行生成的网页',
+          value: s.htmlPreviewEnabled,
+          onChanged: c.setHtmlPreviewEnabled,
+        ),
       ];
 
   List<Widget> _mathChildren(
