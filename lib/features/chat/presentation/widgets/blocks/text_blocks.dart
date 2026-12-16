@@ -15,6 +15,7 @@ import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/mes
 import 'package:aetherlink_flutter/shared/domain/assistant_regex.dart';
 import 'package:aetherlink_flutter/shared/utils/regex_replacement.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/markdown_body.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/html_preview/bare_html_fence.dart';
 
 /// Strips `<tool_use>...</tool_use>` spans the original removed before
 /// rendering `main_text`.
@@ -102,7 +103,11 @@ class MainTextBlockView extends ConsumerWidget {
     // each chunk parses + lays out independently under the scheduler's
     // per-frame budget, so no single frame ever pays for the whole body.
     // Streaming text always renders inline.
-    final content = cleaned;
+    // 助手直接输出的整页 HTML 先包成代码块，必须在分块之前做，否则文档里的
+    // 空行会把它切进好几个 chunk。
+    final content = role == MessageRole.user
+        ? cleaned
+        : fenceBareHtmlDocuments(cleaned);
     Widget body;
     if (kTerminalBlockStatuses.contains(block.status)) {
       final fontSize = textStyle?.fontSize ?? 14;
