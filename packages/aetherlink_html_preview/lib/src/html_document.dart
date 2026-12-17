@@ -45,6 +45,27 @@ const String kHtmlPreviewErrorHook =
     "console.error('Uncaught (in promise) '+s);});"
     '})();';
 
+/// 每次加载先清空本源的 localStorage / sessionStorage / 页面写的 cookie。
+///
+/// 所有预览都挂在同一个伪源 [kHtmlPreviewOrigin] 上，而存储并不随 WebView
+/// 销毁：Android 为了不误清内置浏览器登录态没开 incognito，存储跨 WebView、
+/// 跨 App 重启都在；Windows 的预览 profile 在整个进程内共用。不清的话，上一个
+/// 页面存的 `todos` / `highScore` 会被下一个用同名 key 的页面读到（格式对不上
+/// 就报错，「发给 AI 修复」修的是不存在的问题），「重新运行」也拿不到干净环境，
+/// `preview_html` 自检结果还会随历史变化。
+///
+/// 放在所有页面脚本之前同步执行。IndexedDB 的删除是异步的，没法保证赶在页面
+/// 打开数据库之前，这里不处理。
+const String kHtmlPreviewStorageReset =
+    '(function(){'
+    'try{localStorage.clear();}catch(_){}'
+    'try{sessionStorage.clear();}catch(_){}'
+    "try{document.cookie.split(';').forEach(function(c){"
+    "var n=c.split('=')[0].trim();"
+    "if(n)document.cookie=n+'=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';"
+    '});}catch(_){}'
+    '})();';
+
 const Set<String> _kHtmlLanguages = {'html', 'htm', 'xhtml'};
 
 final RegExp _tagLike = RegExp(r'<[a-zA-Z!/]');
@@ -105,6 +126,7 @@ String prepareHtmlForPreview(
       '<meta name="viewport" content="width=device-width, initial-scale=1">',
     );
   }
+  head.write('<script>$kHtmlPreviewStorageReset</script>');
   if (captureErrors) head.write('<script>$kHtmlPreviewErrorHook</script>');
 
   final headMatch = _headOpen.firstMatch(html);

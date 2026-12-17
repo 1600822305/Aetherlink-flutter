@@ -94,10 +94,24 @@ void main() {
       expect(out.toLowerCase(), isNot(contains('initial-scale=1')));
     });
 
-    test('captureErrors=false 时不注入错误捕获脚本', () {
+    test('captureErrors=false 时不注入错误捕获脚本，但仍清空存储', () {
       final out = prepareHtmlForPreview('<div></div>', captureErrors: false);
       expect(out, isNot(contains(kHtmlPreviewErrorHook)));
-      expect(out, isNot(contains('<script>')));
+      expect('<script>'.allMatches(out).length, 1);
+      expect(out, contains('<script>$kHtmlPreviewStorageReset</script>'));
+    });
+
+    test('清空存储的脚本在页面所有脚本之前、且不含换行', () {
+      const src =
+          '<!DOCTYPE html>\n<html>\n<head>\n'
+          '<script>localStorage.getItem("k")</script>\n</head>\n</html>';
+      final out = prepareHtmlForPreview(src);
+      final reset = out.indexOf(kHtmlPreviewStorageReset);
+      expect(reset, greaterThan(out.indexOf(csp)));
+      expect(reset, lessThan(out.indexOf('<script>localStorage')));
+      expect(kHtmlPreviewStorageReset, isNot(contains('\n')));
+      expect(kHtmlPreviewStorageReset, contains('localStorage.clear()'));
+      expect(kHtmlPreviewStorageReset, contains('sessionStorage.clear()'));
     });
 
     test('CSP 禁止一切网络连接', () {
