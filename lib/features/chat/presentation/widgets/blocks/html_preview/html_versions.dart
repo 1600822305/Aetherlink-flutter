@@ -198,9 +198,22 @@ String buildHtmlVersionDiff(String oldText, String newText, {int context = 3}) {
 /// 相对上一版的增删行数（第一版返回 null）。
 ({int added, int removed})? htmlVersionDelta(HtmlVersionSet set, int index) {
   if (index <= 0) return null;
-  final d = computeLineDiff(
-    set.versions[index - 1].html,
-    set.versions[index].html,
-  );
+  return _lineDelta(set.versions[index - 1].html, set.versions[index].html);
+}
+
+/// 每个版本相对上一版的增删行数，下标与 [htmls] 对齐，第一版为 null。
+///
+/// 只收 / 只回传纯数据，供版本列表经 `compute()` 放到后台 isolate 一次算完：
+/// 每行一次完整的 Myers diff（diff_match_patch 单次最多可能跑到 1 秒），
+/// 放在 build 里会让大页面、多版本时打开列表明显卡顿。
+List<({int added, int removed})?> computeHtmlVersionDeltas(
+  List<String> htmls,
+) => [
+  for (var i = 0; i < htmls.length; i++)
+    if (i == 0) null else _lineDelta(htmls[i - 1], htmls[i]),
+];
+
+({int added, int removed}) _lineDelta(String oldText, String newText) {
+  final d = computeLineDiff(oldText, newText);
   return (added: d.added, removed: d.removed);
 }

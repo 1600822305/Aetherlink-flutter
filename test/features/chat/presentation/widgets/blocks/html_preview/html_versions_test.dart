@@ -151,4 +151,13 @@ void main() {
     final d = htmlVersionDelta(set, 1)!;
     expect((d.added, d.removed), (2, 1));
   });
+
+  test('computeHtmlVersionDeltas 与逐个计算一致，下标对齐', () {
+    final deltas = computeHtmlVersionDeltas(['a\nb', 'a\nc\nd', 'a\nc\nd']);
+    expect(deltas.length, 3);
+    expect(deltas[0], isNull);
+    expect((deltas[1]!.added, deltas[1]!.removed), (2, 1));
+    expect((deltas[2]!.added, deltas[2]!.removed), (0, 0));
+    expect(computeHtmlVersionDeltas(const []), isEmpty);
+  });
 }

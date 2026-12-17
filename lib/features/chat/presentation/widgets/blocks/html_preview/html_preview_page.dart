@@ -78,6 +78,22 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
   int _runId = 0;
   double _progress = 0;
 
+  /// 版本列表每行的「+N −M 行」。第一次打开列表时放进后台 isolate 一次算完并
+  /// 缓存；列表先出来，算好后再补上数字，不在 build 里同步跑 diff。
+  Future<List<({int added, int removed})?>>? _deltas;
+
+  Future<List<({int added, int removed})?>> _versionDeltas() =>
+      _deltas ??= compute(computeHtmlVersionDeltas, [
+        for (final v in widget.versions.versions) v.html,
+      ]).catchError((Object _) {
+        // 统计只是锦上添花：后台计算失败就不显示数字，并允许下次重试。
+        _deltas = null;
+        return List<({int added, int removed})?>.filled(
+          widget.versions.versions.length,
+          null,
+        );
+      });
+
   String get _html => widget.versions.versions[_index].html;
   String? get _docTitle => extractHtmlTitle(_html);
 
@@ -116,6 +132,7 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
       builder: (ctx) => _VersionSheet(
         set: set,
         selected: _index,
+        deltas: _versionDeltas(),
         onCompare: (i) {
           Navigator.pop(ctx);
           _compareWithPrevious(i);
@@ -831,11 +848,13 @@ class _VersionSheet extends StatelessWidget {
   const _VersionSheet({
     required this.set,
     required this.selected,
+    required this.deltas,
     required this.onCompare,
   });
 
   final HtmlVersionSet set;
   final int selected;
+  final Future<List<({int added, int removed})?>> deltas;
   final ValueChanged<int> onCompare;
 
   static String _time(DateTime? t) {
@@ -861,53 +880,65 @@ class _VersionSheet extends StatelessWidget {
         constraints: BoxConstraints(
           maxHeight: MediaQuery.sizeOf(context).height * 0.6,
         ),
-        child: ListView.builder(
-          shrinkWrap: true,
-          itemCount: versions.length,
-          itemBuilder: (context, row) {
-            // 新版本在上。
-            final i = versions.length - 1 - row;
-            final v = versions[i];
-            final delta = htmlVersionDelta(set, i);
-            final meta = [
-              _time(v.createdAt),
-              if (v.modelName != null && v.modelName!.isNotEmpty) v.modelName!,
-              if (delta != null) '+${delta.added} −${delta.removed} 行',
-            ].where((e) => e.isNotEmpty).join(' · ');
-            final isSelected = i == selected;
-            return ListTile(
-              selected: isSelected,
-              onTap: () => Navigator.pop(context, i),
-              leading: CircleAvatar(
-                radius: 14,
-                backgroundColor: isSelected
-                    ? theme.colorScheme.primary
-                    : theme.colorScheme.onSurface.withValues(alpha: 0.08),
-                child: Text(
-                  'v${i + 1}',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: isSelected
-                        ? theme.colorScheme.onPrimary
-                        : theme.colorScheme.onSurface,
-                  ),
-                ),
-              ),
-              title: Text(
-                i == versions.length - 1 ? '最新版本' : '版本 ${i + 1}',
-                style: const TextStyle(fontSize: 14),
-              ),
-              subtitle: meta.isEmpty
-                  ? null
-                  : Text(meta, style: TextStyle(fontSize: 12, color: muted)),
-              trailing: i == 0
-                  ? null
-                  : IconButton(
-                      tooltip: '与上一版对比',
-                      icon: const Icon(LucideIcons.gitCompare, size: 18),
-                      onPressed: () => onCompare(i),
+        child: FutureBuilder<List<({int added, int removed})?>>(
+          future: deltas,
+          builder: (context, snapshot) {
+            final computed = snapshot.data;
+            return ListView.builder(
+              shrinkWrap: true,
+              itemCount: versions.length,
+              itemBuilder: (context, row) {
+                // 新版本在上。
+                final i = versions.length - 1 - row;
+                final v = versions[i];
+                final delta = computed != null && i < computed.length
+                    ? computed[i]
+                    : null;
+                final meta = [
+                  _time(v.createdAt),
+                  if (v.modelName != null && v.modelName!.isNotEmpty)
+                    v.modelName!,
+                  if (delta != null) '+${delta.added} −${delta.removed} 行',
+                ].where((e) => e.isNotEmpty).join(' · ');
+                final isSelected = i == selected;
+                return ListTile(
+                  selected: isSelected,
+                  onTap: () => Navigator.pop(context, i),
+                  leading: CircleAvatar(
+                    radius: 14,
+                    backgroundColor: isSelected
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.onSurface.withValues(alpha: 0.08),
+                    child: Text(
+                      'v${i + 1}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: isSelected
+                            ? theme.colorScheme.onPrimary
+                            : theme.colorScheme.onSurface,
+                      ),
                     ),
+                  ),
+                  title: Text(
+                    i == versions.length - 1 ? '最新版本' : '版本 ${i + 1}',
+                    style: const TextStyle(fontSize: 14),
+                  ),
+                  subtitle: meta.isEmpty
+                      ? null
+                      : Text(
+                          meta,
+                          style: TextStyle(fontSize: 12, color: muted),
+                        ),
+                  trailing: i == 0
+                      ? null
+                      : IconButton(
+                          tooltip: '与上一版对比',
+                          icon: const Icon(LucideIcons.gitCompare, size: 18),
+                          onPressed: () => onCompare(i),
+                        ),
+                );
+              },
             );
           },
         ),
