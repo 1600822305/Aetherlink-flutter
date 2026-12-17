@@ -40,6 +40,11 @@ add_definitions(-DUNICODE -D_UNICODE)
 function(APPLY_STANDARD_SETTINGS TARGET)
   target_compile_features(${TARGET} PUBLIC cxx_std_17)
   target_compile_options(${TARGET} PRIVATE /W4 /WX /wd"4100")
+  # 源码按 UTF-8 读取。不加的话，在系统代码页为 936（简体中文）/ 932 / 949 的
+  # Windows 上，MSVC 遇到含非 ASCII 字符的源文件（如 record_windows 2.2.0 的
+  # codec_caps.h 注释里的「→」）会报 C4819，再被 /WX 升级成 C2220 导致构建失败。
+  # CI 的英文 runner 不报 C4819，所以只在中文等本地环境复现。
+  target_compile_options(${TARGET} PRIVATE /utf-8)
   target_compile_options(${TARGET} PRIVATE /EHsc)
   target_compile_definitions(${TARGET} PRIVATE "_HAS_EXCEPTIONS=0")
   target_compile_definitions(${TARGET} PRIVATE "$<$<CONFIG:Debug>:_DEBUG>")
