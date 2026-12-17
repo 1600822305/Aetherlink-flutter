@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
 import 'package:aetherlink_flutter/features/backup/data/storage_media_repository_impl.dart';
+import 'package:aetherlink_flutter/features/backup/domain/storage_media.dart';
 
 void main() {
   late Directory documents;
@@ -52,6 +53,20 @@ void main() {
       expect(isStorageMediaReferenced(path, [value]), isTrue);
     }
     expect(isStorageMediaReferenced(path, ['unrelated.json']), isFalse);
+  });
+
+  test('mixed raw / percent-encoded text and malformed escapes never throw', () {
+    const path = '/documents/avatars/我的头像.png';
+    // 中文原文 + 已编码的同名文件混在一个字符串里。
+    final mixed = jsonEncode({
+      'text': '见附件 ${Uri.encodeComponent('我的头像.png')}',
+    });
+    expect(isStorageMediaReferenced(path, [mixed]), isTrue);
+    // 非法转义、截断的 UTF-8 序列：保留原文，不抛异常、也不误判。
+    for (final value in ['100%', '%zz 我的', '%E6%88', 'a%2']) {
+      expect(() => isStorageMediaReferenced(path, [value]), returnsNormally);
+      expect(isStorageMediaReferenced(path, [value]), isFalse);
+    }
   });
 
   test('SQL base64 lengths handle padding, data URIs, whitespace and invalid input', () {
@@ -160,6 +175,22 @@ void main() {
     expect(await overflow.exists(), isTrue);
     db.execute('DELETE FROM agent_event_rows');
     expect(deleteStorageMedia(documents.path, ids, []).deleted, 2);
+  });
+
+  test('preview_html 截图计入工具媒体：被智能体事件引用时受保护，否则可清理', () async {
+    final shot = await file('html_snapshots/1_w390.jpg');
+    final id = 'disk:${shot.path}';
+    final listed = loadStorageMedia(documents.path, []).single;
+    expect(listed.filter, StorageMediaFilter.tools);
+    expect(listed.canDelete, isTrue);
+    db.execute('INSERT INTO agent_event_rows VALUES (?, ?)', ['tool-call', jsonEncode({
+      'imagePath': shot.path,
+    })]);
+    expect(loadStorageMedia(documents.path, []).single.isInUse, isTrue);
+    expect(deleteStorageMedia(documents.path, {id}, []).kept, 1);
+    db.execute('DELETE FROM agent_event_rows');
+    expect(deleteStorageMedia(documents.path, {id}, []).deleted, 1);
+    expect(await shot.exists(), isFalse);
   });
 
   test('other persisted payloads, knowledge sources and workspace settings protect files', () async {

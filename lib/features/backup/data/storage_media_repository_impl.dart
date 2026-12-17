@@ -216,12 +216,36 @@ String? storageLocalPath(String source) {
   return p.isAbsolute(source) ? source : null;
 }
 
+final RegExp _percentRun = RegExp(r'(?:%[0-9A-Fa-f]{2})+');
+
+/// 只解码字符串里一段段的 `%XX`，其余字符原样保留；某段解不出合法 UTF-8 时
+/// 保留原文。
+///
+/// 不能直接用 [Uri.decodeFull]：它遇到未编码的非 ASCII 字符（比如 JSON 里的
+/// 中文文件名 `我的头像.png`）会抛 [ArgumentError]，而不是 [FormatException]，
+/// 原来的 `on FormatException` 接不住，整个引用扫描直接崩掉。混着中文和
+/// `%E6%88%91` 的字符串也只有逐段解码才能正确还原。
+String _decodePercentRuns(String value) {
+  if (!value.contains('%')) return value;
+  return value.replaceAllMapped(_percentRun, (m) {
+    final run = m[0]!;
+    try {
+      return Uri.decodeComponent(run);
+    } on ArgumentError {
+      return run;
+    } on FormatException {
+      return run;
+    }
+  });
+}
+
 String _referenceText(String value) {
   final buffer = StringBuffer(value);
   void visit(Object? node) {
     if (node is String) {
       buffer.write('\n$node');
-      try { buffer.write('\n${Uri.decodeFull(node)}'); } on FormatException { /* Keep the original. */ }
+      final decoded = _decodePercentRuns(node);
+      if (decoded != node) buffer.write('\n$decoded');
     } else if (node is Map) {
       for (final entry in node.entries) {
         visit(entry.key);
@@ -257,6 +281,7 @@ Map<String, StorageMediaFilter> _roots(String documents) => {
   p.join(documents, 'browser_screenshots'): StorageMediaFilter.tools,
   p.join(documents, 'agent_tool_outputs'): StorageMediaFilter.tools,
   p.join(documents, 'pptx_snapshots'): StorageMediaFilter.tools,
+  p.join(documents, 'html_snapshots'): StorageMediaFilter.tools,
 };
 
 List<StorageMedia> scanStorageMedia(String documents,

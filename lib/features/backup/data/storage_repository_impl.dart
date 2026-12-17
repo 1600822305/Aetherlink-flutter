@@ -155,6 +155,7 @@ ORDER BY bytes DESC, t.id
         'agent_tool_outputs': '工具执行结果',
         'browser_screenshots': '浏览器截图',
         'pptx_snapshots': '演示文稿快照',
+        'html_snapshots': 'HTML 预览截图',
       }.entries)
         entry(
           item.key, StorageCategory.tools, item.value, documents,
