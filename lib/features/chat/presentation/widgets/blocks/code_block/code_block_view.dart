@@ -127,14 +127,15 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
     });
   }
 
-  /// [code]/[language] 缺省时打开本代码块；HTML 预览页借它显示其它版本的
-  /// 源码或版本 diff。
-  void _openFullScreen(
+  /// 全屏代码查看器的路由工厂。[code]/[language] 缺省时打开本代码块；HTML
+  /// 预览页借它显示其它版本的源码或版本 diff。
+  ///
+  /// 样式和本代码块的字段在这里一次取好：预览页可能比本 widget 活得久（消息
+  /// 流式结束后正文换渲染方式会销毁它），返回的工厂不能再碰 [context] / [ref]。
+  Route<void> Function({String? code, String? language}) _fullScreenRoutes(
     _CodeSettings cs,
-    bool isDark, {
-    String? code,
-    String? language,
-  }) {
+    bool isDark,
+  ) {
     final highlightTheme = resolveTheme(cs.highlightTheme, isDark);
     final fontSize = cs.fontSize.toDouble();
     final theme = Theme.of(context);
@@ -152,27 +153,33 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
       fontWeight: FontWeight.w500,
     );
     final border = isDark ? Colors.white12 : Colors.black12;
+    final ownCode = widget.code;
+    final ownLanguage = widget.language;
+    final ownHighlightLanguage = _cachedHighlightLanguage;
+    final ownGutterStart = widget.gutterStartLine;
 
-    Navigator.of(context).push(
-      PageRouteBuilder<void>(
-        pageBuilder: (_, __, ___) => CodeBlockFullScreen(
-          code: code ?? widget.code,
-          language: language ?? widget.language,
-          highlightLanguage: language == null
-              ? _cachedHighlightLanguage
-              : normalizeHighlightLanguage(language),
-          highlightTheme: highlightTheme,
-          codeStyle: codeStyle,
-          lineNumberStyle: lineNumberStyle,
-          gutterBorderColor: border,
-          showLineNumbers: cs.showLineNumbers,
-          wrappable: cs.wrappable,
-          gutterStartLine: code == null ? widget.gutterStartLine : 1,
-        ),
-        transitionDuration: Duration.zero,
-        reverseTransitionDuration: Duration.zero,
+    return ({String? code, String? language}) => PageRouteBuilder<void>(
+      pageBuilder: (_, __, ___) => CodeBlockFullScreen(
+        code: code ?? ownCode,
+        language: language ?? ownLanguage,
+        highlightLanguage: language == null
+            ? ownHighlightLanguage
+            : normalizeHighlightLanguage(language),
+        highlightTheme: highlightTheme,
+        codeStyle: codeStyle,
+        lineNumberStyle: lineNumberStyle,
+        gutterBorderColor: border,
+        showLineNumbers: cs.showLineNumbers,
+        wrappable: cs.wrappable,
+        gutterStartLine: code == null ? ownGutterStart : 1,
       ),
+      transitionDuration: Duration.zero,
+      reverseTransitionDuration: Duration.zero,
     );
+  }
+
+  void _openFullScreen(_CodeSettings cs, bool isDark) {
+    Navigator.of(context).push(_fullScreenRoutes(cs, isDark)());
   }
 
   void _openHtmlPreview(_CodeSettings cs, bool isDark) {
@@ -180,15 +187,15 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
     final versions = scope == null
         ? HtmlVersionSet.single(widget.code)
         : selectRelatedVersions(scope.load(), widget.code);
+    final viewerRoute = _fullScreenRoutes(cs, isDark);
     Navigator.of(context).push(
       PageRouteBuilder<void>(
         pageBuilder: (_, __, ___) => HtmlPreviewPage(
           versions: versions,
-          onViewCode: (code, language) {
-            if (mounted) {
-              _openFullScreen(cs, isDark, code: code, language: language);
-            }
-          },
+          // 用预览页自己的 context 推路由，不依赖本代码块是否还挂着。
+          onViewCode: (pageContext, code, language) => Navigator.of(
+            pageContext,
+          ).push(viewerRoute(code: code, language: language)),
         ),
         transitionDuration: Duration.zero,
         reverseTransitionDuration: Duration.zero,

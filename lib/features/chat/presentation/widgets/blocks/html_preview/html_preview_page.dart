@@ -58,9 +58,11 @@ class HtmlPreviewPage extends StatefulWidget {
   /// 同一页面在对话里的各个版本；没有历史时只有当前这一份。
   final HtmlVersionSet versions;
 
-  /// 打开代码查看器（复用代码块的全屏查看器，由调用方提供）：
-  /// 查看源码传 `html`，对比版本传 `diff`。
-  final void Function(String code, String language) onViewCode;
+  /// 打开代码查看器（复用代码块的全屏查看器，由调用方提供）：查看源码传
+  /// `html`，对比版本传 `diff`。[BuildContext] 是预览页自己的，调用方用它推
+  /// 路由——打开预览的代码块此时可能已经被销毁。
+  final void Function(BuildContext context, String code, String language)
+  onViewCode;
 
   @override
   State<HtmlPreviewPage> createState() => _HtmlPreviewPageState();
@@ -95,6 +97,7 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
   }
 
   void _compareWithPrevious(int index) {
+    if (!mounted) return;
     final vs = widget.versions.versions;
     if (index <= 0) return;
     final diff = buildHtmlVersionDiff(vs[index - 1].html, vs[index].html);
@@ -102,7 +105,7 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
       AppToast.info(context, '与上一版内容相同');
       return;
     }
-    widget.onViewCode(diff, 'diff');
+    widget.onViewCode(context, diff, 'diff');
   }
 
   Future<void> _showVersions() async {
@@ -283,7 +286,7 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
       case _MoreAction.toggleJs:
         _toggleJs();
       case _MoreAction.viewSource:
-        widget.onViewCode(_html, 'html');
+        widget.onViewCode(context, _html, 'html');
       case _MoreAction.copy:
         AppToast.copy(context, _html);
       case _MoreAction.saveFile:
