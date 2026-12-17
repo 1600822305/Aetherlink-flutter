@@ -11,6 +11,7 @@ import 'package:aetherlink_flutter/features/settings/presentation/mobile/model_p
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/model_providers/detail/provider_dialogs.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/model_providers/provider_config_utils.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
+import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_setup_tip.dart';
 import 'package:aetherlink_flutter/shared/domain/api_key_config.dart';
 import 'package:aetherlink_flutter/shared/domain/model_provider.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
@@ -75,7 +76,8 @@ class _ModelProviderDetailPageState
     _isEnabled = provider.isEnabled;
     _useResponsesAPI = provider.useResponsesAPI ?? false;
     final management = provider.keyManagement;
-    _useMultiKey = management?.enabled ?? (provider.apiKeys?.isNotEmpty ?? false);
+    _useMultiKey =
+        management?.enabled ?? (provider.apiKeys?.isNotEmpty ?? false);
     _initialized = true;
     // keyManagement.enabled is the source of truth; the KV setting is only a
     // legacy fallback from before the flag existed.
@@ -308,6 +310,10 @@ class _ModelProviderDetailPageState
         12 + MediaQuery.paddingOf(context).bottom,
       ),
       children: [
+        const ModelSetupTip(
+          '第二步：填入 API Key 并保存，再切到「模型」页点「获取」拉取模型列表。'
+          '最后回到聊天页，点顶栏的「未配置模型」选一个模型即可。',
+        ),
         ModelSettingsCard(
           padding: const EdgeInsets.all(16),
           child: Column(
