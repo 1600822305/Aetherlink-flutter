@@ -9,6 +9,7 @@ import 'package:aetherlink_flutter/core/utils/id_generator.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_providers.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_state.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/chat_error_capture.dart';
+import 'package:aetherlink_flutter/features/chat/application/send/request_summary.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/llm_history_builder.dart';
 import 'package:aetherlink_flutter/features/chat/application/streaming_registry.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_confirmation.dart';
@@ -1174,7 +1175,7 @@ class TurnStreamBinder {
     _ref.read(runningCommandsProvider.notifier).cancelAll();
     await checkpointChain;
     await persistKeyUpdates();
-    final chatError = _ref
+    final capturedError = _ref
         .read(chatErrorCaptureProvider)
         .capture(
           lastError ?? const NoUsableApiKeyException(),
@@ -1191,6 +1192,13 @@ class TurnStreamBinder {
           toolArguments: activeToolArgs,
           attempts: failedAttempts,
         );
+    // 附上出错那次请求的摘要（只有条数 / 字数等，不含原文）：下次「只有某几条
+    // 消息会报错」时能直接看出请求哪里不一样。
+    final chatError = capturedError.copyWith(
+      requestSummary: summarizeLlmRequest(
+        request.copyWith(messages: messages, model: effective),
+      ),
+    );
     _log.error(
       '回复失败 [${chatError.phase.name}] ${chatError.providerId}/${chatError.modelId}'
       '${chatError.toolName != null ? ' tool=${chatError.toolName}' : ''}',

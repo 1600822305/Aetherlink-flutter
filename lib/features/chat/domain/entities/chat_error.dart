@@ -66,6 +66,11 @@ abstract class ChatError with _$ChatError {
     @Default(<ChatErrorAttempt>[]) List<ChatErrorAttempt> attempts,
     String? appVersion,
     String? platform,
+
+    /// 出错那次请求的诊断摘要（条数 / 各条字数 / 图片与工具回合数等，**不含
+    /// 对话原文**）。只有请求发出之后才失败的错误才有；请求准备阶段就失败
+    /// （没有请求可言）时为空。
+    String? requestSummary,
   }) = _ChatError;
 
   factory ChatError.fromJson(Map<String, dynamic> json) =>
@@ -125,6 +130,13 @@ abstract class ChatError with _$ChatError {
         ..writeln('```json')
         ..writeln(toolArguments)
         ..writeln('```');
+    }
+    if (requestSummary != null && requestSummary!.isNotEmpty) {
+      b
+        ..writeln()
+        ..writeln('### 请求摘要（不含对话原文）')
+        ..writeln()
+        ..writeln(requestSummary);
     }
     if (attempts.isNotEmpty) {
       b
