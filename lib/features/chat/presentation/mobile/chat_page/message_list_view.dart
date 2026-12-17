@@ -69,6 +69,7 @@ class ChatMessageList extends ConsumerWidget {
     if (orderKey.isEmpty) {
       return ChatEmptyState(
         showSystemPromptBubble: showSystemPromptBubble && !isSelecting,
+        bottomReserve: bottomReserve,
       );
     }
     final rows = <List<String>>[

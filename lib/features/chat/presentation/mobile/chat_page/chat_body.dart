@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:native_keyboard_height/native_keyboard_height.dart';
 
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/message_list_view.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/model_setup_banner.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/chat_input_bar/chat_input_bar.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/chat_navigation.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/message_selection_bar.dart';
@@ -205,6 +206,7 @@ class _ChatBodyState extends State<ChatBody> with WidgetsBindingObserver {
         // height when idle. The system-prompt bubble is no longer pinned here;
         // it scrolls as the first item of the message list (see ChatMessageList),
         // matching the web original.
+        const ModelSetupBanner(),
         const TtsFloatingPlayer(),
         Expanded(
           child: NotificationListener<SizeChangedLayoutNotification>(

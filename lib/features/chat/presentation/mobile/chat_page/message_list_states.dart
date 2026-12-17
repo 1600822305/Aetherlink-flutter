@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/chat_starter_prompts.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/system_prompt_bubble.dart';
 
 /// Static UI strings. The original ran these through i18n; they are ported
@@ -10,17 +11,25 @@ const String _emptyConversationLabel = '对话开始了，请输入您的问题'
 /// Empty-state placeholder shown when the current topic has no messages (the
 /// fresh-install case). Text color is a theme token.
 class ChatEmptyState extends StatelessWidget {
-  const ChatEmptyState({super.key, this.showSystemPromptBubble = false});
+  const ChatEmptyState({
+    super.key,
+    this.showSystemPromptBubble = false,
+    this.bottomReserve = 0,
+  });
 
   /// When set, the system-prompt bubble sits at the very top (above the empty
   /// placeholder), mirroring the web original where the bubble renders before
   /// the "新的对话开始了" notice.
   final bool showSystemPromptBubble;
 
+  /// Room kept clear at the bottom for the composer floating over the list, so
+  /// the starter prompts are never hidden behind it.
+  final double bottomReserve;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final placeholder = Padding(
+    final notice = Padding(
       padding: const EdgeInsets.all(24),
       child: Text(
         _emptyConversationLabel,
@@ -30,14 +39,23 @@ class ChatEmptyState extends StatelessWidget {
         ),
       ),
     );
-    if (!showSystemPromptBubble) return Center(child: placeholder);
+    final content = Center(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.only(bottom: bottomReserve),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [notice, const ChatStarterPrompts()],
+        ),
+      ),
+    );
+    if (!showSystemPromptBubble) return content;
     return Column(
       children: [
         const Padding(
           padding: EdgeInsets.only(top: 8),
           child: SystemPromptBubble(),
         ),
-        Expanded(child: Center(child: placeholder)),
+        Expanded(child: content),
       ],
     );
   }

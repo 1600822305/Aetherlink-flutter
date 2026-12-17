@@ -7,6 +7,7 @@ import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/core/utils/id_generator.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/model_providers/provider_config_utils.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
+import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_setup_tip.dart';
 import 'package:aetherlink_flutter/shared/domain/model_provider.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_select_field.dart';
 
@@ -27,6 +28,7 @@ class AddProviderPage extends ConsumerStatefulWidget {
   static const String _typeLabel = '提供商类型';
   static const String _cancelLabel = '取消';
   static const String _nextLabel = '下一步';
+  static const String _setupTip = '第一步：选一个提供商类型（如 DeepSeek），名称随意，点「下一步」。';
 
   @override
   ConsumerState<AddProviderPage> createState() => _AddProviderPageState();
@@ -89,6 +91,12 @@ class _AddProviderPageState extends ConsumerState<AddProviderPage> {
           16 + MediaQuery.paddingOf(context).bottom,
         ),
         children: [
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 600),
+              child: const ModelSetupTip(AddProviderPage._setupTip),
+            ),
+          ),
           Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 600),
