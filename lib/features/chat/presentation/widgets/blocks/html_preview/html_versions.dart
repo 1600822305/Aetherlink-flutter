@@ -44,8 +44,17 @@ final RegExp _fenceOpen = RegExp(r'^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)');
 
 /// 取出 [markdown] 里所有**已闭合**的 html 代码块正文（含被
 /// [fenceBareHtmlDocuments] 包起来的裸文档），按出现顺序。
-List<String> extractHtmlArtifacts(String markdown) {
-  final lines = fenceBareHtmlDocuments(markdown).split('\n');
+///
+/// [detectBareDocuments] 对应侧边栏「识别整页 HTML」：关掉后正文里的裸文档
+/// 不会被包成代码块，这里也不能把它算成一个版本。
+List<String> extractHtmlArtifacts(
+  String markdown, {
+  bool detectBareDocuments = true,
+}) {
+  final source = detectBareDocuments
+      ? fenceBareHtmlDocuments(markdown)
+      : markdown;
+  final lines = source.split('\n');
   final out = <String>[];
   String? fence;
   String? lang;
@@ -78,7 +87,10 @@ List<String> extractHtmlArtifacts(String markdown) {
 }
 
 /// 按时间顺序收集对话里所有助手消息中的 HTML。
-List<HtmlVersion> collectHtmlVersions(List<ChatMessageView> messages) {
+List<HtmlVersion> collectHtmlVersions(
+  List<ChatMessageView> messages, {
+  bool detectBareDocuments = true,
+}) {
   final out = <HtmlVersion>[];
   for (final m in messages) {
     if (m.role != MessageRole.assistant) continue;
@@ -93,7 +105,10 @@ List<HtmlVersion> collectHtmlVersions(List<ChatMessageView> messages) {
     for (final block in m.blocks) {
       switch (block) {
         case MainTextBlock(:final content):
-          extractHtmlArtifacts(content).forEach(add);
+          extractHtmlArtifacts(
+            content,
+            detectBareDocuments: detectBareDocuments,
+          ).forEach(add);
         case CodeBlock(:final content, :final language):
           if (isHtmlPreviewable(language ?? '', content)) add(content);
         default:

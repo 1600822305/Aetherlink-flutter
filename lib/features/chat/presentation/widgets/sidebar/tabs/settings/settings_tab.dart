@@ -282,6 +282,13 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
           value: s.htmlPreviewEnabled,
           onChanged: c.setHtmlPreviewEnabled,
         ),
+        _SwitchSettingRow(
+          title: '识别整页 HTML',
+          description:
+              '助手没用代码块、直接输出的整页 HTML 自动按代码显示；把正文误当成 HTML 时可关闭',
+          value: s.htmlDetectBareDocuments,
+          onChanged: c.setHtmlDetectBareDocuments,
+        ),
       ];
 
   List<Widget> _mathChildren(

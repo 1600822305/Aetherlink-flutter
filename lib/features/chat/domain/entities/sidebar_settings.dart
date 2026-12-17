@@ -169,6 +169,10 @@ abstract class SidebarSettings with _$SidebarSettings {
     @Default(true) bool mermaidEnabled,
     // HTML 代码块显示「预览」入口，在隔离沙箱 WebView 中运行（用户主动点开）。
     @Default(true) bool htmlPreviewEnabled,
+    // 助手直接输出、没包代码块的整页 HTML（<!DOCTYPE html> / <html> 开头）自动
+    // 按 html 代码块显示。误判（把正文当成 HTML）时用户可在侧边栏关掉，正文
+    // 原样按 Markdown 渲染。
+    @Default(true) bool htmlDetectBareDocuments,
     // ── 数学公式设置 ─────────────────────────────────────────────────────────
     // Single-dollar inline math; the engine dropdown (KaTeX/MathJax) is dropped
     // because Flutter renders natively with flutter_math_fork.

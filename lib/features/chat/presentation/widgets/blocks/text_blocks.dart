@@ -105,11 +105,19 @@ class MainTextBlockView extends ConsumerWidget {
     // Streaming text always renders inline.
     // 助手直接输出的整页 HTML 先包成代码块，必须在分块之前做，否则文档里的
     // 空行会把它切进好几个 chunk。
-    final content = role == MessageRole.user
-        ? cleaned
-        : fenceBareHtmlDocuments(cleaned);
+    final isFinished = kTerminalBlockStatuses.contains(block.status);
+    final detectBareHtml =
+        role != MessageRole.user &&
+        ref.watch(
+          sidebarSettingsControllerProvider.select(
+            (s) => s.htmlDetectBareDocuments,
+          ),
+        );
+    final content = detectBareHtml
+        ? fenceBareHtmlDocuments(cleaned, isStreaming: !isFinished)
+        : cleaned;
     Widget body;
-    if (kTerminalBlockStatuses.contains(block.status)) {
+    if (isFinished) {
       final fontSize = textStyle?.fontSize ?? 14;
       final lineHeight = fontSize * 1.6;
       final chunks = splitMarkdownChunks(content);

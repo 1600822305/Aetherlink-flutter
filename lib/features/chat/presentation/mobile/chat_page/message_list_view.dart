@@ -78,6 +78,9 @@ class ChatMessageList extends ConsumerWidget {
       // 点开 HTML 预览时才读一次当前对话，不订阅、不随流式重建。
       load: () => collectHtmlVersions(
         ref.read(chatControllerProvider).value?.messages ?? const [],
+        detectBareDocuments: ref
+            .read(sidebarSettingsControllerProvider)
+            .htmlDetectBareDocuments,
       ),
       child: ChatMessageListView(
         rows,
