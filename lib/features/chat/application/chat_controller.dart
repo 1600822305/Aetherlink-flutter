@@ -19,6 +19,7 @@ import 'package:aetherlink_flutter/features/chat/application/chat_send_hooks.dar
 import 'package:aetherlink_flutter/features/chat/application/send/interrupted_settlement.dart'
     as send_svc;
 import 'package:aetherlink_flutter/features/chat/application/send/llm_history_builder.dart';
+import 'package:aetherlink_flutter/features/chat/application/send/chat_error_capture.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/llm_request_params.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/message_view_projector.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/system_prompt_builder.dart';
@@ -51,6 +52,7 @@ import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_s
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_file_reference.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_role.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_status.dart';
+import 'package:aetherlink_flutter/features/chat/domain/entities/chat_error.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/multi_model_message_style.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/metrics.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/usage.dart';
@@ -64,6 +66,7 @@ import 'package:aetherlink_flutter/shared/domain/assistant_regex.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/model_provider.dart';
 import 'package:aetherlink_flutter/shared/domain/topic.dart';
+import 'package:aetherlink_flutter/shared/services/mobile_background.dart' show BackgroundTaskOutcome;
 
 part 'chat_controller.g.dart';
 
@@ -561,104 +564,124 @@ class ChatController extends _$ChatController {
 
     // 3. Build the request from the current model + history (the user turn we
     // just added included; the empty assistant placeholder excluded).
-    final mcp = await _mcpSetup();
-    final ctx = _contextSettings();
-    final params = _parameterFields();
-    final contextViews = _trimViews(
-      _filterSiblingsForContext(views),
-      ctx.contextCount,
-    );
-    final regexRules = await _sendingRegexRules();
-    final worldBook = await _worldBookRequest.build(
-      contextViews,
-      topicId: topicId,
-      userMessageId: userMessageId,
-      chatModel: effective,
-      regexRules: regexRules,
-      toolMode: mcp.mode,
-    );
-    final messages = worldBook.messages;
-    final memInjection = await collectChatMemoryInjection(
-      ref,
-      assistantId: _assistantId,
-      query: trimmed,
-    );
-    final kbInjection = await collectChatKnowledgeInjection(
-      ref,
-      baseIds: ref.read(mountedKnowledgeBasesProvider),
-      query: trimmed,
-    );
-    final request = LlmChatRequest(
-      model: effective,
-      system: _systemFor(
-        mcp,
-        await _buildSystemPromptWith(
-          _joinInjectionSections(memInjection.section, kbInjection.section),
-          modelName: effective.name,
-          modelId: effective.id,
-          providerName: current.provider.name,
-          worldBook: worldBook.turn,
+    // 请求准备阶段（MCP 配置 / 正则 / 世界书 / 记忆与知识库注入 / 系统提示词）抛
+    // 异常时兜底：上面已经把话题标成「生成中」，不处理的话它会一直停在生成中。
+    var streamStarted = false;
+    try {
+      final mcp = await _mcpSetup();
+      final ctx = _contextSettings();
+      final params = _parameterFields();
+      final contextViews = _trimViews(
+        _filterSiblingsForContext(views),
+        ctx.contextCount,
+      );
+      final regexRules = await _sendingRegexRules();
+      final worldBook = await _worldBookRequest.build(
+        contextViews,
+        topicId: topicId,
+        userMessageId: userMessageId,
+        chatModel: effective,
+        regexRules: regexRules,
+        toolMode: mcp.mode,
+      );
+      final messages = worldBook.messages;
+      final memInjection = await collectChatMemoryInjection(
+        ref,
+        assistantId: _assistantId,
+        query: trimmed,
+      );
+      final kbInjection = await collectChatKnowledgeInjection(
+        ref,
+        baseIds: ref.read(mountedKnowledgeBasesProvider),
+        query: trimmed,
+      );
+      final request = LlmChatRequest(
+        model: effective,
+        system: _systemFor(
+          mcp,
+          await _buildSystemPromptWith(
+            _joinInjectionSections(memInjection.section, kbInjection.section),
+            modelName: effective.name,
+            modelId: effective.id,
+            providerName: current.provider.name,
+            worldBook: worldBook.turn,
+          ),
         ),
-      ),
-      messages: messages,
-      maxTokens: ctx.maxTokens,
-      temperature: params.temperature,
-      topP: params.topP,
-      topK: params.topK,
-      frequencyPenalty: params.frequencyPenalty,
-      presencePenalty: params.presencePenalty,
-      seed: params.seed,
-      stopSequences: params.stopSequences,
-      responseFormat: params.responseFormat,
-      parallelToolCalls: params.parallelToolCalls,
-      logprobs: params.logprobs,
-      user: params.user,
-      reasoningEffort: params.reasoningEffort,
-      thinkingBudget: params.thinkingBudget,
-      includeThoughts: params.includeThoughts,
-      cacheControl: params.cacheControl,
-      structuredOutputMode: params.structuredOutputMode,
-      webSearchEnabled: params.webSearchEnabled,
-      codeExecutionEnabled: params.codeExecutionEnabled,
-      useSearchGrounding: params.useSearchGrounding,
-      safetyLevel: params.safetyLevel,
-      stream: params.streamOutput,
-      customParameters: params.customParameters,
-      tools: mcp.useFunctionTools ? mcp.tools : null,
-      useResponsesAPI: current.provider.useResponsesAPI ?? false,
-      extraHeaders: effective.providerExtraHeaders,
-      extraBody: effective.providerExtraBody,
-    );
+        messages: messages,
+        maxTokens: ctx.maxTokens,
+        temperature: params.temperature,
+        topP: params.topP,
+        topK: params.topK,
+        frequencyPenalty: params.frequencyPenalty,
+        presencePenalty: params.presencePenalty,
+        seed: params.seed,
+        stopSequences: params.stopSequences,
+        responseFormat: params.responseFormat,
+        parallelToolCalls: params.parallelToolCalls,
+        logprobs: params.logprobs,
+        user: params.user,
+        reasoningEffort: params.reasoningEffort,
+        thinkingBudget: params.thinkingBudget,
+        includeThoughts: params.includeThoughts,
+        cacheControl: params.cacheControl,
+        structuredOutputMode: params.structuredOutputMode,
+        webSearchEnabled: params.webSearchEnabled,
+        codeExecutionEnabled: params.codeExecutionEnabled,
+        useSearchGrounding: params.useSearchGrounding,
+        safetyLevel: params.safetyLevel,
+        stream: params.streamOutput,
+        customParameters: params.customParameters,
+        tools: mcp.useFunctionTools ? mcp.tools : null,
+        useResponsesAPI: current.provider.useResponsesAPI ?? false,
+        extraHeaders: effective.providerExtraHeaders,
+        extraBody: effective.providerExtraBody,
+      );
 
-    await _streamInto(
-      request: request,
-      effective: effective,
-      provider: current.provider,
-      turnTopicId: topicId,
-      assistantMessageId: assistantMessageId,
-      assistantBlockId: assistantBlockId,
-      assistantTime: assistantTime,
-      views: views,
-      assistantView: assistantView,
-      mcp: mcp,
-      leadingBlocks: [
-        ..._memoryInjectionBlocks(
-          messageId: assistantMessageId,
-          createdAt: assistantTime,
-          injection: memInjection,
-        ),
-        ..._knowledgeReferenceBlocks(
-          messageId: assistantMessageId,
-          createdAt: assistantTime,
-          injection: kbInjection,
-        ),
-        ...WorldBookRequestBuilder.injectionBlocks(
-          worldBook.turn,
-          messageId: assistantMessageId,
-          createdAt: assistantTime,
-        ),
-      ],
-    );
+      streamStarted = true;
+      await _streamInto(
+        request: request,
+        effective: effective,
+        provider: current.provider,
+        turnTopicId: topicId,
+        assistantMessageId: assistantMessageId,
+        assistantBlockId: assistantBlockId,
+        assistantTime: assistantTime,
+        views: views,
+        assistantView: assistantView,
+        mcp: mcp,
+        leadingBlocks: [
+          ..._memoryInjectionBlocks(
+            messageId: assistantMessageId,
+            createdAt: assistantTime,
+            injection: memInjection,
+          ),
+          ..._knowledgeReferenceBlocks(
+            messageId: assistantMessageId,
+            createdAt: assistantTime,
+            injection: kbInjection,
+          ),
+          ...WorldBookRequestBuilder.injectionBlocks(
+            worldBook.turn,
+            messageId: assistantMessageId,
+            createdAt: assistantTime,
+          ),
+        ],
+      );
+    } on Object catch (error, stackTrace) {
+      // 流式阶段自己有错误处理，异常原样抛出；这里只接准备阶段。
+      if (streamStarted) rethrow;
+      await _failTurnBeforeStream(
+        error: error,
+        stackTrace: stackTrace,
+        topicId: topicId,
+        assistantMessageId: assistantMessageId,
+        assistantTime: assistantTime,
+        views: views,
+        assistantView: assistantView,
+        current: current,
+        effective: effective,
+      );
+    }
   }
 
   /// The leading [KnowledgeReferenceBlock]s for a turn (empty when no 挂载库
@@ -851,88 +874,108 @@ class ChatController extends _$ChatController {
     views[index] = assistantView;
     _emitTurn(target.topicId, views, streaming: true);
 
-    final mcp = await _mcpSetup();
-    final ctx = _contextSettings();
-    final params = _parameterFields();
-    final contextViews = _trimViews(
-      _filterSiblingsForContext(
-        views.sublist(0, index),
-        excludeGroupId: target.siblingsGroupId != 0
-            ? target.siblingsGroupId
-            : null,
-      ),
-      ctx.contextCount,
-    );
-    final regexRules = await _sendingRegexRules();
-    final worldBook = await _worldBookRequest.build(
-      contextViews,
-      topicId: target.topicId,
-      userMessageId: target.askId ??
-          WorldBookRequestBuilder.ownerUserId(views.sublist(0, index)),
-      chatModel: effective,
-      regexRules: regexRules,
-      toolMode: mcp.mode,
-      trigger: WorldBookTrigger.regenerate,
-    );
-    final messages = worldBook.messages;
-    final request = LlmChatRequest(
-      model: effective,
-      system: _systemFor(
-        mcp,
-        await _buildSystemPrompt(
-          modelName: effective.name,
-          modelId: effective.id,
-          providerName: current.provider.name,
-          worldBook: worldBook.turn,
+    // 请求准备阶段（MCP 配置 / 正则 / 世界书 / 记忆与知识库注入 / 系统提示词）抛
+    // 异常时兜底：上面已经把话题标成「生成中」，不处理的话它会一直停在生成中。
+    var streamStarted = false;
+    try {
+      final mcp = await _mcpSetup();
+      final ctx = _contextSettings();
+      final params = _parameterFields();
+      final contextViews = _trimViews(
+        _filterSiblingsForContext(
+          views.sublist(0, index),
+          excludeGroupId: target.siblingsGroupId != 0
+              ? target.siblingsGroupId
+              : null,
         ),
-      ),
-      messages: messages,
-      maxTokens: ctx.maxTokens,
-      temperature: params.temperature,
-      topP: params.topP,
-      topK: params.topK,
-      frequencyPenalty: params.frequencyPenalty,
-      presencePenalty: params.presencePenalty,
-      seed: params.seed,
-      stopSequences: params.stopSequences,
-      responseFormat: params.responseFormat,
-      parallelToolCalls: params.parallelToolCalls,
-      logprobs: params.logprobs,
-      user: params.user,
-      reasoningEffort: params.reasoningEffort,
-      thinkingBudget: params.thinkingBudget,
-      includeThoughts: params.includeThoughts,
-      cacheControl: params.cacheControl,
-      structuredOutputMode: params.structuredOutputMode,
-      webSearchEnabled: params.webSearchEnabled,
-      codeExecutionEnabled: params.codeExecutionEnabled,
-      useSearchGrounding: params.useSearchGrounding,
-      safetyLevel: params.safetyLevel,
-      stream: params.streamOutput,
-      customParameters: params.customParameters,
-      tools: mcp.useFunctionTools ? mcp.tools : null,
-      useResponsesAPI: current.provider.useResponsesAPI ?? false,
-      extraHeaders: effective.providerExtraHeaders,
-      extraBody: effective.providerExtraBody,
-    );
+        ctx.contextCount,
+      );
+      final regexRules = await _sendingRegexRules();
+      final worldBook = await _worldBookRequest.build(
+        contextViews,
+        topicId: target.topicId,
+        userMessageId: target.askId ??
+            WorldBookRequestBuilder.ownerUserId(views.sublist(0, index)),
+        chatModel: effective,
+        regexRules: regexRules,
+        toolMode: mcp.mode,
+        trigger: WorldBookTrigger.regenerate,
+      );
+      final messages = worldBook.messages;
+      final request = LlmChatRequest(
+        model: effective,
+        system: _systemFor(
+          mcp,
+          await _buildSystemPrompt(
+            modelName: effective.name,
+            modelId: effective.id,
+            providerName: current.provider.name,
+            worldBook: worldBook.turn,
+          ),
+        ),
+        messages: messages,
+        maxTokens: ctx.maxTokens,
+        temperature: params.temperature,
+        topP: params.topP,
+        topK: params.topK,
+        frequencyPenalty: params.frequencyPenalty,
+        presencePenalty: params.presencePenalty,
+        seed: params.seed,
+        stopSequences: params.stopSequences,
+        responseFormat: params.responseFormat,
+        parallelToolCalls: params.parallelToolCalls,
+        logprobs: params.logprobs,
+        user: params.user,
+        reasoningEffort: params.reasoningEffort,
+        thinkingBudget: params.thinkingBudget,
+        includeThoughts: params.includeThoughts,
+        cacheControl: params.cacheControl,
+        structuredOutputMode: params.structuredOutputMode,
+        webSearchEnabled: params.webSearchEnabled,
+        codeExecutionEnabled: params.codeExecutionEnabled,
+        useSearchGrounding: params.useSearchGrounding,
+        safetyLevel: params.safetyLevel,
+        stream: params.streamOutput,
+        customParameters: params.customParameters,
+        tools: mcp.useFunctionTools ? mcp.tools : null,
+        useResponsesAPI: current.provider.useResponsesAPI ?? false,
+        extraHeaders: effective.providerExtraHeaders,
+        extraBody: effective.providerExtraBody,
+      );
 
-    await _streamInto(
-      request: request,
-      effective: effective,
-      provider: current.provider,
-      turnTopicId: target.topicId,
-      assistantMessageId: messageId,
-      assistantBlockId: assistantBlockId,
-      assistantTime: now,
-      views: views,
-      assistantView: assistantView,
-      mcp: mcp,
-      leadingBlocks: WorldBookRequestBuilder.injectionBlocks(
-        worldBook.turn,
-        messageId: messageId,
-        createdAt: now,
-      ),
-    );
+      streamStarted = true;
+      await _streamInto(
+        request: request,
+        effective: effective,
+        provider: current.provider,
+        turnTopicId: target.topicId,
+        assistantMessageId: messageId,
+        assistantBlockId: assistantBlockId,
+        assistantTime: now,
+        views: views,
+        assistantView: assistantView,
+        mcp: mcp,
+        leadingBlocks: WorldBookRequestBuilder.injectionBlocks(
+          worldBook.turn,
+          messageId: messageId,
+          createdAt: now,
+        ),
+      );
+    } on Object catch (error, stackTrace) {
+      // 流式阶段自己有错误处理，异常原样抛出；这里只接准备阶段。
+      if (streamStarted) rethrow;
+      await _failTurnBeforeStream(
+        error: error,
+        stackTrace: stackTrace,
+        topicId: target.topicId,
+        assistantMessageId: messageId,
+        assistantTime: now,
+        views: views,
+        assistantView: assistantView,
+        current: current,
+        effective: effective,
+      );
+    }
   }
 
   /// The prompt a media-generation reply ([target]) was generated from:
@@ -1050,81 +1093,101 @@ class ChatController extends _$ChatController {
     final views = [...snapshot.messages, assistantView];
     _emitTurn(userMessage.topicId, views, streaming: true);
 
-    final mcp = await _mcpSetup();
-    final ctx = _contextSettings();
-    final params = _parameterFields();
-    final contextViews = _trimViews(
-      _filterSiblingsForContext(snapshot.messages),
-      ctx.contextCount,
-    );
-    final regexRules = await _sendingRegexRules();
-    final worldBook = await _worldBookRequest.build(
-      contextViews,
-      topicId: userMessage.topicId,
-      userMessageId: messageId,
-      chatModel: effective,
-      regexRules: regexRules,
-      toolMode: mcp.mode,
-    );
-    final messages = worldBook.messages;
-    final request = LlmChatRequest(
-      model: effective,
-      system: _systemFor(
-        mcp,
-        await _buildSystemPrompt(
-          modelName: effective.name,
-          modelId: effective.id,
-          providerName: current.provider.name,
-          worldBook: worldBook.turn,
+    // 请求准备阶段（MCP 配置 / 正则 / 世界书 / 记忆与知识库注入 / 系统提示词）抛
+    // 异常时兜底：上面已经把话题标成「生成中」，不处理的话它会一直停在生成中。
+    var streamStarted = false;
+    try {
+      final mcp = await _mcpSetup();
+      final ctx = _contextSettings();
+      final params = _parameterFields();
+      final contextViews = _trimViews(
+        _filterSiblingsForContext(snapshot.messages),
+        ctx.contextCount,
+      );
+      final regexRules = await _sendingRegexRules();
+      final worldBook = await _worldBookRequest.build(
+        contextViews,
+        topicId: userMessage.topicId,
+        userMessageId: messageId,
+        chatModel: effective,
+        regexRules: regexRules,
+        toolMode: mcp.mode,
+      );
+      final messages = worldBook.messages;
+      final request = LlmChatRequest(
+        model: effective,
+        system: _systemFor(
+          mcp,
+          await _buildSystemPrompt(
+            modelName: effective.name,
+            modelId: effective.id,
+            providerName: current.provider.name,
+            worldBook: worldBook.turn,
+          ),
         ),
-      ),
-      messages: messages,
-      maxTokens: ctx.maxTokens,
-      temperature: params.temperature,
-      topP: params.topP,
-      topK: params.topK,
-      frequencyPenalty: params.frequencyPenalty,
-      presencePenalty: params.presencePenalty,
-      seed: params.seed,
-      stopSequences: params.stopSequences,
-      responseFormat: params.responseFormat,
-      parallelToolCalls: params.parallelToolCalls,
-      logprobs: params.logprobs,
-      user: params.user,
-      reasoningEffort: params.reasoningEffort,
-      thinkingBudget: params.thinkingBudget,
-      includeThoughts: params.includeThoughts,
-      cacheControl: params.cacheControl,
-      structuredOutputMode: params.structuredOutputMode,
-      webSearchEnabled: params.webSearchEnabled,
-      codeExecutionEnabled: params.codeExecutionEnabled,
-      useSearchGrounding: params.useSearchGrounding,
-      safetyLevel: params.safetyLevel,
-      stream: params.streamOutput,
-      customParameters: params.customParameters,
-      tools: mcp.useFunctionTools ? mcp.tools : null,
-      useResponsesAPI: current.provider.useResponsesAPI ?? false,
-      extraHeaders: effective.providerExtraHeaders,
-      extraBody: effective.providerExtraBody,
-    );
+        messages: messages,
+        maxTokens: ctx.maxTokens,
+        temperature: params.temperature,
+        topP: params.topP,
+        topK: params.topK,
+        frequencyPenalty: params.frequencyPenalty,
+        presencePenalty: params.presencePenalty,
+        seed: params.seed,
+        stopSequences: params.stopSequences,
+        responseFormat: params.responseFormat,
+        parallelToolCalls: params.parallelToolCalls,
+        logprobs: params.logprobs,
+        user: params.user,
+        reasoningEffort: params.reasoningEffort,
+        thinkingBudget: params.thinkingBudget,
+        includeThoughts: params.includeThoughts,
+        cacheControl: params.cacheControl,
+        structuredOutputMode: params.structuredOutputMode,
+        webSearchEnabled: params.webSearchEnabled,
+        codeExecutionEnabled: params.codeExecutionEnabled,
+        useSearchGrounding: params.useSearchGrounding,
+        safetyLevel: params.safetyLevel,
+        stream: params.streamOutput,
+        customParameters: params.customParameters,
+        tools: mcp.useFunctionTools ? mcp.tools : null,
+        useResponsesAPI: current.provider.useResponsesAPI ?? false,
+        extraHeaders: effective.providerExtraHeaders,
+        extraBody: effective.providerExtraBody,
+      );
 
-    await _streamInto(
-      request: request,
-      effective: effective,
-      provider: current.provider,
-      turnTopicId: userMessage.topicId,
-      assistantMessageId: assistantMessageId,
-      assistantBlockId: assistantBlockId,
-      assistantTime: now,
-      views: views,
-      assistantView: assistantView,
-      mcp: mcp,
-      leadingBlocks: WorldBookRequestBuilder.injectionBlocks(
-        worldBook.turn,
-        messageId: assistantMessageId,
-        createdAt: now,
-      ),
-    );
+      streamStarted = true;
+      await _streamInto(
+        request: request,
+        effective: effective,
+        provider: current.provider,
+        turnTopicId: userMessage.topicId,
+        assistantMessageId: assistantMessageId,
+        assistantBlockId: assistantBlockId,
+        assistantTime: now,
+        views: views,
+        assistantView: assistantView,
+        mcp: mcp,
+        leadingBlocks: WorldBookRequestBuilder.injectionBlocks(
+          worldBook.turn,
+          messageId: assistantMessageId,
+          createdAt: now,
+        ),
+      );
+    } on Object catch (error, stackTrace) {
+      // 流式阶段自己有错误处理，异常原样抛出；这里只接准备阶段。
+      if (streamStarted) rethrow;
+      await _failTurnBeforeStream(
+        error: error,
+        stackTrace: stackTrace,
+        topicId: userMessage.topicId,
+        assistantMessageId: assistantMessageId,
+        assistantTime: now,
+        views: views,
+        assistantView: assistantView,
+        current: current,
+        effective: effective,
+      );
+    }
   }
 
   /// The message id whose response was truncated, or `null`.
@@ -1761,6 +1824,66 @@ class ChatController extends _$ChatController {
     List<String> order,
     List<MessageBlock> blocks,
   ) => orderMessageBlocks(order, blocks);
+
+  /// 请求准备阶段（MCP 配置、正则、世界书、记忆 / 知识库注入、系统提示词）抛异常
+  /// 时的兜底。
+  ///
+  /// 调用方在这些步骤之前已经把话题标成「生成中」并落了占位助手消息，而这一段
+  /// 没有自己的错误处理（流式阶段的在 [TurnStreamBinder.streamInto] 里）。异常
+  /// 一旦逃出去，话题会一直停在生成中：[send] / [regenerate] 开头都因
+  /// `isStreaming` 直接返回，输入框和所有「重新生成」都没反应，只能重启 App。
+  /// 这里把占位消息落成错误消息、结束生成中状态，用户能看到错误详情并重试。
+  Future<void> _failTurnBeforeStream({
+    required Object error,
+    required StackTrace stackTrace,
+    required String topicId,
+    required String assistantMessageId,
+    required DateTime assistantTime,
+    required List<ChatMessageView> views,
+    required ChatMessageView assistantView,
+    required CurrentModel current,
+    required Model effective,
+  }) async {
+    final chatError = ref
+        .read(chatErrorCaptureProvider)
+        .capture(
+          error,
+          stackTrace,
+          phase: ChatErrorPhase.request,
+          provider: current.provider,
+          model: effective,
+          round: 0,
+        );
+    var view = assistantView.copyWith(
+      status: MessageStatus.error,
+      errorText: chatError.message,
+    );
+    try {
+      await _persistMessageBlocks(
+        messageId: assistantMessageId,
+        status: MessageStatus.error,
+        blocks: [
+          MessageBlock.error(
+            id: generateId('block'),
+            messageId: assistantMessageId,
+            status: MessageBlockStatus.error,
+            createdAt: assistantTime,
+            updatedAt: DateTime.now(),
+            content: '',
+            message: chatError.message,
+            error: chatError.toJson(),
+          ),
+        ],
+      );
+      view = await _reloadView(assistantMessageId, view);
+    } on Object catch (_) {
+      // 落库失败也必须结束「生成中」，否则就回到了要修的问题。
+    }
+    if (!ref.mounted) return;
+    _registry.reportOutcome(topicId, BackgroundTaskOutcome.failed);
+    _replace(views, view);
+    _emitTurn(topicId, views, streaming: false);
+  }
 
   void _emit(List<ChatMessageView> views, {required bool isStreaming}) {
     state = AsyncData(
