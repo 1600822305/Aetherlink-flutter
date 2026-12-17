@@ -82,7 +82,7 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
       _lastText = text;
     });
     // 复制面板「引用到输入框」走聊天同一个钩子，智能体页挂载时由本输入框承接。
-    ChatInputBar.insertTextHook = _insertText;
+    ChatInputBar.registerInsertTextHook(_insertText);
   }
 
   void _insertText(String content) {
@@ -115,9 +115,7 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
 
   @override
   void dispose() {
-    if (ChatInputBar.insertTextHook == _insertText) {
-      ChatInputBar.insertTextHook = null;
-    }
+    ChatInputBar.unregisterInsertTextHook(_insertText);
     _focusNode.dispose();
     _controller.dispose();
     super.dispose();

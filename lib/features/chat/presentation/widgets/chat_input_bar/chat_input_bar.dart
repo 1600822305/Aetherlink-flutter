@@ -47,8 +47,32 @@ class ChatInputBar extends ConsumerStatefulWidget {
 
   /// Inserts text at the composer caret from outside the widget tree — wired
   /// by the mounted composer state, used by the message selection 复制面板's
-  /// 引用到输入框 action. Null when no chat composer is on screen.
-  static void Function(String content)? insertTextHook;
+  /// 引用到输入框 action and HTML 预览的「发给 AI 修复」. Null when no composer
+  /// is mounted.
+  ///
+  /// 聊天输入框和智能体输入框都会注册，可能同时挂着（从聊天页 push 智能体页）。
+  /// 用栈而不是单个变量：最后挂载的那个在栈顶；它销毁时只移除自己，下面那个
+  /// 自动恢复成目标。单变量的写法在智能体页返回后会把钩子清成 null，聊天页
+  /// 输入框明明还在，却只能走「已复制」兜底。
+  static void Function(String content)? get insertTextHook =>
+      _insertTextHooks.isEmpty ? null : _insertTextHooks.last;
+
+  static final List<void Function(String content)> _insertTextHooks = [];
+
+  /// 挂载输入框时调用；已在栈里则移到栈顶。
+  static void registerInsertTextHook(void Function(String content) hook) {
+    _insertTextHooks
+      ..remove(hook)
+      ..add(hook);
+  }
+
+  /// 输入框销毁时调用；只移除自己，不影响其它输入框。
+  static void unregisterInsertTextHook(void Function(String content) hook) {
+    _insertTextHooks.remove(hook);
+  }
+
+  @visibleForTesting
+  static void debugResetInsertTextHooks() => _insertTextHooks.clear();
 
   @override
   ConsumerState<ChatInputBar> createState() => _ChatInputBarState();
@@ -74,7 +98,7 @@ class _ChatInputBarState extends ConsumerState<ChatInputBar> {
     super.initState();
     _lastText = _controller.text;
     _controller.addListener(_onTextChanged);
-    ChatInputBar.insertTextHook = _insertPhrase;
+    ChatInputBar.registerInsertTextHook(_insertPhrase);
   }
 
   /// Hardware-keyboard Enter handling (port of `useChatInputLogic.handleKeyDown`):
@@ -169,9 +193,7 @@ class _ChatInputBarState extends ConsumerState<ChatInputBar> {
 
   @override
   void dispose() {
-    if (ChatInputBar.insertTextHook == _insertPhrase) {
-      ChatInputBar.insertTextHook = null;
-    }
+    ChatInputBar.unregisterInsertTextHook(_insertPhrase);
     _controller.removeListener(_onTextChanged);
     _controller.dispose();
     _focusNode.dispose();
