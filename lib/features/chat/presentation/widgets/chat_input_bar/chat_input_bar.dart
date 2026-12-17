@@ -2,11 +2,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import 'package:aetherlink_flutter/app/di/behavior_settings_access.dart';
 import 'package:aetherlink_flutter/app/di/input_box_access.dart';
 import 'package:aetherlink_flutter/app/di/media_model_access.dart';
 import 'package:aetherlink_flutter/app/di/model_access.dart';
+import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/composer/composer_attachments_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/input_modes_controller.dart';
@@ -25,6 +27,7 @@ import 'package:aetherlink_flutter/features/chat/presentation/widgets/chat_input
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/chat_input_bar/media_mode_chip.dart';
 
 const String _noModelHint = '请先配置模型';
+const String _connectModelLabel = '去配置';
 const String _noMediaModelHint = '请先在 设置 → 辅助模型 → 媒体 配置生成模型';
 
 /// The bottom composer for the chat page: a 1:1 port of the original
@@ -233,11 +236,22 @@ class _ChatInputBarState extends ConsumerState<ChatInputBar> {
 
   void _showNoModelHint() {
     final mode = ref.read(inputModeControllerProvider);
-    AppToast.warning(
+    if (mode == InputMode.image || mode == InputMode.video) {
+      AppToast.warning(context, _noMediaModelHint);
+      return;
+    }
+    // Taken now: the toast outlives this widget's build and may outlive the
+    // widget itself, so its action must not reach for `context` later.
+    final router = GoRouter.maybeOf(context);
+    AppToast.show(
       context,
-      mode == InputMode.image || mode == InputMode.video
-          ? _noMediaModelHint
-          : _noModelHint,
+      _noModelHint,
+      type: AppToastType.warning,
+      duration: const Duration(seconds: 5),
+      action: AppToastAction(
+        label: _connectModelLabel,
+        onPressed: () => router?.push(AppRouter.defaultModelPath),
+      ),
     );
   }
 
