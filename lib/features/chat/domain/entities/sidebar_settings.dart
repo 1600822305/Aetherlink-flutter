@@ -167,6 +167,8 @@ abstract class SidebarSettings with _$SidebarSettings {
     @Default(false) bool codeFixedHeight,
     @Default(300) int codeMaxHeight,
     @Default(true) bool mermaidEnabled,
+    // HTML 代码块显示「预览」入口，在隔离沙箱 WebView 中运行（用户主动点开）。
+    @Default(true) bool htmlPreviewEnabled,
     // ── 数学公式设置 ─────────────────────────────────────────────────────────
     // Single-dollar inline math; the engine dropdown (KaTeX/MathJax) is dropped
     // because Flutter renders natively with flutter_math_fork.

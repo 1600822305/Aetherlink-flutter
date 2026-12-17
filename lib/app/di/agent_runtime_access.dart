@@ -288,7 +288,7 @@ Future<String?> workspaceHooksFile(Ref ref, String workspaceId) async {
 /// 拒绝。终端命令无法静态判定副作用，整个组不暴露。
 const Set<String> _kReadOnlyToolNames = {
   // 文件编辑器：只读子集
-  'list_files', 'read_file', 'search_files',
+  'list_files', 'read_file', 'search_files', 'preview_html',
   // 知识库：只读子集（kb_manage 有写操作，排除）
   'kb_list', 'kb_search', 'kb_read',
   // PPT：校验/QA/查看只读（pptx_render / pptx_modify 写工作区，排除）

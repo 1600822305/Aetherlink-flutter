@@ -23,6 +23,13 @@ packages:
       relative: true
     source: path
     version: "0.0.1"
+  aetherlink_html_preview:
+    dependency: "direct main"
+    description:
+      path: "packages/aetherlink_html_preview"
+      relative: true
+    source: path
+    version: "0.0.1"
   aetherlink_perf:
     dependency: "direct main"
     description:

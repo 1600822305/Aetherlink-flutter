@@ -71,7 +71,11 @@ class _StreamingMarkdownBodyState extends State<StreamingMarkdownBody> {
       _chunkTexts.clear();
       _chunkWidgets.clear();
       return _StreamTailFade(
-        child: AppMarkdown(content: chunks.first, style: widget.style),
+        child: AppMarkdown(
+          content: chunks.first,
+          style: widget.style,
+          isStreaming: true,
+        ),
       );
     }
     if (_chunkTexts.length > chunks.length) {
@@ -82,7 +86,11 @@ class _StreamingMarkdownBodyState extends State<StreamingMarkdownBody> {
     for (var i = 0; i < chunks.length; i++) {
       final cached = i < _chunkTexts.length;
       if (cached && _chunkTexts[i] == chunks[i]) continue;
-      final built = AppMarkdown(content: chunks[i], style: widget.style);
+      final built = AppMarkdown(
+        content: chunks[i],
+        style: widget.style,
+        isStreaming: true,
+      );
       if (cached) {
         _chunkTexts[i] = chunks[i];
         _chunkWidgets[i] = built;

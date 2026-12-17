@@ -7,6 +7,9 @@ import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_set
 import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_settings.dart';
 import 'package:aetherlink_flutter/shared/widgets/deferred_content.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
+import '../html_preview/html_preview_page.dart';
+import '../html_preview/html_version_scope.dart';
+import '../html_preview/html_versions.dart';
 import 'code_block_body.dart';
 import 'code_block_fullscreen.dart';
 import 'code_block_search.dart';
@@ -26,21 +29,23 @@ typedef _CodeSettings = ({
   bool fixedHeight,
   int maxHeight,
   bool mermaidEnabled,
+  bool htmlPreviewEnabled,
   bool copyable,
 });
 
 _CodeSettings _selectCodeSettings(SidebarSettings s) => (
-      showLineNumbers: s.codeShowLineNumbers,
-      collapsible: s.codeCollapsible,
-      wrappable: s.codeWrappable,
-      defaultCollapsed: s.codeDefaultCollapsed,
-      highlightTheme: s.codeHighlightTheme,
-      fontSize: s.codeFontSize,
-      fixedHeight: s.codeFixedHeight,
-      maxHeight: s.codeMaxHeight,
-      mermaidEnabled: s.mermaidEnabled,
-      copyable: s.copyableCodeBlocks,
-    );
+  showLineNumbers: s.codeShowLineNumbers,
+  collapsible: s.codeCollapsible,
+  wrappable: s.codeWrappable,
+  defaultCollapsed: s.codeDefaultCollapsed,
+  highlightTheme: s.codeHighlightTheme,
+  fontSize: s.codeFontSize,
+  fixedHeight: s.codeFixedHeight,
+  maxHeight: s.codeMaxHeight,
+  mermaidEnabled: s.mermaidEnabled,
+  htmlPreviewEnabled: s.htmlPreviewEnabled,
+  copyable: s.copyableCodeBlocks,
+);
 
 /// A fenced code block with syntax highlighting (190+ languages, 110+ themes),
 /// line numbers, collapsible/default-collapsed state, wrap-vs-horizontal-scroll,
@@ -54,6 +59,7 @@ class CodeBlockView extends ConsumerStatefulWidget {
     required this.language,
     required this.code,
     this.isStreaming = false,
+    this.isComplete = true,
     this.gutterStartLine = 1,
     super.key,
   });
@@ -61,6 +67,10 @@ class CodeBlockView extends ConsumerStatefulWidget {
   final String language;
   final String code;
   final bool isStreaming;
+
+  /// 代码块内容是否已完整（流式输出中的未闭合 fence 为 false）。
+  /// 半截 HTML 预览出来只会反复报错，所以只有完整时才给预览入口。
+  final bool isComplete;
 
   /// First line number shown in the gutter (used when the code is an excerpt,
   /// e.g. a read_file with an offset).
@@ -80,6 +90,7 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
   // Cached derived values to avoid recomputing every frame.
   String? _cachedNormalizedLanguage;
   String? _cachedHighlightLanguage;
+  bool _cachedHtmlPreviewable = false;
 
   @override
   void initState() {
@@ -90,11 +101,9 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
   @override
   void didUpdateWidget(covariant CodeBlockView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.language != widget.language) {
-      _updateLanguageCache();
-    }
     if (oldWidget.language != widget.language ||
         oldWidget.code != widget.code) {
+      _updateLanguageCache();
       _expandedOverride = null;
       _copied = false;
     }
@@ -103,6 +112,10 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
   void _updateLanguageCache() {
     _cachedNormalizedLanguage = displayLanguage(widget.language);
     _cachedHighlightLanguage = normalizeHighlightLanguage(widget.language);
+    // 平台不支持时不必再扫代码内容。
+    _cachedHtmlPreviewable =
+        isHtmlPreviewPlatformSupported &&
+        isHtmlPreviewable(widget.language, widget.code);
   }
 
   Future<void> _copy() async {
@@ -114,7 +127,14 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
     });
   }
 
-  void _openFullScreen(_CodeSettings cs, bool isDark) {
+  /// [code]/[language] 缺省时打开本代码块；HTML 预览页借它显示其它版本的
+  /// 源码或版本 diff。
+  void _openFullScreen(
+    _CodeSettings cs,
+    bool isDark, {
+    String? code,
+    String? language,
+  }) {
     final highlightTheme = resolveTheme(cs.highlightTheme, isDark);
     final fontSize = cs.fontSize.toDouble();
     final theme = Theme.of(context);
@@ -136,16 +156,39 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
     Navigator.of(context).push(
       PageRouteBuilder<void>(
         pageBuilder: (_, __, ___) => CodeBlockFullScreen(
-          code: widget.code,
-          language: widget.language,
-          highlightLanguage: _cachedHighlightLanguage,
+          code: code ?? widget.code,
+          language: language ?? widget.language,
+          highlightLanguage: language == null
+              ? _cachedHighlightLanguage
+              : normalizeHighlightLanguage(language),
           highlightTheme: highlightTheme,
           codeStyle: codeStyle,
           lineNumberStyle: lineNumberStyle,
           gutterBorderColor: border,
           showLineNumbers: cs.showLineNumbers,
           wrappable: cs.wrappable,
-          gutterStartLine: widget.gutterStartLine,
+          gutterStartLine: code == null ? widget.gutterStartLine : 1,
+        ),
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+      ),
+    );
+  }
+
+  void _openHtmlPreview(_CodeSettings cs, bool isDark) {
+    final scope = HtmlVersionScope.maybeOf(context);
+    final versions = scope == null
+        ? HtmlVersionSet.single(widget.code)
+        : selectRelatedVersions(scope.load(), widget.code);
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        pageBuilder: (_, __, ___) => HtmlPreviewPage(
+          versions: versions,
+          onViewCode: (code, language) {
+            if (mounted) {
+              _openFullScreen(cs, isDark, code: code, language: language);
+            }
+          },
         ),
         transitionDuration: Duration.zero,
         reverseTransitionDuration: Duration.zero,
@@ -174,8 +217,7 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final bg = isDark ? const Color(0xF21E1E1E) : const Color(0xF2FAFAFA);
-    final headerBg =
-        isDark ? const Color(0xF2282828) : const Color(0xF2F0F0F0);
+    final headerBg = isDark ? const Color(0xF2282828) : const Color(0xF2F0F0F0);
     final border = isDark ? Colors.white12 : Colors.black12;
     final labelColor = isDark ? Colors.white70 : Colors.black54;
     final expanded = _effectiveExpanded(cs);
@@ -193,6 +235,12 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
       color: labelColor.withValues(alpha: isDark ? 0.62 : 0.72),
       fontWeight: FontWeight.w500,
     );
+    // 摘录（read_file 带 offset）不是完整文档，预览无意义。
+    final showHtmlPreview =
+        cs.htmlPreviewEnabled &&
+        widget.isComplete &&
+        widget.gutterStartLine == 1 &&
+        _cachedHtmlPreviewable;
 
     return Container(
       width: double.infinity,
@@ -246,6 +294,22 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
                           color: labelColor,
                         ),
                 ),
+                if (showHtmlPreview)
+                  IconButton(
+                    tooltip: '预览 HTML',
+                    onPressed: () => _openHtmlPreview(cs, isDark),
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 28,
+                      height: 28,
+                    ),
+                    icon: Icon(
+                      LucideIcons.play,
+                      size: 14,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
                 // Search button
                 IconButton(
                   tooltip: '搜索代码',
@@ -255,14 +319,14 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
                   }),
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
-                  constraints:
-                      const BoxConstraints.tightFor(width: 28, height: 28),
+                  constraints: const BoxConstraints.tightFor(
+                    width: 28,
+                    height: 28,
+                  ),
                   icon: Icon(
                     LucideIcons.search,
                     size: 14,
-                    color: _showSearch
-                        ? theme.colorScheme.primary
-                        : labelColor,
+                    color: _showSearch ? theme.colorScheme.primary : labelColor,
                   ),
                 ),
                 // Fullscreen button
@@ -271,8 +335,10 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
                   onPressed: () => _openFullScreen(cs, isDark),
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
-                  constraints:
-                      const BoxConstraints.tightFor(width: 28, height: 28),
+                  constraints: const BoxConstraints.tightFor(
+                    width: 28,
+                    height: 28,
+                  ),
                   icon: Icon(
                     LucideIcons.maximize2,
                     size: 14,
@@ -286,8 +352,10 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
                     onPressed: _copy,
                     visualDensity: VisualDensity.compact,
                     padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints.tightFor(width: 28, height: 28),
+                    constraints: const BoxConstraints.tightFor(
+                      width: 28,
+                      height: 28,
+                    ),
                     icon: Icon(
                       _copied ? LucideIcons.check : LucideIcons.copy,
                       size: 14,
@@ -314,8 +382,14 @@ class _CodeBlockViewState extends ConsumerState<CodeBlockView> {
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
             child: expanded
-                ? _buildBody(cs, _cachedHighlightLanguage, highlightTheme,
-                    codeStyle, lineNumberStyle, border)
+                ? _buildBody(
+                    cs,
+                    _cachedHighlightLanguage,
+                    highlightTheme,
+                    codeStyle,
+                    lineNumberStyle,
+                    border,
+                  )
                 : const SizedBox(
                     key: ValueKey('code-block-body-collapsed'),
                     width: double.infinity,

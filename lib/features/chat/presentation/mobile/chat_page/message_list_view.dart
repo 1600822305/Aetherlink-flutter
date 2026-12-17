@@ -23,6 +23,8 @@ import 'package:aetherlink_flutter/features/chat/presentation/widgets/plain_styl
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/system_prompt_bubble.dart';
 import 'package:aetherlink_flutter/shared/widgets/auto_scroll_controller.dart';
 import 'package:aetherlink_flutter/shared/widgets/no_implicit_scroll_physics.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/html_preview/html_version_scope.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/html_preview/html_versions.dart';
 
 /// The scrollable message region. Reflects the real read provider: loading →
 /// spinner, failure → error notice, empty → empty state, and a list of message
@@ -72,11 +74,17 @@ class ChatMessageList extends ConsumerWidget {
     final rows = <List<String>>[
       for (final row in orderKey.split('\u0000')) row.split(','),
     ];
-    return ChatMessageListView(
-      rows,
-      showSystemPromptBubble: showSystemPromptBubble && !isSelecting,
-      bottomReserve: bottomReserve,
-      isSelecting: isSelecting,
+    return HtmlVersionScope(
+      // 点开 HTML 预览时才读一次当前对话，不订阅、不随流式重建。
+      load: () => collectHtmlVersions(
+        ref.read(chatControllerProvider).value?.messages ?? const [],
+      ),
+      child: ChatMessageListView(
+        rows,
+        showSystemPromptBubble: showSystemPromptBubble && !isSelecting,
+        bottomReserve: bottomReserve,
+        isSelecting: isSelecting,
+      ),
     );
   }
 }
