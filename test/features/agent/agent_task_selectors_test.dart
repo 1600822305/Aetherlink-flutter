@@ -38,7 +38,7 @@ AgentTask _task(String id) => AgentTask(
 );
 
 void main() {
-  test('agentTaskProvider：其它话题写回不通知，本话题替换才通知', () {
+  test('agentTaskProvider：其它话题写回不通知，本话题替换才通知', () async {
     final a = _task('a');
     final b = _task('b');
     final container = ProviderContainer(
@@ -53,11 +53,15 @@ void main() {
     final notifier =
         container.read(agentTasksProvider.notifier) as _TestAgentTasks;
 
+    // Riverpod 3 的派生 provider 在下一个微任务才重算并通知监听者，
+    // 同步断言永远看不到通知，「不通知」那条也就测不出东西。
     notifier.replace(b.copyWith(rounds: 3, contextTokens: 1000));
+    await Future<void>.delayed(Duration.zero);
     expect(seen, isEmpty);
 
     final updated = a.copyWith(rounds: 1);
     notifier.replace(updated);
+    await Future<void>.delayed(Duration.zero);
     expect(seen, [updated]);
     expect(container.read(agentTaskProvider('missing')), isNull);
   });

@@ -810,6 +810,9 @@ void main() {
         );
       },
       skip: shPath == null ? '当前环境未找到 POSIX sh' : false,
+      // 真实起几十次 sh/git 进程：Windows 上单跑约 25 秒，贴着默认 30 秒
+      // 上限，和同文件其它用例一起跑就偶发超时。
+      timeout: const Timeout(Duration(minutes: 2)),
     );
   });
 }

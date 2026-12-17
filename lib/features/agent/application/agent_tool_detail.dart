@@ -107,7 +107,8 @@ List<String> toolChangedFilePaths(
         final destination =
             _text(args['destination_path']) ?? p.posix.dirname(path);
         final name = _text(args['new_name']) ?? p.posix.basename(path);
-        add(p.posix.join(destination, name));
+        // 同目录改名时 dirname 是「.」，join 会得到「./b」，规范成「b」。
+        add(p.posix.normalize(p.posix.join(destination, name)));
       }
     }
   }

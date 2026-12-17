@@ -404,6 +404,26 @@ class RecordingTaskGateway implements AgentTaskGateway {
 }
 
 /// 每轮只发一个失败工具调用的 LLM（测预算护栏）。
+/// 按收尾协议结束的一轮：只有 attempt_completion 能把任务置为 done，
+/// 只回正文不调工具会被当作「未调用工具」回灌并最终暂停。
+AgentLlmTurn completionTurn(
+  String result, {
+  int tokensUsed = 0,
+  int contextTokens = 0,
+}) => AgentLlmTurn(
+  tokensUsed: tokensUsed,
+  contextTokens: contextTokens,
+  finishReason: 'stop',
+  toolCalls: [
+    AgentToolCallRequest(
+      id: 'finish-${result.hashCode}',
+      name: kToolAttemptCompletion,
+      argsJson: jsonEncode({'result': result}),
+      argSummary: '收尾',
+    ),
+  ],
+);
+
 class AlwaysFailingToolLlm implements AgentLlmClient {
   @override
   Future<AgentLlmTurn> completeTurn(
@@ -941,7 +961,7 @@ class TruncatedThenFinishLlm implements AgentLlmClient {
     if (calls <= truncatedTurns) {
       return const AgentLlmTurn(text: '写到一半的报告…', finishReason: 'length');
     }
-    return const AgentLlmTurn(text: '报告已补全，任务完成。', finishReason: 'stop');
+    return completionTurn('报告已补全，任务完成。');
   }
 
   @override
@@ -979,7 +999,7 @@ class EmptyThenFinishLlm implements AgentLlmClient {
     if (calls <= emptyTurns) {
       return const AgentLlmTurn(text: '', finishReason: 'stop');
     }
-    return const AgentLlmTurn(text: '总结写好了，任务完成。', finishReason: 'stop');
+    return completionTurn('总结写好了，任务完成。');
   }
 
   @override
@@ -1024,7 +1044,7 @@ class UnreturnedToolThenFinishLlm implements AgentLlmClient {
       // 最终 turn 没把该调用带回（丢块）。
       return const AgentLlmTurn(text: '我先读一下文件…');
     }
-    return const AgentLlmTurn(text: '完成。', finishReason: 'stop');
+    return completionTurn('完成。');
   }
 
   @override
@@ -1073,12 +1093,7 @@ class ConstantContextLlm implements AgentLlmClient {
         ],
       );
     }
-    return const AgentLlmTurn(
-      text: '完成。',
-      tokensUsed: 10000,
-      contextTokens: 9500,
-      finishReason: 'stop',
-    );
+    return completionTurn('完成。', tokensUsed: 10000, contextTokens: 9500);
   }
 
   @override
@@ -1161,9 +1176,11 @@ void main() {
 
     expect(gateway.last.status, AgentTaskStatus.done);
     expect(executor.maxConcurrent, 2);
-    final toolEvents = (await store.getEvents(
-      task.id,
-    )).whereType<ToolCallEvent>().toList();
+    // attempt_completion 本身也落一条 ToolCallEvent（完成卡片），不计入。
+    final toolEvents = (await store.getEvents(task.id))
+        .whereType<ToolCallEvent>()
+        .where((e) => e.toolName != kToolAttemptCompletion)
+        .toList();
     expect(toolEvents, hasLength(2));
     expect(
       toolEvents.map((e) => e.state),
@@ -1599,9 +1616,9 @@ void main() {
     expect(llm.calls, 2, reason: '空回复轮不判收尾，重试一轮后完成');
     final events = await store.getEvents(task.id);
     expect(
-      events.whereType<UserMessageEvent>().any((e) => e.text.contains('空')),
+      events.whereType<UserMessageEvent>().any((e) => e.text.contains('未调用工具')),
       isTrue,
-      reason: '注入了空回复重试提示',
+      reason: '空回复按「未调用工具」回灌提示重试',
     );
   });
 
@@ -1622,8 +1639,10 @@ void main() {
 
     await engine.run(task, AgentCancellationToken());
 
-    expect(gateway.last.status, AgentTaskStatus.done);
-    expect(llm.calls, 4, reason: '最多重试 2 次，之后正文缺失拦截再续一轮后收尾');
+    // 收尾只认 attempt_completion：空回复计入「未调用工具」，回灌 3 次后
+    // 第 4 次暂停交给用户，而不是静默判 done。
+    expect(gateway.last.status, AgentTaskStatus.paused);
+    expect(llm.calls, 4, reason: '回灌 3 次后暂停，不死循环');
   });
 
   test('空回复重试额度按连续空 turn 计：中途有产出就归零', () async {
@@ -1647,7 +1666,7 @@ void main() {
       ),
       empty,
       empty,
-      const AgentLlmTurn(text: '收尾结论。', finishReason: 'stop'),
+      completionTurn('收尾结论。'),
     ]);
     final engine = AgentEngine(
       llm: llm,
@@ -1683,8 +1702,9 @@ void main() {
 
     await engine.run(task, AgentCancellationToken());
 
-    expect(gateway.last.status, AgentTaskStatus.done);
-    expect(llm.calls, 4, reason: '最多续跑 3 次（3 次后按现有逻辑收尾）');
+    // 续跑 3 次后仍截断，再按「未调用工具」回灌 3 次，之后暂停。
+    expect(gateway.last.status, AgentTaskStatus.paused);
+    expect(llm.calls, 7, reason: '续跑与回灌都有上限，不死循环');
   });
 
   test('流式预建的工具调用未随 turn 返回 → 不判收尾，续跑后完成', () async {
@@ -2215,9 +2235,10 @@ void main() {
 
       expect(gateway.last.mode, AgentSessionMode.plan);
       expect(gateway.last.status, AgentTaskStatus.done);
-      final toolEvent = (await store.getEvents(
-        task.id,
-      )).whereType<ToolCallEvent>().single;
+      final toolEvent = (await store.getEvents(task.id))
+          .whereType<ToolCallEvent>()
+          .where((e) => e.toolName == kToolEnterPlanMode)
+          .single;
       expect(toolEvent.state, AgentToolCallState.failure);
     });
 
@@ -2523,9 +2544,10 @@ void main() {
       expect(gateway.last.status, AgentTaskStatus.done);
       // 只执行了一次，且执行开始时 LLM 流尚未结束。
       expect(executor.streamOpenAtExecute, [true]);
-      final toolEvent = (await store.getEvents(
-        task.id,
-      )).whereType<ToolCallEvent>().single;
+      final toolEvent = (await store.getEvents(task.id))
+          .whereType<ToolCallEvent>()
+          .where((e) => e.toolName == 'read_file')
+          .single;
       expect(toolEvent.state, AgentToolCallState.success);
     });
 
@@ -2552,9 +2574,10 @@ void main() {
       expect(cancel.toolInterruptRequested, isFalse);
       // 未随 turn 返回算非收尾轮，下一轮正常收尾。
       expect(gateway.last.status, AgentTaskStatus.done);
-      final toolEvent = (await store.getEvents(
-        task.id,
-      )).whereType<ToolCallEvent>().single;
+      final toolEvent = (await store.getEvents(task.id))
+          .whereType<ToolCallEvent>()
+          .where((e) => e.toolName == 'read_file')
+          .single;
       expect(toolEvent.state, AgentToolCallState.failure);
     });
   });
@@ -2627,7 +2650,7 @@ void main() {
   });
 
   group('续跑/重试额度耗尽的明确提示', () {
-    test('截断续跑额度耗尽 → done 但落「内容可能不完整」状态行，不静默', () async {
+    test('截断续跑额度耗尽 → paused，暂停原因写明被截断、内容可能不完整', () async {
       final store = InMemoryAgentEventStore();
       final gateway = RecordingTaskGateway();
       final llm = TruncatedThenFinishLlm(truncatedTurns: 99);
@@ -2644,7 +2667,7 @@ void main() {
 
       await engine.run(task, AgentCancellationToken());
 
-      expect(gateway.last.status, AgentTaskStatus.done);
+      expect(gateway.last.status, AgentTaskStatus.paused);
       final statuses = (await store.getEvents(
         task.id,
       )).whereType<StatusChangeEvent>().toList();
@@ -2653,6 +2676,11 @@ void main() {
         hasLength(1),
       );
       expect(statuses.any((e) => e.description.contains('可能不完整')), isTrue);
+      expect(
+        statuses.any((e) => e.description.contains('未调用工具')),
+        isFalse,
+        reason: '截断导致的暂停不能误报成模型不调工具',
+      );
     });
 
     test('截断后成功续完 → 不落「内容可能不完整」提示（不误报）', () async {
@@ -2678,7 +2706,7 @@ void main() {
       expect(statuses.any((e) => e.description.contains('续跑额度已用尽')), isFalse);
     });
 
-    test('空回复重试额度耗尽 → done 但落「重试额度已用尽」状态行', () async {
+    test('持续空回复 → paused，暂停原因为连续未调用工具', () async {
       final store = InMemoryAgentEventStore();
       final gateway = RecordingTaskGateway();
       final llm = EmptyThenFinishLlm(emptyTurns: 99);
@@ -2695,14 +2723,15 @@ void main() {
 
       await engine.run(task, AgentCancellationToken());
 
-      expect(gateway.last.status, AgentTaskStatus.done);
+      expect(gateway.last.status, AgentTaskStatus.paused);
       final statuses = (await store.getEvents(
         task.id,
       )).whereType<StatusChangeEvent>().toList();
       expect(
-        statuses.where((e) => e.description.contains('重试额度已用尽')),
+        statuses.where((e) => e.description.contains('连续 3 次回复未调用工具')),
         hasLength(1),
       );
+      expect(statuses.any((e) => e.description.contains('截断')), isFalse);
     });
   });
 }
@@ -2910,9 +2939,7 @@ class EagerStreamLlm implements AgentLlmClient {
     AgentCancellationToken? cancel,
   }) async {
     _round++;
-    if (_round > 1) {
-      return const AgentLlmTurn(text: '完成。', finishReason: 'stop');
-    }
+    if (_round > 1) return completionTurn('完成。');
     final call = AgentToolCallRequest(
       id: 'read-eager',
       name: 'read_file',
@@ -2975,9 +3002,7 @@ class EagerUnreturnedLlm implements AgentLlmClient {
     AgentCancellationToken? cancel,
   }) async {
     _round++;
-    if (_round > 1) {
-      return const AgentLlmTurn(text: '完成。', finishReason: 'stop');
-    }
+    if (_round > 1) return completionTurn('完成。');
     await onToolCall?.call(
       AgentToolCallRequest(
         id: 'read-lost',

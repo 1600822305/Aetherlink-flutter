@@ -604,9 +604,17 @@ class AgentEngine {
             );
             continue;
           }
-          final reason =
-              '模型连续 $_kMaxNoToolMistakes 次回复未调用工具，已暂停。'
-              '可补充指示后继续';
+          // 续跑额度用完后仍在截断：根因是输出 token 上限不够，不是模型
+          // 不肯调工具。照实说，否则用户只会看到「未调用工具」而不知道
+          // 该去调大输出上限。
+          final truncatedOut =
+              turn.truncated && _lengthContinues >= _kMaxLengthContinues;
+          final reason = truncatedOut
+              ? '输出因 token 上限被截断，自动续跑额度已用尽'
+                    '（$_kMaxLengthContinues/$_kMaxLengthContinues），'
+                    '以上内容可能不完整，已暂停。可调大输出 token 上限或补充指示后继续'
+              : '模型连续 $_kMaxNoToolMistakes 次回复未调用工具，已暂停。'
+                    '可补充指示后继续';
           current = await transition(AgentTaskStatus.paused, reason);
           onNotification?.call(reason, 'paused');
           return;
