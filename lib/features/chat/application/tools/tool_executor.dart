@@ -94,7 +94,12 @@ class ChatToolExecutor {
         try {
           return await _ref
               .read(mcpConnectionManagerProvider)
-              .callTool(server, route.toolName, args);
+              .callTool(
+                server,
+                route.toolName,
+                args,
+                cancelSignal: cancelSignal,
+              );
         } on Object catch (error) {
           return McpToolResult(
             '工具 $exposedName 调用失败: ${_errorMessage(error)}',

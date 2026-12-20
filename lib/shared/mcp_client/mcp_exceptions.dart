@@ -18,6 +18,15 @@ class McpSessionExpiredException extends McpTransportException {
   const McpSessionExpiredException() : super('MCP 会话已过期');
 }
 
+/// The caller cancelled a request before the server answered. The connection
+/// itself is still usable.
+class McpCancelledException implements Exception {
+  const McpCancelledException();
+
+  @override
+  String toString() => 'McpCancelledException: 调用已取消';
+}
+
 /// Thrown when an MCP server returns a JSON-RPC error, or a request times out.
 /// The connection itself is still usable.
 class McpRpcException implements Exception {

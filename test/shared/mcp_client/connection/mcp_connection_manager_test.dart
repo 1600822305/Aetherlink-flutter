@@ -103,6 +103,12 @@ class _FakeTransport implements McpTransport {
   final _controller = StreamController<Map<String, Object?>>.broadcast();
   bool isClosed = false;
   bool failNextRequest = false;
+  bool isMute = false;
+  int listRequests = 0;
+  final sent = <Map<String, Object?>>[];
+
+  /// Delivers a server-initiated [message].
+  void push(Map<String, Object?> message) => _controller.add(message);
 
   @override
   Stream<Map<String, Object?>> get messages => _controller.stream;
@@ -115,12 +121,15 @@ class _FakeTransport implements McpTransport {
 
   @override
   Future<void> send(Map<String, Object?> message) async {
+    sent.add(message);
     final id = message['id'];
     if (id == null) return;
     if (failNextRequest) {
       failNextRequest = false;
       throw const McpTransportException('boom');
     }
+    if (message['method'] == 'tools/list') listRequests++;
+    if (isMute && message['method'] != 'initialize') return;
     final result = switch (message['method']) {
       'tools/list' => {
         'tools': [
@@ -175,6 +184,8 @@ class _FakeConnector implements McpConnector {
 }
 
 class _FailingConnector implements McpConnector {
+  int attempts = 0;
+
   @override
   bool get connectsEagerly => true;
 
@@ -185,7 +196,24 @@ class _FailingConnector implements McpConnector {
   Future<McpClient> connect(
     McpServer server, {
     required void Function(String line) onLog,
-  }) async => throw const McpTransportException('cannot start');
+  }) async {
+    attempts++;
+    throw const McpTransportException('cannot start');
+  }
+}
+
+class _FailingHttpConnector implements McpConnector {
+  @override
+  bool get connectsEagerly => false;
+
+  @override
+  bool supports(McpServer server) => server.isHttp;
+
+  @override
+  Future<McpClient> connect(
+    McpServer server, {
+    required void Function(String line) onLog,
+  }) async => throw const McpTransportException('unreachable');
 }
 
 void main() {
@@ -328,7 +356,7 @@ void main() {
       await manager.listTools(config);
       connector.transports.single.failNextRequest = true;
 
-      final tools = await manager.listTools(config);
+      final tools = await manager.listTools(config, refresh: true);
 
       expect(tools.single.toolName, 'tool');
       expect(connector.transports, hasLength(2));
@@ -373,6 +401,176 @@ void main() {
         manager.listTools(config.copyWith(type: McpServerType.sse)),
         throwsA(isA<McpTransportException>()),
       );
+    });
+  });
+
+  group('发现的开销', () {
+    const config = McpServer(
+      id: 'stdio-1',
+      name: 'local',
+      type: McpServerType.stdio,
+      isActive: true,
+      command: 'npx',
+    );
+
+    late _FakeConnector connector;
+    late McpConnectionManager manager;
+
+    setUp(() {
+      connector = _FakeConnector();
+      manager = McpConnectionManager(connectors: [connector]);
+    });
+
+    tearDown(() => manager.dispose());
+
+    test('工具列表每条连接只拉一次，refresh 才重新拉', () async {
+      await manager.listTools(config);
+      await manager.listTools(config);
+      expect(connector.transports.single.listRequests, 1);
+
+      await manager.listTools(config, refresh: true);
+      expect(connector.transports.single.listRequests, 2);
+    });
+
+    test('缓存不绕过 disabledTools', () async {
+      await manager.listTools(config);
+
+      final tools = await manager.listTools(
+        config.copyWith(disabledTools: const ['tool']),
+      );
+
+      expect(tools, isEmpty);
+    });
+
+    test('服务器改名后重新拉，暴露给模型的工具名跟着变', () async {
+      final before = await manager.listTools(config);
+
+      final after = await manager.listTools(config.copyWith(name: 'renamed'));
+
+      expect(connector.transports.single.listRequests, 2);
+      expect(after.single.definition.name, isNot(before.single.definition.name));
+    });
+
+    test('服务端通知工具变更后缓存失效', () async {
+      await manager.listTools(config);
+
+      connector.transports.single.push({
+        'jsonrpc': '2.0',
+        'method': 'notifications/tools/list_changed',
+      });
+      await pumpEventQueue();
+      await manager.listTools(config);
+
+      expect(connector.transports.single.listRequests, 2);
+    });
+
+    test('重连后重新拉', () async {
+      await manager.listTools(config);
+      await manager.restartServer(config);
+
+      await manager.listTools(config);
+
+      expect(connector.transports.last.listRequests, 1);
+    });
+
+    test('discoverTools 并行发现，连不上的服务器不在结果里', () async {
+      final mixed = McpConnectionManager(
+        connectors: [connector, _FailingHttpConnector()],
+      );
+      addTearDown(mixed.dispose);
+      final other = config.copyWith(id: 'stdio-2');
+      const broken = McpServer(id: 'http-1', name: 'x', type: McpServerType.sse);
+
+      final found = await mixed.discoverTools([config, broken, other]);
+
+      expect(found.keys, unorderedEquals(['stdio-1', 'stdio-2']));
+      expect(found['stdio-1']!.single.toolName, 'tool');
+      expect(mixed.stateOf('http-1').status, McpServerStatus.error);
+    });
+
+    test('discoverTools 超过时限的服务器本轮跳过，不拖住其它服务器', () async {
+      await manager.listTools(config);
+      final slow = config.copyWith(id: 'slow');
+      await manager.listTools(slow);
+      connector.transports.last.isMute = true;
+
+      final watch = Stopwatch()..start();
+      final found = await manager.discoverTools([
+        config,
+        slow.copyWith(name: 'renamed'),
+      ], deadline: const Duration(milliseconds: 100));
+
+      expect(found.keys, ['stdio-1']);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    test('建连失败后冷却期内不再重试，过期后重试', () async {
+      var now = DateTime(2026);
+      final failing = _FailingConnector();
+      final cooled = McpConnectionManager(
+        connectors: [failing],
+        reconnectCooldown: const Duration(seconds: 30),
+        now: () => now,
+      );
+      addTearDown(cooled.dispose);
+
+      await expectLater(cooled.listTools(config), throwsA(anything));
+      await expectLater(
+        cooled.listTools(config),
+        throwsA(
+          isA<McpTransportException>().having(
+            (e) => e.message,
+            'message',
+            contains('cannot start'),
+          ),
+        ),
+      );
+      expect(failing.attempts, 1);
+
+      now = now.add(const Duration(seconds: 31));
+      await expectLater(cooled.listTools(config), throwsA(anything));
+      expect(failing.attempts, 2);
+    });
+
+    test('改配置或手动重启会跳过冷却立即重试', () async {
+      final failing = _FailingConnector();
+      final cooled = McpConnectionManager(connectors: [failing]);
+      addTearDown(cooled.dispose);
+      await expectLater(cooled.listTools(config), throwsA(anything));
+
+      await expectLater(
+        cooled.listTools(config.copyWith(command: 'uvx')),
+        throwsA(anything),
+      );
+      expect(failing.attempts, 2);
+
+      await expectLater(cooled.restartServer(config), throwsA(anything));
+      expect(failing.attempts, 3);
+    });
+
+    test('callTool 的取消信号：立即失败并通知服务端，连接保留', () async {
+      await manager.listTools(config);
+      final transport = connector.transports.single..isMute = true;
+      final cancel = Completer<void>();
+
+      final call = manager.callTool(
+        config,
+        'tool',
+        const {},
+        cancelSignal: cancel.future,
+      );
+      await pumpEventQueue();
+      cancel.complete();
+
+      await expectLater(call, throwsA(isA<McpCancelledException>()));
+      final cancelled = transport.sent.last;
+      expect(cancelled['method'], 'notifications/cancelled');
+      expect(
+        (cancelled['params']! as Map)['requestId'],
+        transport.sent[transport.sent.length - 2]['id'],
+      );
+      expect(manager.stateOf(config.id).status, McpServerStatus.running);
+      expect(transport.isClosed, isFalse);
     });
   });
 
