@@ -42,6 +42,10 @@ class McpClient {
   /// Why the transport dropped, when it reported a reason.
   Object? get closeError => _closeError;
 
+  /// Called when the server announces its tool list changed
+  /// (`notifications/tools/list_changed`), so a cached list can be dropped.
+  void Function()? onToolsChanged;
+
   /// Performs the MCP handshake: subscribes to inbound messages, sends
   /// `initialize`, then the `notifications/initialized` notification. Idempotent.
   Future<void> connect() async {
@@ -114,15 +118,21 @@ class McpClient {
   /// Calls a tool (`tools/call`) and flattens its content blocks into the shared
   /// [McpToolResult] the chat loop feeds back to the model (web
   /// `MCPCallToolResponse` → text). [timeout] overrides the per-request budget.
+  /// When [cancelSignal] completes first, the server is told to stop
+  /// (`notifications/cancelled`) and the call fails at once with
+  /// [McpCancelledException] instead of waiting out the timeout.
   Future<McpToolResult> callTool(
     String toolName,
     Map<String, Object?> arguments, {
     Duration? timeout,
+    Future<void>? cancelSignal,
   }) async {
-    final result = await _request('tools/call', {
-      'name': toolName,
-      'arguments': arguments,
-    }, timeout);
+    final result = await _request(
+      'tools/call',
+      {'name': toolName, 'arguments': arguments},
+      timeout,
+      cancelSignal,
+    );
     final content = result['content'];
     final isError = result['isError'] == true;
     final buffer = <String>[];
@@ -160,6 +170,7 @@ class McpClient {
     String method, [
     Map<String, Object?>? params,
     Duration? timeout,
+    Future<void>? cancelSignal,
   ]) {
     if (isClosed) {
       return Future.error(const McpTransportException('连接已关闭'));
@@ -167,6 +178,11 @@ class McpClient {
     final id = _nextId++;
     final completer = Completer<Map<String, Object?>>();
     _pending[id] = completer;
+    if (cancelSignal != null) {
+      unawaited(
+        cancelSignal.then((_) => _cancel(id), onError: (Object _) {}),
+      );
+    }
 
     final envelope = <String, Object?>{
       'jsonrpc': '2.0',
@@ -193,6 +209,22 @@ class McpClient {
         _pending.remove(id);
         throw McpRpcException('请求超时: $method');
       },
+    );
+  }
+
+  /// Abandons the in-flight request [id]; a no-op once it has settled.
+  void _cancel(int id) {
+    final pending = _pending.remove(id);
+    if (pending == null || pending.isCompleted) return;
+    pending.completeError(const McpCancelledException());
+    unawaited(
+      _transport
+          .send({
+            'jsonrpc': '2.0',
+            'method': 'notifications/cancelled',
+            'params': {'requestId': id, 'reason': '用户取消'},
+          })
+          .catchError((Object _) {}),
     );
   }
 
@@ -230,7 +262,10 @@ class McpClient {
   /// 服务端请求必须有应答：`ping` 回空结果（否则严格的服务端会判定客户端
   /// 失联而断开），其余能力我们没声明，回 Method not found。通知无需应答。
   void _onServerMessage(String method, Object? id) {
-    if (id == null) return;
+    if (id == null) {
+      if (method == 'notifications/tools/list_changed') onToolsChanged?.call();
+      return;
+    }
     final reply = <String, Object?>{
       'jsonrpc': '2.0',
       'id': id,

@@ -9,6 +9,8 @@ import 'package:aetherlink_flutter/features/chat/application/mcp_tools_controlle
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/skill.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_discovered_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_tools.dart';
@@ -110,6 +112,13 @@ Future<McpSetup> buildMcpSetup(
   }
 
   final servers = await ref.read(mcpServersProvider.future);
+  // 外部服务器先并行发现完，再按配置顺序合并，重名时的先到先得不受影响。
+  final discoveredByServer = await ref
+      .read(mcpConnectionManagerProvider)
+      .discoverTools(
+        servers.where((s) => s.isActive && s.isExternal),
+        deadline: kMcpDiscoveryDeadline,
+      );
   for (final server in servers) {
     if (!server.isActive) continue;
 
@@ -149,21 +158,14 @@ Future<McpSetup> buildMcpSetup(
     // External (HTTP / stdio) servers: discover tools live; the manager
     // already filters out `disabledTools` and prefixes names for collision
     // safety. First-wins on duplicate exposed names.
-    if (server.isExternal) {
-      try {
-        final discovered = await ref
-            .read(mcpConnectionManagerProvider)
-            .listTools(server);
-        for (final tool in discovered) {
-          final exposed = tool.definition.name;
-          if (routes.containsKey(exposed)) continue;
-          tools.add(tool.definition);
-          routes[exposed] = externalToolRoute(server, tool.toolName);
-        }
-      } on Object {
-        // Unreachable server / process failed to start: skip it for this
-        // turn. The reason stays visible in the settings status panel.
-      }
+    // An unreachable or slow server is absent: skipped for this turn, with
+    // the reason visible in the settings status panel.
+    for (final tool
+        in discoveredByServer[server.id] ?? const <McpDiscoveredTool>[]) {
+      final exposed = tool.definition.name;
+      if (routes.containsKey(exposed)) continue;
+      tools.add(tool.definition);
+      routes[exposed] = externalToolRoute(server, tool.toolName);
     }
   }
 

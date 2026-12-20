@@ -458,33 +458,37 @@ Future<void> _addMcpServerTools(
     return;
   }
   var hasDeferredGroup = false;
-  for (final server in servers) {
-    if (!server.isActive) continue;
-    if (!profile.mcpServerIds.contains(server.id)) continue;
-    try {
-      if (!server.isExternal) continue;
-      final discovered = await ref
-          .read(mcpConnectionManagerProvider)
-          .listTools(server);
-      ToolRoute routeOf(String wireName) => externalToolRoute(server, wireName);
-      final defs = <McpToolDefinition>[];
-      for (final tool in discovered) {
-        final exposed = tool.definition.name;
-        if (catalog.routes.containsKey(exposed)) continue;
-        defs.add(tool.definition);
-        catalog.routes[exposed] = routeOf(tool.toolName);
-      }
-      if (defs.isEmpty) continue;
-      if (defer) {
-        final key = mcpDeferredKey(server.id);
-        catalog.deferred[key] = defs;
-        catalog.deferredMcpLabels[key] = server.name;
-        hasDeferredGroup = true;
-      } else {
-        catalog.resident.addAll(defs);
-      }
-    } on Object {
-      // 连不上 / 进程拉不起：本次运行跳过该 server。
+  final eligible = [
+    for (final server in servers)
+      if (server.isActive &&
+          server.isExternal &&
+          profile.mcpServerIds.contains(server.id))
+        server,
+  ];
+  // 并行发现；目录每次运行只装配一次，所以不设时限（冷启动慢的服务器
+  // 等它起来，而不是整次运行都没有它的工具）。
+  final discoveredByServer = await ref
+      .read(mcpConnectionManagerProvider)
+      .discoverTools(eligible);
+  for (final server in eligible) {
+    // 连不上 / 进程拉不起：本次运行跳过该 server。
+    final discovered = discoveredByServer[server.id];
+    if (discovered == null) continue;
+    final defs = <McpToolDefinition>[];
+    for (final tool in discovered) {
+      final exposed = tool.definition.name;
+      if (catalog.routes.containsKey(exposed)) continue;
+      defs.add(tool.definition);
+      catalog.routes[exposed] = externalToolRoute(server, tool.toolName);
+    }
+    if (defs.isEmpty) continue;
+    if (defer) {
+      final key = mcpDeferredKey(server.id);
+      catalog.deferred[key] = defs;
+      catalog.deferredMcpLabels[key] = server.name;
+      hasDeferredGroup = true;
+    } else {
+      catalog.resident.addAll(defs);
     }
   }
   if (hasDeferredGroup &&

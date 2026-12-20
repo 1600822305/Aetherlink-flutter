@@ -178,7 +178,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     );
     final manager = ref.read(mcpConnectionManagerProvider);
     try {
-      final tools = await manager.listTools(snapshot);
+      final tools = await manager.listTools(snapshot, refresh: true);
       if (!mounted) return;
       setState(() {
         _discovered = [for (final tool in tools) tool.definition];
