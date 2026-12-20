@@ -18,6 +18,7 @@ import 'package:aetherlink_flutter/shared/domain/api_key_manager.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/tool_invocation.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_exceptions.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tools.dart';
@@ -100,6 +101,8 @@ class ChatToolExecutor {
                 args,
                 cancelSignal: cancelSignal,
               );
+        } on McpCancelledException {
+          return McpToolResult('工具 $exposedName 调用已取消', isError: true);
         } on Object catch (error) {
           return McpToolResult(
             '工具 $exposedName 调用失败: ${_errorMessage(error)}',

@@ -872,7 +872,21 @@ class TurnStreamBinder {
               );
               final McpToolResult result;
               if (!isCancelableCommand) {
-                result = await _toolExecutor.runTool(route, call.name, args);
+                // 外部 MCP 工具可能跑很久：用户点停止时立即中断它，而不是
+                // 等它返回（或超时）后这一轮才真正停下。停止之后同一轮里
+                // 排在后面的外部调用不再发出。
+                final isExternal =
+                    route is RemoteToolRoute || route is StdioToolRoute;
+                result = isExternal && cancelToken.isCancelled
+                    ? McpToolResult('工具 ${call.name} 调用已取消', isError: true)
+                    : await _toolExecutor.runTool(
+                        route,
+                        call.name,
+                        args,
+                        cancelSignal: isExternal
+                            ? cancelToken.whenCancelled
+                            : null,
+                      );
               } else {
                 final running = _ref.read(runningCommandsProvider.notifier);
                 final liveOutput = _ref.read(
