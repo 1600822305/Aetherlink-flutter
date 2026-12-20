@@ -2,6 +2,7 @@ import 'package:aetherlink_flutter/app/di/memory_access.dart';
 import 'package:aetherlink_flutter/features/chat/application/mcp_tools_controller.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/mcp_bridge_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/skill_read_tool.dart';
@@ -130,21 +131,28 @@ class GenerateVideoToolRoute extends ToolRoute {
   const GenerateVideoToolRoute() : super(kGenerateVideoToolName);
 }
 
-/// A tool executed over a live connection to [server] via
-/// [RemoteMcpConnectionManager].
+/// A tool executed over a live HTTP connection to [server] via
+/// `McpConnectionManager`.
 class RemoteToolRoute extends ToolRoute {
   const RemoteToolRoute(this.server, super.toolName);
 
   final McpServer server;
 }
 
-/// A tool executed over a live stdio connection to [server] (a
-/// workspace-spawned child process) via `StdioMcpConnectionManager`.
+/// A tool executed over a live stdio connection to [server] (a child process)
+/// via `McpConnectionManager`. 与 [RemoteToolRoute] 分开是因为本地进程可能
+/// 改动工作区文件，检查点范围不同。
 class StdioToolRoute extends ToolRoute {
   const StdioToolRoute(this.server, super.toolName);
 
   final McpServer server;
 }
+
+/// The route for a tool discovered on the external [server].
+ToolRoute externalToolRoute(McpServer server, String toolName) =>
+    server.isStdio
+    ? StdioToolRoute(server, toolName)
+    : RemoteToolRoute(server, toolName);
 
 // ── 只读（并发安全）工具分类 ────────────────────────────────────────────────
 

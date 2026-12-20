@@ -12,7 +12,7 @@ const Skill kMcpManageSkill = Skill(
   emoji: '🧩',
   tags: ['MCP', '工具', '配置'],
   source: SkillSource.builtin,
-  version: '1.3.0',
+  version: '1.4.0',
   author: 'AetherLink',
   enabled: true,
   content: '''
@@ -40,9 +40,12 @@ stdio 进程跑在某个工作区的终端里。add 时不传 `workspace` 参数
 `workspaces` 查可用列表，再用 `workspace`（id 或名称）指定。
 没有可执行工作区时 add 会报错，请用户先到工作区页打开一个。
 
+桌面端（Windows / macOS / Linux）例外：不传 `workspace` 时直接在本机
+运行，不需要工作区；依赖（node / uvx 等）装在本机即可。
+
 ## config 格式（Claude Desktop mcpServers 条目同款）
 
-stdio（本地子进程，在内置终端环境里运行）：
+stdio（本地子进程；移动端在终端环境里运行，桌面端在本机运行）：
 
 ```json
 {

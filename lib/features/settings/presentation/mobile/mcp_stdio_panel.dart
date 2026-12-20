@@ -4,13 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import 'package:aetherlink_flutter/app/di/remote_mcp_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/app/di/workspace_access.dart';
+import 'package:aetherlink_flutter/core/platform/platform_providers.dart';
 import 'package:aetherlink_flutter/features/settings/application/mcp_servers_controller.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_server_edit_page.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/stdio/stdio_mcp_connection_manager.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 
 /// stdio（移动端）面板的强调色（终端橙）。
@@ -53,7 +55,7 @@ class McpStdioTab extends ConsumerWidget {
     final theme = Theme.of(context);
     final servers =
         ref.watch(mcpServersProvider).asData?.value ?? const <McpServer>[];
-    final stdio = servers.where(StdioMcpConnectionManager.isStdio).toList();
+    final stdio = servers.where((s) => s.isStdio).toList();
 
     return ListView(
       padding: EdgeInsets.fromLTRB(
@@ -180,7 +182,7 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
   @override
   void initState() {
     super.initState();
-    _sub = ref.read(stdioMcpConnectionManagerProvider).changes.listen((id) {
+    _sub = ref.read(mcpConnectionManagerProvider).changes.listen((id) {
       if (id == widget.server.id && mounted) setState(() {});
     });
   }
@@ -195,13 +197,18 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final server = widget.server;
-    final manager = ref.read(stdioMcpConnectionManagerProvider);
+    final manager = ref.read(mcpConnectionManagerProvider);
     final state = manager.stateOf(server.id);
     final workspaces = ref.watch(recentWorkspacesViewProvider);
     final workspaceName = workspaces
         .where((w) => w.id == server.workspaceId)
         .map((w) => w.name)
         .firstOrNull;
+    // 桌面端未选工作区 = 本机直启，不算配置缺失。
+    final isLocal =
+        (server.workspaceId?.isEmpty ?? true) &&
+        ref.watch(deviceInfoApiProvider).isDesktop;
+    final runEnvironment = workspaceName ?? (isLocal ? '本机' : null);
 
     final commandLine = [
       server.command ?? '',
@@ -263,11 +270,11 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
                         ],
                         const SizedBox(height: 2),
                         Text(
-                          workspaceName != null
-                              ? '运行环境：$workspaceName'
+                          runEnvironment != null
+                              ? '运行环境：$runEnvironment'
                               : '未选择运行环境',
                           style: theme.textTheme.bodySmall?.copyWith(
-                            color: workspaceName != null
+                            color: runEnvironment != null
                                 ? theme.colorScheme.onSurfaceVariant
                                 : theme.colorScheme.error,
                           ),
@@ -321,7 +328,7 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
   }
 
   Future<void> _onAction(BuildContext context, String action) async {
-    final manager = ref.read(stdioMcpConnectionManagerProvider);
+    final manager = ref.read(mcpConnectionManagerProvider);
     final server = widget.server;
     switch (action) {
       case 'restart':
@@ -367,7 +374,6 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
           ),
         );
         if (confirmed != true) return;
-        await manager.closeServer(server);
         await ref.read(mcpServersProvider.notifier).remove(server.id);
         if (context.mounted) AppToast.info(context, '已删除');
     }
@@ -381,8 +387,6 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
     );
     if (updated == null) return;
     await ref.read(mcpServersProvider.notifier).edit(updated);
-    // 配置变了，旧进程作废，下次调用按新配置拉起。
-    await ref.read(stdioMcpConnectionManagerProvider).closeServer(updated);
     if (context.mounted) AppToast.info(context, '已保存');
   }
 }
@@ -391,16 +395,16 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
 class _StatusChip extends StatelessWidget {
   const _StatusChip({required this.status});
 
-  final StdioMcpStatus status;
+  final McpServerStatus status;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final (label, color) = switch (status) {
-      StdioMcpStatus.stopped => ('已停止', theme.colorScheme.onSurfaceVariant),
-      StdioMcpStatus.starting => ('启动中', kStdioAccent),
-      StdioMcpStatus.running => ('运行中', const Color(0xFF22C55E)),
-      StdioMcpStatus.error => ('错误', theme.colorScheme.error),
+      McpServerStatus.stopped => ('已停止', theme.colorScheme.onSurfaceVariant),
+      McpServerStatus.starting => ('启动中', kStdioAccent),
+      McpServerStatus.running => ('运行中', const Color(0xFF22C55E)),
+      McpServerStatus.error => ('错误', theme.colorScheme.error),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -447,7 +451,7 @@ class _StdioLogSheetState extends ConsumerState<_StdioLogSheet> {
   @override
   void initState() {
     super.initState();
-    _sub = ref.read(stdioMcpConnectionManagerProvider).changes.listen((id) {
+    _sub = ref.read(mcpConnectionManagerProvider).changes.listen((id) {
       if (id == widget.server.id && mounted) setState(() {});
     });
   }
@@ -462,7 +466,7 @@ class _StdioLogSheetState extends ConsumerState<_StdioLogSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final state = ref
-        .read(stdioMcpConnectionManagerProvider)
+        .read(mcpConnectionManagerProvider)
         .stateOf(widget.server.id);
 
     return Container(

@@ -12,12 +12,13 @@ import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/di/mcp_servers_access.dart';
-import 'package:aetherlink_flutter/app/di/remote_mcp_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/stdio/stdio_mcp_connection_manager.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 
 Future<void> showAgentMcpPage(BuildContext context) {
   return Navigator.of(context).push(
@@ -186,7 +187,7 @@ class AgentMcpPage extends ConsumerWidget {
   }) {
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final isStdio = server.type == McpServerType.stdio;
+    final isStdio = server.isStdio;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
@@ -223,18 +224,18 @@ class AgentMcpPage extends ConsumerWidget {
                       // 进程意外退出都即时反映，不再是静态 UI。
                       StreamBuilder<String>(
                         stream: ref
-                            .read(stdioMcpConnectionManagerProvider)
+                            .read(mcpConnectionManagerProvider)
                             .changes
                             .where((id) => id == server.id),
                         builder: (context, _) {
                           final st = ref
-                              .read(stdioMcpConnectionManagerProvider)
+                              .read(mcpConnectionManagerProvider)
                               .stateOf(server.id);
                           final (label, color) = switch (st.status) {
-                            StdioMcpStatus.running => ('运行中', Colors.green),
-                            StdioMcpStatus.starting => ('启动中', Colors.amber),
-                            StdioMcpStatus.error => ('错误', cs.error),
-                            StdioMcpStatus.stopped => (
+                            McpServerStatus.running => ('运行中', Colors.green),
+                            McpServerStatus.starting => ('启动中', Colors.amber),
+                            McpServerStatus.error => ('错误', cs.error),
+                            McpServerStatus.stopped => (
                               server.isActive ? '未运行' : '已停用',
                               cs.onSurfaceVariant,
                             ),

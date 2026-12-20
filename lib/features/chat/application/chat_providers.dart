@@ -4,14 +4,14 @@ import 'package:aetherlink_flutter/app/di/network_proxy_access.dart';
 import 'package:aetherlink_flutter/core/database/app_database.dart';
 import 'package:aetherlink_flutter/core/database/database_provider.dart';
 import 'package:aetherlink_flutter/core/network/dio_client.dart';
+
 import 'package:aetherlink_flutter/features/chat/data/datasources/remote/llm/provider_factory.dart';
 import 'package:aetherlink_flutter/features/chat/data/datasources/remote/media/media_generation_api.dart';
 import 'package:aetherlink_flutter/features/chat/data/repositories/chat_repository_impl.dart';
 import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_gateway_factory.dart';
 import 'package:aetherlink_flutter/features/chat/domain/gateways/media_generation_gateway.dart';
 import 'package:aetherlink_flutter/features/chat/domain/repositories/chat_repository.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/remote/remote_mcp_connection_manager.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/stdio/stdio_mcp_connection_manager.dart';
+
 
 export 'package:aetherlink_flutter/core/database/database_provider.dart'
     show appDatabaseProvider;
@@ -58,27 +58,3 @@ MediaGenerationGateway mediaGenerationApi(Ref ref) => MediaGenerationApi(
   buildLlmDio(proxy: ref.watch(appNetworkProxyConfigProvider)),
 );
 
-/// The live MCP connection pool for remote (sse / streamableHttp) servers,
-/// shared across chat turns. Kept alive so connections are reused; closed when
-/// the container disposes. The chat tool-call loop and the 设置 详情页「测试」
-/// button both dispatch tool discovery / execution through it (the latter via
-/// the `app/di` re-export, since settings may not import chat internals).
-@Riverpod(keepAlive: true)
-RemoteMcpConnectionManager remoteMcpConnectionManager(Ref ref) {
-  final manager = RemoteMcpConnectionManager(
-    proxy: ref.watch(appNetworkProxyConfigProvider),
-  );
-  ref.onDispose(manager.dispose);
-  return manager;
-}
-
-/// The live MCP connection pool for **stdio** servers (workspace-spawned
-/// child processes, 移动端专用). Same shape as
-/// [remoteMcpConnectionManager]; the settings stdio 面板 also reads its
-/// status / logs via the `app/di` re-export.
-@Riverpod(keepAlive: true)
-StdioMcpConnectionManager stdioMcpConnectionManager(Ref ref) {
-  final manager = StdioMcpConnectionManager(ref);
-  ref.onDispose(manager.dispose);
-  return manager;
-}
