@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/app/di/mcp_servers_access.dart';
+import 'package:aetherlink_flutter/core/platform/platform_providers.dart';
 import 'package:aetherlink_flutter/features/workspace/application/primary_terminal_store.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/primary_terminal.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
 import 'package:aetherlink_flutter/shared/config/builtin_mcp_servers.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
 
 /// `manage_mcp`：让模型自助管理外部 MCP 服务器（全局配置，与设置页
@@ -135,6 +137,9 @@ Map<String, Object?> _summary(McpServer s) => {
   if (s.description != null) 'description': s.description,
 };
 
+/// 桌面端可不经工作区、直接在本机拉起 stdio 进程。
+bool _canRunLocally(Ref ref) => ref.read(deviceInfoApiProvider).isDesktop;
+
 /// stdio 可用的运行环境：有 shell 的工作区（SAF 无终端，排除）。
 Future<List<Workspace>> _execWorkspaces(Ref ref) async => (await loadWorkspaces(
   ref,
@@ -176,7 +181,9 @@ Future<McpToolResult> _workspaces(Ref ref) async {
           if (w.id == auto?.id) 'default': true,
         },
     ],
-    if (candidates.isEmpty)
+    if (_canRunLocally(ref))
+      'hint': '桌面端：add 不传 workspace 即在本机直接运行，无需工作区。'
+    else if (candidates.isEmpty)
       'hint': '没有可执行的工作区（proot / Termux / SSH），请用户先到工作区页打开一个。',
   });
 }
@@ -241,7 +248,7 @@ Future<McpToolResult> _add(Ref ref, Map<String, Object?> args) async {
       if (runEnv == null) {
         return _error('找不到运行环境「$requested」（用 action=workspaces 查看可用工作区）');
       }
-    } else {
+    } else if (!_canRunLocally(ref)) {
       runEnv = await _defaultStdioWorkspace(ref);
       if (runEnv == null) {
         return _error(
@@ -278,7 +285,7 @@ Future<McpToolResult> _add(Ref ref, Map<String, Object?> args) async {
   )).where((s) => s.id == addedId).firstOrNull;
   return _ok({
     'added': _summary(current ?? added),
-    if (runEnv != null) 'runEnvironment': runEnv.name,
+    if (isStdio) 'runEnvironment': runEnv?.name ?? '本机',
     'hint':
         '已添加${args['enabled'] != false ? '并启用' : '（未启用）'}。'
         '${runEnv != null ? '运行环境：${runEnv.name}（可用 workspace 参数指定其他）。' : ''}'
@@ -310,7 +317,7 @@ Future<McpToolResult> _toggle(Ref ref, Map<String, Object?> args) async {
     'id': server.id,
     'name': server.name,
     'isActive': enabled,
-    if (enabled && server.type == McpServerType.stdio)
+    if (enabled && server.isStdio)
       'hint': '已尝试拉起 stdio 进程；启动失败不会回滚开关，可在设置页查看日志。',
   });
 }

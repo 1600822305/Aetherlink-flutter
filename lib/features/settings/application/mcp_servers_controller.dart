@@ -3,9 +3,10 @@ import 'dart:convert';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:aetherlink_flutter/app/di/app_settings_access.dart';
-import 'package:aetherlink_flutter/app/di/remote_mcp_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/core/utils/id_generator.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
+
 
 part 'mcp_servers_controller.g.dart';
 
@@ -31,7 +32,10 @@ class McpServers extends _$McpServers {
     final raw = await ref
         .read(appSettingsStoreProvider)
         .getSetting(kMcpServersSettingKey);
-    return _decode(raw);
+    final servers = _decode(raw);
+    // 让连接池记下初始配置，之后的每次变更才能对出差异。
+    await ref.read(mcpConnectionManagerProvider).reconcile(servers);
+    return servers;
   }
 
   List<McpServer> get _current => state.asData?.value ?? const <McpServer>[];
@@ -54,28 +58,14 @@ class McpServers extends _$McpServers {
   }
 
   /// Flips a server's `isActive` and persists (port of `MCPService.toggleServer`).
-  /// 开关直接驱动真实运行状态：stdio 启用即拉起子进程、停用即结束进程；
-  /// 远程服务器停用时关掉活连接，启用后按需重连。
+  /// 开关直接驱动真实运行状态（见 [_commit]）：stdio 启用即拉起子进程、
+  /// 停用即结束进程；远程服务器停用时关掉活连接，启用后按需重连。
+  /// 启动失败不回滚开关：状态/日志面板会显示 error，便于排查。
   Future<void> toggleActive(String id, {required bool isActive}) async {
-    final server = _current.where((s) => s.id == id).firstOrNull;
     final next = _current
         .map((s) => s.id == id ? s.copyWith(isActive: isActive) : s)
         .toList();
     await _commit(next);
-    if (server == null) return;
-    if (server.type == McpServerType.stdio) {
-      final manager = ref.read(stdioMcpConnectionManagerProvider);
-      if (isActive) {
-        // 启动失败不回滚开关：状态/日志面板会显示 error，便于排查。
-        try {
-          await manager.restartServer(server);
-        } catch (_) {}
-      } else {
-        await manager.closeServer(server);
-      }
-    } else if (!isActive) {
-      await ref.read(remoteMcpConnectionManagerProvider).closeServer(server);
-    }
   }
 
   /// Adds a built-in server from the catalog, giving it a fresh id and turning
@@ -171,6 +161,9 @@ class McpServers extends _$McpServers {
         .read(appSettingsStoreProvider)
         .saveSetting(kMcpServersSettingKey, _encode(next));
     state = AsyncData<List<McpServer>>(next);
+    // 配置变更到连接变更的唯一出口：删除 / 停用 / 改配置后的关闭与重启都由
+    // 连接池对账完成，上面的增删改方法不直接碰连接。
+    await ref.read(mcpConnectionManagerProvider).reconcile(next);
   }
 
   static String _encode(List<McpServer> servers) =>

@@ -5,7 +5,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:aetherlink_flutter/app/di/mcp_servers_access.dart';
 import 'package:aetherlink_flutter/app/di/media_generation_access.dart';
 import 'package:aetherlink_flutter/app/di/media_model_access.dart';
-import 'package:aetherlink_flutter/app/di/remote_mcp_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/app/di/memory_access.dart';
 import 'package:aetherlink_flutter/app/di/skills_access.dart';
 import 'package:aetherlink_flutter/core/error/failure.dart';
@@ -18,23 +18,21 @@ import 'package:aetherlink_flutter/shared/domain/api_key_manager.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/tool_invocation.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/knowledge/knowledge_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/pptx/pptx_tools.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/remote/remote_mcp_client.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/remote/remote_mcp_connection_manager.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/settings_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/skill_read_tool.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/stdio/stdio_mcp_connection_manager.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/terminal/terminal_tools.dart';
 import 'package:aetherlink_flutter/shared/services/web_search_service.dart';
 
 /// Executes one tool call along its [ToolRoute]: built-ins run in-process,
-/// remote tools are dispatched to their server through
-/// [RemoteMcpConnectionManager]. Owned by the chat controller; both fields are
+/// external tools are dispatched to their server through
+/// `McpConnectionManager`. Owned by the chat controller; both fields are
 /// getter callbacks: the active assistant changes as the user switches topics,
 /// and the controller's [Ref] object is replaced on every provider rebuild
 /// (Riverpod 3 invalidates the previous build's Ref), so a Ref captured at
@@ -59,8 +57,8 @@ class ChatToolExecutor {
   String get _sessionKey => _sessionId?.call() ?? '';
 
   /// Executes one tool call along its [route]: a built-in runs in-process via
-  /// [runBuiltinTool]; a remote tool is dispatched to its server through
-  /// [RemoteMcpConnectionManager]. A remote failure becomes an error result (fed
+  /// [runBuiltinTool]; an external tool is dispatched to its server through
+  /// `McpConnectionManager`. A remote failure becomes an error result (fed
   /// back to the model) rather than aborting the whole turn. [exposedName] is the
   /// model-facing name, used only for messages.
   /// [onOutput]（命令类工具）每到一块 stdout/stderr 即回调，供 UI 实时展示。
@@ -92,21 +90,10 @@ class ChatToolExecutor {
               sessionKey: _sessionKey,
             ) ??
             McpToolResult('工具 $exposedName 无法在本地执行', isError: true);
-      case RemoteToolRoute(:final server):
+      case RemoteToolRoute(:final server) || StdioToolRoute(:final server):
         try {
           return await _ref
-              .read(remoteMcpConnectionManagerProvider)
-              .callTool(server, route.toolName, args);
-        } on Object catch (error) {
-          return McpToolResult(
-            '工具 $exposedName 调用失败: ${_errorMessage(error)}',
-            isError: true,
-          );
-        }
-      case StdioToolRoute(:final server):
-        try {
-          return await _ref
-              .read(stdioMcpConnectionManagerProvider)
+              .read(mcpConnectionManagerProvider)
               .callTool(server, route.toolName, args);
         } on Object catch (error) {
           return McpToolResult(
@@ -169,21 +156,15 @@ class ChatToolExecutor {
       return McpToolResult('服务器「${server.name}」未启用', isError: true);
     }
     try {
-      final List<RemoteMcpTool> discovered;
-      if (RemoteMcpConnectionManager.isRemote(server)) {
-        discovered = await _ref
-            .read(remoteMcpConnectionManagerProvider)
-            .listTools(server);
-      } else if (StdioMcpConnectionManager.isStdio(server)) {
-        discovered = await _ref
-            .read(stdioMcpConnectionManagerProvider)
-            .listTools(server);
-      } else {
+      if (!server.isExternal) {
         return McpToolResult(
           '服务器「${server.name}」不是外部 MCP 服务器，无需装载',
           isError: true,
         );
       }
+      final discovered = await _ref
+          .read(mcpConnectionManagerProvider)
+          .listTools(server);
       final lines = [
         for (final t in discovered)
           '- ${t.definition.name}'
@@ -371,14 +352,20 @@ class ChatToolExecutor {
           ) ??
           McpToolResult('工具 $toolName 无法在本地执行', isError: true);
     }
+    if (!server.isExternal) {
+      return McpToolResult(
+        '服务器 "${server.name}" 的工具无法通过 bridge 调用',
+        isError: true,
+      );
+    }
     return _ref
-        .read(remoteMcpConnectionManagerProvider)
+        .read(mcpConnectionManagerProvider)
         .callTool(server, toolName, toolArgs);
   }
 
   /// The tools a server exposes for the bridge: built-ins use the static
-  /// catalogue (minus `disabledTools`); remote servers are discovered live.
-  /// For remote servers the original wire names are returned (not the
+  /// catalogue (minus `disabledTools`); external servers are discovered live.
+  /// For external servers the original wire names are returned (not the
   /// function-call-safe exposed names) so `_bridgeCallTool` can pass them
   /// directly to the server.
   Future<List<McpToolDefinition>> _bridgeServerTools(McpServer server) async {
@@ -388,9 +375,9 @@ class ChatToolExecutor {
         server.name,
       ).where((t) => !disabled.contains(t.name)).toList();
     }
-    if (RemoteMcpConnectionManager.isRemote(server)) {
+    if (server.isExternal) {
       final discovered = await _ref
-          .read(remoteMcpConnectionManagerProvider)
+          .read(mcpConnectionManagerProvider)
           .listTools(server);
       // Use original wire names (toolName) — not the function-call-safe
       // definition.name — so the bridge can dispatch them directly to the

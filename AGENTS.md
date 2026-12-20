@@ -21,6 +21,11 @@ Freezed + build_runner（代码生成）、flutter_inappwebview（内置浏览�
   knowledge / memory / voice / backup / browser / settings …），
   每个 feature 内再分 domain / data / application / presentation。
 - `lib/shared/mcp_tools/` — 内置工具目录（文件编辑、浏览器、搜索等）。
+- `lib/shared/mcp_client/` — 外部 MCP 服务器的协议客户端：`transport/`
+  （HTTP / SSE / stdio 收发）、`process/`（stdio 进程拉起）、`connection/`
+  （连接池）。调用方只走 `McpConnectionManager`
+  （`app/di/mcp_connection_access.dart`），不要按服务器类型分支；改服务器
+  配置只需持久化，连接的启停由连接池 `reconcile` 对账。
 - `lib/shared/config/builtin_skills/` — 内置技能，一个 skill 一个文件；
   改 skill 正文必须同步升 `version`（启动按 version 重种持久层）。
 - `lib/app/di/` — 组合根与跨 feature 访问缝（如 `agent_runtime_access.dart`）。
@@ -52,6 +57,7 @@ flutter test packages/aetherlink_browser
   `curly_braces_in_flow_control_structures`，与新改动无关，不要顺手改它。
 - 改到哪跑哪：
   - `lib/shared/mcp_tools/` → `flutter test test/shared/mcp_tools/`
+  - `lib/shared/mcp_client/` → `flutter test test/shared/mcp_client/`
   - `packages/aetherlink_browser/` → `flutter test packages/aetherlink_browser`
   - `lib/features/agent/` 引擎/压缩/权限 → `flutter test test/features/agent`
 - 手写 `*.g.dart` / `*.freezed.dart` 是禁止的，一律 build_runner 生成。

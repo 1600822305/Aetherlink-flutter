@@ -3,12 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import 'package:aetherlink_flutter/app/di/remote_mcp_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/settings/application/mcp_servers_controller.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/process/command_line.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_select_field.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
@@ -80,7 +81,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     _name.text = server.name;
     _baseUrl.text = server.baseUrl ?? '';
     _command.text = server.command ?? '';
-    _args.text = (server.args ?? const <String>[]).join(' ');
+    _args.text = joinCommandLine(server.args ?? const <String>[]);
     _description.text = server.description ?? '';
     _timeout.text = (server.timeout ?? 60).toString();
     _type = server.type;
@@ -139,7 +140,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
           ? _command.text.trim()
           : base.command,
       args: _type == McpServerType.stdio
-          ? (argsText.isEmpty ? <String>[] : argsText.split(RegExp(r'\s+')))
+          ? (argsText.isEmpty ? <String>[] : splitCommandLine(argsText))
           : base.args,
       description: _description.text.trim(),
       timeout: int.tryParse(_timeout.text.trim()) ?? 60,
@@ -175,7 +176,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
       headers: _mapFrom(_headers),
       timeout: int.tryParse(_timeout.text.trim()) ?? 60,
     );
-    final manager = ref.read(remoteMcpConnectionManagerProvider);
+    final manager = ref.read(mcpConnectionManagerProvider);
     try {
       final tools = await manager.listTools(snapshot);
       if (!mounted) return;

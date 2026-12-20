@@ -3,13 +3,13 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:aetherlink_flutter/features/workspace/domain/workspace_backend.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/remote/mcp_transport.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/remote/remote_mcp_client.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/stdio/stdio_mcp_transport.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_client.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_exceptions.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/process/mcp_process.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/transport/stdio_transport.dart';
 
 /// A fake child process: tests push raw stdout/stderr bytes and end it.
-class _FakeProcessSession implements WorkspaceProcessSession {
+class _FakeProcessSession implements McpProcess {
   final stdoutController = StreamController<List<int>>();
   final stderrController = StreamController<List<int>>();
   final _done = Completer<void>();
@@ -81,7 +81,7 @@ void main() {
     test('进程在握手中退出：请求立即带退出码失败而不是等超时', () async {
       final session = _FakeProcessSession();
       final logs = <String>[];
-      final client = RemoteMcpClient(
+      final client = McpClient(
         transport: StdioMcpTransport(session, onLog: logs.add),
         requestTimeout: const Duration(seconds: 30),
       );

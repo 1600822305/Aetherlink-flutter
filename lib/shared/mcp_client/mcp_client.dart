@@ -1,18 +1,12 @@
 import 'dart:async';
 
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/remote/mcp_transport.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_discovered_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_exceptions.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/transport/mcp_transport.dart';
 
-/// Thrown when an MCP server returns a JSON-RPC error, or a request times out.
-class McpRpcException implements Exception {
-  const McpRpcException(this.message, {this.code});
-
-  final String message;
-  final int? code;
-
-  @override
-  String toString() => 'McpRpcException(${code ?? '-'}): $message';
-}
+/// `tools/list` 翻页上限：防止服务端一直返回 nextCursor 造成死循环。
+const int _kMaxToolListPages = 50;
 
 /// A connected MCP client speaking JSON-RPC 2.0 over a [McpTransport] — the
 /// hand-rolled Dart port of the SDK `Client` (`@modelcontextprotocol/sdk`),
@@ -20,10 +14,10 @@ class McpRpcException implements Exception {
 /// `tools/list` / `tools/call` calls the chat loop needs; request/response
 /// correlation is by JSON-RPC `id`.
 ///
-/// One instance maps to one live connection; [RemoteMcpConnectionManager]
-/// caches them per server.
-class RemoteMcpClient {
-  RemoteMcpClient({
+/// One instance maps to one live connection; `McpConnectionManager` caches
+/// them per server and drops them once [closed] completes.
+class McpClient {
+  McpClient({
     required McpTransport transport,
     Duration requestTimeout = const Duration(seconds: 60),
   }) : _transport = transport,
@@ -33,9 +27,20 @@ class RemoteMcpClient {
   final Duration _requestTimeout;
 
   final _pending = <int, Completer<Map<String, Object?>>>{};
+  final _closed = Completer<void>();
   StreamSubscription<Map<String, Object?>>? _subscription;
   int _nextId = 0;
   bool _initialized = false;
+  Object? _closeError;
+
+  /// Completes once the connection is gone — the transport dropped or
+  /// [close] was called. Never completes with an error.
+  Future<void> get closed => _closed.future;
+
+  bool get isClosed => _closed.isCompleted;
+
+  /// Why the transport dropped, when it reported a reason.
+  Object? get closeError => _closeError;
 
   /// Performs the MCP handshake: subscribes to inbound messages, sends
   /// `initialize`, then the `notifications/initialized` notification. Idempotent.
@@ -45,7 +50,7 @@ class RemoteMcpClient {
     _subscription = _transport.messages.listen(
       _onMessage,
       onError: _onStreamError,
-      onDone: _onStreamDone,
+      onDone: _markClosed,
     );
     final initResult = await _request('initialize', {
       'protocolVersion': kMcpProtocolVersion,
@@ -66,32 +71,42 @@ class RemoteMcpClient {
     _initialized = true;
   }
 
-  /// Lists the server's tools (`tools/list`), mapping each into the shared
-  /// [McpToolDefinition]. [serverName] is woven into a function-call-safe
-  /// exposed name (web `buildFunctionCallToolName`); the original wire name is
-  /// preserved for dispatch.
-  Future<List<RemoteMcpTool>> listTools(String serverName) async {
-    final result = await _request('tools/list');
-    final tools = result['tools'];
-    if (tools is! List) return const <RemoteMcpTool>[];
-    final out = <RemoteMcpTool>[];
-    for (final raw in tools) {
-      if (raw is! Map) continue;
-      final name = raw['name'];
-      if (name is! String || name.isEmpty) continue;
-      final schema = raw['inputSchema'];
-      out.add(
-        RemoteMcpTool(
-          toolName: name,
-          definition: McpToolDefinition(
-            name: buildFunctionCallToolName(serverName, name),
-            description: (raw['description'] as String?) ?? '',
-            inputSchema: schema is Map
-                ? schema.map((k, v) => MapEntry('$k', v))
-                : const <String, Object?>{},
-          ),
-        ),
+  /// Lists the server's tools (`tools/list`, following `nextCursor` pages),
+  /// mapping each into the shared [McpToolDefinition]. [serverName] is woven
+  /// into a function-call-safe exposed name (web `buildFunctionCallToolName`);
+  /// the original wire name is preserved for dispatch.
+  Future<List<McpDiscoveredTool>> listTools(String serverName) async {
+    final out = <McpDiscoveredTool>[];
+    String? cursor;
+    for (var page = 0; page < _kMaxToolListPages; page++) {
+      final result = await _request(
+        'tools/list',
+        cursor == null ? null : {'cursor': cursor},
       );
+      final tools = result['tools'];
+      if (tools is List) {
+        for (final raw in tools) {
+          if (raw is! Map) continue;
+          final name = raw['name'];
+          if (name is! String || name.isEmpty) continue;
+          final schema = raw['inputSchema'];
+          out.add(
+            McpDiscoveredTool(
+              toolName: name,
+              definition: McpToolDefinition(
+                name: buildFunctionCallToolName(serverName, name),
+                description: (raw['description'] as String?) ?? '',
+                inputSchema: schema is Map
+                    ? schema.map((k, v) => MapEntry('$k', v))
+                    : const <String, Object?>{},
+              ),
+            ),
+          );
+        }
+      }
+      final next = result['nextCursor'];
+      if (next is! String || next.isEmpty) break;
+      cursor = next;
     }
     return out;
   }
@@ -137,12 +152,7 @@ class RemoteMcpClient {
   Future<void> close() async {
     await _subscription?.cancel();
     _subscription = null;
-    for (final completer in _pending.values) {
-      if (!completer.isCompleted) {
-        completer.completeError(const McpRpcException('连接已关闭'));
-      }
-    }
-    _pending.clear();
+    _markClosed();
     await _transport.close();
   }
 
@@ -151,6 +161,9 @@ class RemoteMcpClient {
     Map<String, Object?>? params,
     Duration? timeout,
   ]) {
+    if (isClosed) {
+      return Future.error(const McpTransportException('连接已关闭'));
+    }
     final id = _nextId++;
     final completer = Completer<Map<String, Object?>>();
     _pending[id] = completer;
@@ -184,8 +197,15 @@ class RemoteMcpClient {
   }
 
   void _onMessage(Map<String, Object?> message) {
+    // 带 method 的是服务端发起的请求/通知。必须先分流：它的 id 属于服务端
+    // 的编号空间，可能和我们在途请求的 id 撞号，不能当成响应消费。
+    final method = message['method'];
+    if (method is String) {
+      _onServerMessage(method, message['id']);
+      return;
+    }
     final id = message['id'];
-    if (id is! int) return; // server-initiated notification/request — ignore.
+    if (id is! int) return;
     final completer = _pending.remove(id);
     if (completer == null || completer.isCompleted) return;
 
@@ -207,69 +227,36 @@ class RemoteMcpClient {
     );
   }
 
+  /// 服务端请求必须有应答：`ping` 回空结果（否则严格的服务端会判定客户端
+  /// 失联而断开），其余能力我们没声明，回 Method not found。通知无需应答。
+  void _onServerMessage(String method, Object? id) {
+    if (id == null) return;
+    final reply = <String, Object?>{
+      'jsonrpc': '2.0',
+      'id': id,
+      if (method == 'ping')
+        'result': <String, Object?>{}
+      else
+        'error': {'code': -32601, 'message': 'Method not found: $method'},
+    };
+    unawaited(_transport.send(reply).catchError((Object _) {}));
+  }
+
   void _onStreamError(Object error, StackTrace stackTrace) {
-    for (final completer in _pending.values) {
+    _closeError = error;
+    _failPending(error, stackTrace);
+  }
+
+  void _markClosed() {
+    _failPending(_closeError ?? const McpTransportException('连接已关闭'));
+    if (!_closed.isCompleted) _closed.complete();
+  }
+
+  void _failPending(Object error, [StackTrace? stackTrace]) {
+    final pending = _pending.values.toList();
+    _pending.clear();
+    for (final completer in pending) {
       if (!completer.isCompleted) completer.completeError(error, stackTrace);
     }
-    _pending.clear();
   }
-
-  void _onStreamDone() {
-    for (final completer in _pending.values) {
-      if (!completer.isCompleted) {
-        completer.completeError(const McpRpcException('连接已关闭'));
-      }
-    }
-    _pending.clear();
-  }
-}
-
-/// A tool discovered on a remote server: the model-facing [definition] (with a
-/// function-call-safe name) plus the original [toolName] used on the wire.
-class RemoteMcpTool {
-  const RemoteMcpTool({required this.toolName, required this.definition});
-
-  final String toolName;
-  final McpToolDefinition definition;
-}
-
-/// Port of the web `buildFunctionCallToolName`: derives a function-call-safe,
-/// ≤63-char tool name from [serverName] + [toolName] so distinct servers don't
-/// collide and providers (OpenAI requires `^[a-zA-Z0-9_-]+$`) accept it.
-String buildFunctionCallToolName(String serverName, String toolName) {
-  final sanitizedServer = serverName.trim().replaceAll('-', '_');
-  final sanitizedTool = toolName.trim().replaceAll('-', '_');
-  final serverSlice = sanitizedServer.length > 7
-      ? sanitizedServer.substring(0, 7)
-      : sanitizedServer;
-
-  var name = sanitizedTool;
-  if (!sanitizedTool.contains(serverSlice)) {
-    name = '$serverSlice-$sanitizedTool';
-  }
-
-  name = name.replaceAll(RegExp('[^a-zA-Z0-9_-]'), '_');
-
-  if (!RegExp('^[a-zA-Z]').hasMatch(name)) {
-    name = 'tool-$name';
-  }
-
-  name = name.replaceAll(RegExp('[_-]{2,}'), '_');
-
-  // Anthropic 把 `mcp_` 单下划线前缀视为伪装的 Claude Code MCP 工具名
-  // （官方格式是 `mcp__server__tool` 双下划线），OAuth 通道会整个请求
-  // 400，避开该前缀。
-  if (name.startsWith('mcp_')) {
-    name = 'ext_$name';
-  }
-
-  if (name.length > 63) {
-    name = name.substring(0, 63);
-  }
-
-  if (name.endsWith('_') || name.endsWith('-')) {
-    name = name.substring(0, name.length - 1);
-  }
-
-  return name;
 }

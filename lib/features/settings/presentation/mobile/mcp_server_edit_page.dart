@@ -9,9 +9,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/di/workspace_access.dart';
+import 'package:aetherlink_flutter/core/platform/platform_providers.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_server_detail_page.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/process/command_line.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_select_field.dart';
 
 /// 打开添加 / 编辑页；[stdioOnly] 为 true 时锁定 stdio 类型（stdio tab 入口）。
@@ -48,7 +50,7 @@ class _McpServerEditPageState extends ConsumerState<McpServerEditPage> {
   late final _baseUrl = TextEditingController(text: widget.initial?.baseUrl);
   late final _command = TextEditingController(text: widget.initial?.command);
   late final _args = TextEditingController(
-    text: widget.initial?.args?.join(' '),
+    text: joinCommandLine(widget.initial?.args ?? const []),
   );
   late final _env = TextEditingController(
     text: widget.initial?.env?.entries
@@ -101,7 +103,12 @@ class _McpServerEditPageState extends ConsumerState<McpServerEditPage> {
     if (_isStdio) {
       if (_command.text.trim().isEmpty) return false;
       // stdio tab 入口要求选运行环境；外部入口保持旧对话框的宽松校验。
-      if (widget.stdioOnly && _workspaceId == null) return false;
+      // 桌面端可在本机直启，不必选工作区。
+      if (widget.stdioOnly &&
+          _workspaceId == null &&
+          !ref.read(deviceInfoApiProvider).isDesktop) {
+        return false;
+      }
     }
     return true;
   }
@@ -138,7 +145,7 @@ class _McpServerEditPageState extends ConsumerState<McpServerEditPage> {
         baseUrl: _isHttp ? _baseUrl.text.trim() : null,
         command: _isStdio ? _command.text.trim() : null,
         args: _isStdio && argsText.isNotEmpty
-            ? argsText.split(RegExp(r'\s+'))
+            ? splitCommandLine(argsText)
             : null,
         env: _isStdio ? _parseEnv() : null,
         cwd: _isStdio && _cwd.text.trim().isNotEmpty ? _cwd.text.trim() : null,
@@ -283,7 +290,7 @@ class _McpServerEditPageState extends ConsumerState<McpServerEditPage> {
                     decoration: const InputDecoration(
                       labelText: '命令参数',
                       hintText: '-y @modelcontextprotocol/server-filesystem',
-                      helperText: '用空格分隔',
+                      helperText: '用空格分隔，含空格的参数用引号包住',
                       isDense: true,
                     ),
                   ),
@@ -329,7 +336,8 @@ class _McpServerEditPageState extends ConsumerState<McpServerEditPage> {
   }
 }
 
-/// stdio 的运行环境（工作区）选择：只列可执行后端（proot / SSH）。
+/// stdio 的运行环境（工作区）选择：只列可执行后端（proot / SSH）；桌面端
+/// 多一项「本机」（不经工作区直接拉起）。
 class _WorkspaceSelect extends ConsumerWidget {
   const _WorkspaceSelect({required this.value, required this.onChanged});
 
@@ -338,6 +346,7 @@ class _WorkspaceSelect extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final canRunLocally = ref.watch(deviceInfoApiProvider).isDesktop;
     final workspaces = ref.watch(recentWorkspacesViewProvider);
     final selectable = workspaces
         .where((w) => w.backendType != WorkspaceBackendType.localSaf)
@@ -346,7 +355,9 @@ class _WorkspaceSelect extends ConsumerWidget {
       label: '运行环境（工作区）',
       value: value,
       options: [
-        if (selectable.isEmpty)
+        if (canRunLocally)
+          const AppSelectOption<String?>(value: null, label: '本机（直接运行）')
+        else if (selectable.isEmpty)
           const AppSelectOption<String?>(
             value: null,
             label: '无可用工作区（需 proot 容器 / SSH）',

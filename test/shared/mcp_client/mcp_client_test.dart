@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:aetherlink_flutter/shared/mcp_tools/remote/mcp_transport.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/remote/remote_mcp_client.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_client.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_discovered_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_exceptions.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/transport/mcp_transport.dart';
 
 /// A scripted [McpTransport]: records sent messages and, for each request (a
 /// message carrying an `id`), echoes back whatever [responder] returns — a
@@ -35,6 +37,9 @@ class _ScriptedTransport implements McpTransport {
       _controller.add({'jsonrpc': '2.0', 'id': id, ...fragment});
     }
   }
+
+  /// Delivers a server-initiated [message] (request or notification).
+  void push(Map<String, Object?> message) => _controller.add(message);
 
   @override
   void setProtocolVersion(String version) => protocolVersion = version;
@@ -82,10 +87,10 @@ Map<String, Object?>? _okResponder(Map<String, Object?> request) {
 }
 
 void main() {
-  group('RemoteMcpClient', () {
+  group('McpClient', () {
     test('connect runs the initialize handshake and is idempotent', () async {
       final transport = _ScriptedTransport(_okResponder);
-      final client = RemoteMcpClient(transport: transport);
+      final client = McpClient(transport: transport);
 
       await client.connect();
       await client.connect();
@@ -106,7 +111,7 @@ void main() {
         }
         return {'result': <String, Object?>{}};
       });
-      final client = RemoteMcpClient(transport: transport);
+      final client = McpClient(transport: transport);
 
       await client.connect();
 
@@ -117,7 +122,7 @@ void main() {
       'listTools maps + prefixes names and drops malformed entries',
       () async {
         final transport = _ScriptedTransport(_okResponder);
-        final client = RemoteMcpClient(transport: transport);
+        final client = McpClient(transport: transport);
         await client.connect();
 
         final tools = await client.listTools('my-server');
@@ -132,7 +137,7 @@ void main() {
 
     test('callTool flattens content blocks to text', () async {
       final transport = _ScriptedTransport(_okResponder);
-      final client = RemoteMcpClient(transport: transport);
+      final client = McpClient(transport: transport);
       await client.connect();
 
       final result = await client.callTool('do-thing', {'x': 1});
@@ -158,7 +163,7 @@ void main() {
           },
         };
       });
-      final client = RemoteMcpClient(transport: transport);
+      final client = McpClient(transport: transport);
       await client.connect();
 
       final result = await client.callTool('do-thing', const {});
@@ -176,7 +181,7 @@ void main() {
           'error': {'code': -32601, 'message': 'Method not found'},
         };
       });
-      final client = RemoteMcpClient(transport: transport);
+      final client = McpClient(transport: transport);
       await client.connect();
 
       expect(
@@ -196,7 +201,7 @@ void main() {
         }
         return null; // never answered
       });
-      final client = RemoteMcpClient(transport: transport);
+      final client = McpClient(transport: transport);
       await client.connect();
 
       await expectLater(
@@ -206,6 +211,97 @@ void main() {
           timeout: const Duration(milliseconds: 50),
         ),
         throwsA(isA<McpRpcException>()),
+      );
+    });
+  });
+
+  group('McpClient 服务端发起的消息', () {
+    test('ping 请求得到空结果应答，其余请求回 Method not found', () async {
+      final transport = _ScriptedTransport(_okResponder);
+      final client = McpClient(transport: transport);
+      await client.connect();
+
+      transport
+        ..push({'jsonrpc': '2.0', 'id': 'srv-1', 'method': 'ping'})
+        ..push({'jsonrpc': '2.0', 'id': 'srv-2', 'method': 'roots/list'})
+        ..push({'jsonrpc': '2.0', 'method': 'notifications/progress'});
+      await pumpEventQueue();
+
+      final replies = transport.sent.where((m) => m['method'] == null).toList();
+      expect(replies, hasLength(2));
+      expect(replies[0], {
+        'jsonrpc': '2.0',
+        'id': 'srv-1',
+        'result': <String, Object?>{},
+      });
+      expect(replies[1]['id'], 'srv-2');
+      expect((replies[1]['error']! as Map)['code'], -32601);
+    });
+
+    test('与在途请求撞号的服务端请求不会被当成响应消费', () async {
+      late _ScriptedTransport transport;
+      transport = _ScriptedTransport((request) {
+        if (request['method'] == 'initialize') {
+          return {'result': <String, Object?>{}};
+        }
+        // 客户端对 ping 的应答也会经过这里，不再触发新的 ping。
+        if (request['method'] != 'tools/call') return null;
+        // 真正的响应到达之前，服务端先发来一个同 id 的 ping。
+        transport.push({'jsonrpc': '2.0', 'id': request['id'], 'method': 'ping'});
+        return {
+          'result': {
+            'content': [
+              {'type': 'text', 'text': 'real answer'},
+            ],
+          },
+        };
+      });
+      final client = McpClient(transport: transport);
+      await client.connect();
+
+      final result = await client.callTool('do-thing', const {});
+
+      expect(result.text, 'real answer');
+    });
+  });
+
+  group('McpClient 分页与断线', () {
+    test('listTools 跟随 nextCursor 取完所有页', () async {
+      final transport = _ScriptedTransport((request) {
+        if (request['method'] != 'tools/list') {
+          return {'result': <String, Object?>{}};
+        }
+        final cursor = (request['params'] as Map?)?['cursor'];
+        return {
+          'result': {
+            'tools': [
+              {'name': cursor == null ? 'first' : 'second'},
+            ],
+            if (cursor == null) 'nextCursor': 'page-2',
+          },
+        };
+      });
+      final client = McpClient(transport: transport);
+      await client.connect();
+
+      final tools = await client.listTools('srv');
+
+      expect(tools.map((t) => t.toolName), ['first', 'second']);
+    });
+
+    test('传输层关流后 closed 完成，后续请求立即失败', () async {
+      final transport = _ScriptedTransport(_okResponder);
+      final client = McpClient(transport: transport);
+      await client.connect();
+      expect(client.isClosed, isFalse);
+
+      await transport.close();
+      await client.closed;
+
+      expect(client.isClosed, isTrue);
+      await expectLater(
+        client.listTools('srv'),
+        throwsA(isA<McpTransportException>()),
       );
     });
   });

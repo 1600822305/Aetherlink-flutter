@@ -4,7 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/di/mcp_servers_access.dart';
-import 'package:aetherlink_flutter/app/di/remote_mcp_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/app/di/skills_access.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/chat/application/mcp_tools_controller.dart';
@@ -12,7 +12,8 @@ import 'package:aetherlink_flutter/features/chat/application/sidebar_controllers
 import 'package:aetherlink_flutter/shared/config/builtin_mcp_servers.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/skill.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/stdio/stdio_mcp_connection_manager.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/utils/haptics.dart';
 import 'package:aetherlink_flutter/shared/widgets/instant_switch_tab_view.dart';
 
@@ -428,7 +429,7 @@ class _McpQuickPanelViewState extends ConsumerState<_McpQuickPanelView>
               !isBuiltinMcpServerName(s.name) && s.type != McpServerType.stdio,
         )
         .toList();
-    final stdio = servers.where((s) => s.type == McpServerType.stdio).toList();
+    final stdio = servers.where((s) => s.isStdio).toList();
     final builtinNames = kBuiltinMcpServers
         .where((s) => s.category != McpServerCategory.assistant)
         .map((s) => s.name)
@@ -608,7 +609,7 @@ class _McpQuickPanelViewState extends ConsumerState<_McpQuickPanelView>
         subtitle: '前往下方「管理 MCP 服务器」添加',
       );
     }
-    final manager = ref.read(stdioMcpConnectionManagerProvider);
+    final manager = ref.read(mcpConnectionManagerProvider);
     return ListView.separated(
       padding: const EdgeInsets.symmetric(vertical: 4),
       itemCount: stdio.length,
@@ -625,10 +626,10 @@ class _McpQuickPanelViewState extends ConsumerState<_McpQuickPanelView>
             builder: (context, _) {
               final st = manager.stateOf(server.id);
               final (label, color) = switch (st.status) {
-                StdioMcpStatus.running => ('运行中', _Tokens.success),
-                StdioMcpStatus.starting => ('启动中', cfg.color),
-                StdioMcpStatus.error => ('错误', const Color(0xFFEF4444)),
-                StdioMcpStatus.stopped => (
+                McpServerStatus.running => ('运行中', _Tokens.success),
+                McpServerStatus.starting => ('启动中', cfg.color),
+                McpServerStatus.error => ('错误', const Color(0xFFEF4444)),
+                McpServerStatus.stopped => (
                   server.isActive ? '未运行' : '已停用',
                   t.textSecondary,
                 ),

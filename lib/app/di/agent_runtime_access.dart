@@ -13,7 +13,7 @@ import 'package:aetherlink_flutter/app/di/agent_subagent_access.dart';
 import 'package:aetherlink_flutter/app/di/dynamic_tool_catalog.dart';
 import 'package:aetherlink_flutter/app/di/mcp_servers_access.dart';
 import 'package:aetherlink_flutter/app/di/model_access.dart';
-import 'package:aetherlink_flutter/app/di/remote_mcp_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/app/di/skills_access.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_permission_rules.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
@@ -62,6 +62,7 @@ import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/skill.dart';
 import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
@@ -70,13 +71,10 @@ import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/workspace_contex
 import 'package:aetherlink_flutter/shared/mcp_tools/knowledge/knowledge_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/pptx/pptx_tools.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/remote/remote_mcp_client.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/remote/remote_mcp_connection_manager.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/skill_manage_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/tool_auth_policy.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/skill_read_tool.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/stdio/stdio_mcp_connection_manager.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/terminal/terminal_tools.dart';
 import 'package:aetherlink_flutter/shared/services/llm_auto_retry.dart';
 
@@ -464,21 +462,11 @@ Future<void> _addMcpServerTools(
     if (!server.isActive) continue;
     if (!profile.mcpServerIds.contains(server.id)) continue;
     try {
-      final List<RemoteMcpTool> discovered;
-      ToolRoute Function(String wireName) routeOf;
-      if (RemoteMcpConnectionManager.isRemote(server)) {
-        discovered = await ref
-            .read(remoteMcpConnectionManagerProvider)
-            .listTools(server);
-        routeOf = (wireName) => RemoteToolRoute(server, wireName);
-      } else if (StdioMcpConnectionManager.isStdio(server)) {
-        discovered = await ref
-            .read(stdioMcpConnectionManagerProvider)
-            .listTools(server);
-        routeOf = (wireName) => StdioToolRoute(server, wireName);
-      } else {
-        continue;
-      }
+      if (!server.isExternal) continue;
+      final discovered = await ref
+          .read(mcpConnectionManagerProvider)
+          .listTools(server);
+      ToolRoute routeOf(String wireName) => externalToolRoute(server, wireName);
       final defs = <McpToolDefinition>[];
       for (final tool in discovered) {
         final exposed = tool.definition.name;

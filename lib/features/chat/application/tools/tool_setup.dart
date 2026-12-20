@@ -2,21 +2,20 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:aetherlink_flutter/app/di/mcp_servers_access.dart';
 import 'package:aetherlink_flutter/app/di/media_model_access.dart';
-import 'package:aetherlink_flutter/app/di/remote_mcp_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/app/di/memory_access.dart';
 import 'package:aetherlink_flutter/features/chat/application/input_modes_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/mcp_tools_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/skill.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/workspace_context.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/knowledge/knowledge_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/mcp_bridge_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/pptx/pptx_tools.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/remote/remote_mcp_connection_manager.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/stdio/stdio_mcp_connection_manager.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/skill_read_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/terminal/terminal_tools.dart';
 
@@ -147,41 +146,23 @@ Future<McpSetup> buildMcpSetup(
       continue;
     }
 
-    // Remote (sse / streamableHttp) servers: discover tools live; the manager
+    // External (HTTP / stdio) servers: discover tools live; the manager
     // already filters out `disabledTools` and prefixes names for collision
     // safety. First-wins on duplicate exposed names.
-    if (RemoteMcpConnectionManager.isRemote(server)) {
+    if (server.isExternal) {
       try {
         final discovered = await ref
-            .read(remoteMcpConnectionManagerProvider)
+            .read(mcpConnectionManagerProvider)
             .listTools(server);
         for (final tool in discovered) {
           final exposed = tool.definition.name;
           if (routes.containsKey(exposed)) continue;
           tools.add(tool.definition);
-          routes[exposed] = RemoteToolRoute(server, tool.toolName);
+          routes[exposed] = externalToolRoute(server, tool.toolName);
         }
       } on Object {
-        // Unreachable / failing server: skip it for this turn.
-      }
-      continue;
-    }
-
-    // stdio servers (workspace-spawned child processes): same live discovery
-    // shape as remote, dispatched through the stdio connection manager.
-    if (StdioMcpConnectionManager.isStdio(server)) {
-      try {
-        final discovered = await ref
-            .read(stdioMcpConnectionManagerProvider)
-            .listTools(server);
-        for (final tool in discovered) {
-          final exposed = tool.definition.name;
-          if (routes.containsKey(exposed)) continue;
-          tools.add(tool.definition);
-          routes[exposed] = StdioToolRoute(server, tool.toolName);
-        }
-      } on Object {
-        // Process failed to start / crashed: skip it for this turn.
+        // Unreachable server / process failed to start: skip it for this
+        // turn. The reason stays visible in the settings status panel.
       }
     }
   }
