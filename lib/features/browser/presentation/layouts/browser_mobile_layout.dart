@@ -65,12 +65,17 @@ class BrowserMobileLayout extends StatelessWidget {
                   fit: StackFit.expand,
                   children: [
                     BrowserViewport(chrome: chrome, view: view),
-                    if (capsule != null && !compact)
+                    if (capsule != null)
                       Positioned(
                         left: 10,
                         right: 10,
                         bottom: 12,
-                        child: capsule,
+                        child: AnimatedOpacity(
+                          duration: const Duration(milliseconds: 160),
+                          curve: Curves.easeOut,
+                          opacity: compact ? 0 : 1,
+                          child: IgnorePointer(ignoring: compact, child: capsule),
+                        ),
                       ),
                   ],
                 ),
