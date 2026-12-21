@@ -71,6 +71,12 @@ class _BrowserBodyState extends ConsumerState<_BrowserBody>
   bool _exiting = false;
   int _scrollAnchor = 0;
 
+  /// 工具栏收起/展开上次因滚动切换的时间。网页内容高度变化（比如展开
+  /// 或收起一项）常带来一次较大的程序性滚动，而这次切换又会让 WebView
+  /// 实际尺寸跟着变——不加冷却的话两者会互相触发，来回抖动。
+  DateTime? _lastToolbarToggleAt;
+  static const _toolbarToggleCooldown = Duration(milliseconds: 350);
+
   bool get _isWide =>
       MediaQuery.sizeOf(context).width >= kBrowserWideBreakpoint;
 
@@ -313,7 +319,14 @@ class _BrowserBodyState extends ConsumerState<_BrowserBody>
     if (y > 0 && delta.abs() < 64) return;
     _scrollAnchor = y;
     final compact = y > 100 && delta > 0;
-    if (isCompact != compact) setState(() => isCompact = compact);
+    if (isCompact == compact) return;
+    final now = DateTime.now();
+    if (_lastToolbarToggleAt != null &&
+        now.difference(_lastToolbarToggleAt!) < _toolbarToggleCooldown) {
+      return;
+    }
+    _lastToolbarToggleAt = now;
+    setState(() => isCompact = compact);
   }
 
   /// 标题显示在顶栏、多窗口卡片和宽屏标签条上，变了就重建。

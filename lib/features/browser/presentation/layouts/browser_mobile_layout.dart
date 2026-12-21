@@ -47,13 +47,18 @@ class BrowserMobileLayout extends StatelessWidget {
         children: [
           Column(
             children: [
-              SafeArea(
-                bottom: false,
-                child: atStart
-                    ? const SizedBox.shrink()
-                    : compact
-                    ? CompactUrlStrip(chrome: chrome, view: view)
-                    : BrowserTitleBar(chrome: chrome, view: view),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOut,
+                alignment: Alignment.topCenter,
+                child: SafeArea(
+                  bottom: false,
+                  child: atStart
+                      ? const SizedBox.shrink()
+                      : compact
+                      ? CompactUrlStrip(chrome: chrome, view: view)
+                      : BrowserTitleBar(chrome: chrome, view: view),
+                ),
               ),
               Expanded(
                 child: Stack(
@@ -70,7 +75,14 @@ class BrowserMobileLayout extends StatelessWidget {
                   ],
                 ),
               ),
-              if (!compact) BrowserBottomBar(chrome: chrome, view: view),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOut,
+                alignment: Alignment.bottomCenter,
+                child: compact
+                    ? const SizedBox.shrink()
+                    : BrowserBottomBar(chrome: chrome, view: view),
+              ),
             ],
           ),
           if (chrome.isEditing && !chrome.isShowingTabs)
