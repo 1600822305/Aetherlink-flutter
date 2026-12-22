@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -49,28 +50,81 @@ class AgentTaskRunner extends _$AgentTaskRunner {
   final Map<String, AgentCancellationToken> _tokens = {};
 
   // 从用户按下发送到引擎接管之间，Hook、检查点和入库也在使用旧工作区。
-  final Map<String, int> _preparing = {};
+  final Set<String> _preparing = {};
+  final Set<String> _creating = {};
+  final Map<String, String> _lastQueued = {};
 
-  bool isPreparing(String taskId) => _preparing.containsKey(taskId);
+  bool isPreparing(String taskId) => _preparing.contains(taskId);
 
   bool _canSubmit(AgentTask task) =>
       ref.read(agentTasksProvider.notifier).acceptsSubmission(task);
 
-  Future<void> _submit(AgentTask task, Future<void> Function() action) async {
+  AgentTask _latest(AgentTask task) {
     if (!_canSubmit(task)) {
       throw const WorkspaceSessionException('话题已删除或工作区已变化，请重新操作');
     }
-    _preparing[task.id] = (_preparing[task.id] ?? 0) + 1;
+    return ref.read(agentTaskProvider(task.id))!;
+  }
+
+  Future<void> _submit(
+    AgentTask task,
+    Future<void> Function() action, {
+    bool isMessage = false,
+  }) async {
+    _latest(task);
+    if (!_preparing.add(task.id)) {
+      if (isMessage) throw StateError('正在提交，请稍后再试');
+      return;
+    }
     try {
       await action();
     } finally {
-      final left = _preparing[task.id]! - 1;
-      if (left == 0) {
-        _preparing.remove(task.id);
-      } else {
-        _preparing[task.id] = left;
-      }
+      _preparing.remove(task.id);
+      _checkQueue(task);
     }
+  }
+
+  // 入队和引擎退出谁先完成都可能。最后一个离开时检查本轮尚未消费的用户消息。
+  void _checkQueue(AgentTask task) {
+    if (state.contains(task.id) || isPreparing(task.id)) return;
+    final queuedId = _lastQueued.remove(task.id);
+    if (queuedId == null || !_canSubmit(task)) return;
+    if (_latest(task).status != AgentTaskStatus.done) return;
+    unawaited(
+      _submit(task, () async {
+        final queued = await ref
+            .read(agentDaoProvider)
+            .getEventById(task.id, queuedId);
+        if (queued is! UserMessageEvent || !queued.queued) return;
+        if (!_canSubmit(task) || state.contains(task.id)) return;
+        final latest = _latest(task);
+        if (latest.status != AgentTaskStatus.done) return;
+        final updated = latest.copyWith(
+          status: AgentTaskStatus.running,
+          updatedAt: DateTime.now(),
+          lastEventSummary: queued.text,
+        );
+        await ref.read(agentTasksProvider.notifier).commitSubmission(updated);
+        _run(updated);
+      }).catchError((Object error, StackTrace stack) async {
+        developer.log('排队消息自动续跑失败', error: error, stackTrace: stack);
+        if (!ref.mounted || !_canSubmit(task)) return;
+        final latest = _latest(task);
+        if (latest.status != AgentTaskStatus.done) return;
+        try {
+          await ref
+              .read(agentTasksProvider.notifier)
+              .apply(
+                latest.copyWith(
+                  status: AgentTaskStatus.paused,
+                  lastEventSummary: '排队消息自动继续失败，请点击继续',
+                ),
+              );
+        } on Object catch (error, stack) {
+          developer.log('无法保存暂停状态', error: error, stackTrace: stack);
+        }
+      }),
+    );
   }
 
   /// 共享单例：seq 缓存在 store 内，多入口（引擎/插队消息）必须同一份。
@@ -152,150 +206,163 @@ class AgentTaskRunner extends _$AgentTaskRunner {
     return task;
   }
 
-  /// 草稿话题发第一条消息：用消息定标题 + 落用户消息 + 启动引擎。
+  Future<void> _commitMessage(
+    AgentTask task,
+    String text, {
+    required String processed,
+    List<AgentUserAttachment> attachments = const [],
+    String? questionId,
+    AgentSessionMode? mode,
+  }) async {
+    final updated = task.copyWith(
+      title: task.status == AgentTaskStatus.draft ? _titleFrom(text) : null,
+      status: AgentTaskStatus.running,
+      mode: mode,
+      updatedAt: DateTime.now(),
+      lastEventSummary: text,
+    );
+    await _checkpoint(updated, text);
+    if (state.contains(task.id) || _latest(task).status != task.status) {
+      throw StateError('任务状态已变化，请重新发送');
+    }
+    await ref.read(agentTasksProvider.notifier).commitSubmission(
+      updated,
+      () async {
+        if (mode != null &&
+            mode != task.mode &&
+            task.status != AgentTaskStatus.draft) {
+          await _store().appendStatusChange(
+            task.id,
+            '模式切换：${task.mode.name} → ${mode.name}',
+          );
+        }
+        await _store().appendUserMessage(
+          task.id,
+          processed,
+          attachments: attachments,
+          replyToQuestionId: questionId,
+        );
+      },
+    );
+    _run(updated);
+  }
+
+  Future<String> _preparePrompt(AgentTask task, String text) async {
+    final processed = await _promptAfterHooks(task.id, task.workspaceId, text);
+    if (processed == null) throw StateError('消息被提交钩子拦截，已保留输入内容');
+    return processed;
+  }
+
   Future<void> startDraft(
     AgentTask task,
     String text, {
     required AgentSessionMode mode,
     List<AgentUserAttachment> attachments = const [],
   }) => _submit(task, () async {
-    final processed = await _promptAfterHooks(task.id, task.workspaceId, text);
-    if (processed == null || !_canSubmit(task)) return;
-    final updated = task.copyWith(
-      title: _titleFrom(text),
-      status: AgentTaskStatus.running,
+    final latest = _latest(task);
+    if (latest.status != AgentTaskStatus.draft) throw StateError('话题已启动，请重新发送');
+    await _commitMessage(
+      latest,
+      text,
+      processed: await _preparePrompt(latest, text),
       mode: mode,
-      updatedAt: DateTime.now(),
-      lastEventSummary: text,
-    );
-    await ref.read(agentTasksProvider.notifier).apply(updated);
-    await _checkpoint(updated, text);
-    if (!_canSubmit(updated)) return;
-    await _store().appendUserMessage(
-      updated.id,
-      processed,
       attachments: attachments,
     );
-    _run(updated);
-  });
+  }, isMessage: true);
 
-  /// 无话题选中时发第一条消息：创建任务 + 落用户消息 + 启动引擎。
   Future<AgentTask> startNewTask({
     required AgentProfile profile,
     required String text,
     required AgentSessionMode mode,
     List<AgentUserAttachment> attachments = const [],
+    void Function(AgentTask)? onDraftCreated,
   }) async {
-    final now = DateTime.now();
-    final task = AgentTask(
-      id: 'task-${now.millisecondsSinceEpoch}',
-      profileId: profile.id,
-      title: _titleFrom(text),
-      workspaceId: profile.workspaceId ?? '',
-      workspaceName: profile.workspaceName ?? '未绑定工作区',
-      status: AgentTaskStatus.running,
-      mode: mode,
-      createdAt: now,
-      updatedAt: now,
-      modelLabel:
-          await ref.read(agentRuntimeProvider).currentModelLabel() ?? '未配置模型',
-      lastEventSummary: text,
-    );
-    await ref.read(agentTasksProvider.notifier).apply(task);
-    final processed = await _promptAfterHooks(task.id, task.workspaceId, text);
-    if (!_canSubmit(task)) return task;
-    if (processed == null) {
-      final blocked = task.copyWith(status: AgentTaskStatus.draft);
-      await ref.read(agentTasksProvider.notifier).apply(blocked);
-      return blocked;
+    if (!_creating.add(profile.id)) throw StateError('正在创建话题，请稍后再试');
+    try {
+      final draft = await createDraft(profile: profile, mode: mode);
+      onDraftCreated?.call(draft);
+      await startDraft(draft, text, mode: mode, attachments: attachments);
+      return _latest(draft);
+    } finally {
+      _creating.remove(profile.id);
     }
-    await _checkpoint(task, text);
-    if (!_canSubmit(task)) return task;
-    await _store().appendUserMessage(
-      task.id,
-      processed,
-      attachments: attachments,
-    );
-    _run(task);
-    return task;
   }
 
-  /// 给已有任务发消息：执行中排队注入（L3），非执行中落消息并续跑；
-  /// [mode] 非空时同步话题模式（输入区 chips 中途切模式）。
   Future<void> sendMessage(
     AgentTask task,
     String text, {
     bool queued = false,
+    bool interrupt = false,
     AgentSessionMode? mode,
     List<AgentUserAttachment> attachments = const [],
   }) => _submit(task, () async {
-    final processed = await _promptAfterHooks(task.id, task.workspaceId, text);
-    if (processed == null || !_canSubmit(task)) return;
-    if (!queued && mode != null && mode != task.mode) {
-      await _store().appendStatusChange(
+    final processed = await _preparePrompt(task, text);
+    final latest = _latest(task);
+    final token = _tokens[task.id];
+    if ((queued || latest.status == AgentTaskStatus.done) &&
+        token != null &&
+        (latest.status == AgentTaskStatus.running ||
+            latest.status == AgentTaskStatus.waitingApproval ||
+            latest.status == AgentTaskStatus.done)) {
+      final message = await _store().appendUserMessage(
         task.id,
-        '模式切换：${task.mode.name} → ${mode.name}',
+        processed,
+        queued: true,
+        interrupt: interrupt,
+        attachments: attachments,
       );
+      _lastQueued[task.id] = message.id;
+      if (interrupt && _canSubmit(task) && identical(token, _tokens[task.id])) {
+        token.requestToolInterrupt();
+        ref
+            .read(agentApprovalRegistryProvider.notifier)
+            .respond(
+              task.id,
+              const AgentApprovalDecision(
+                approved: false,
+                reason: '用户打断并发送了新消息',
+              ),
+            );
+      }
+      return;
     }
-    if (!queued) {
-      await _checkpoint(task.copyWith(mode: mode), text);
+    if (state.contains(task.id) ||
+        latest.status == AgentTaskStatus.waitingInput ||
+        (queued && latest.status != AgentTaskStatus.done)) {
+      throw StateError('任务状态已变化，请重新发送');
     }
-    if (!_canSubmit(task)) return;
-    await _store().appendUserMessage(
-      task.id,
-      processed,
-      queued: queued,
+    await _commitMessage(
+      latest,
+      text,
+      processed: processed,
+      mode: mode,
       attachments: attachments,
     );
-    if (!queued) {
-      final updated = task.copyWith(
-        status: AgentTaskStatus.running,
-        mode: mode,
-        updatedAt: DateTime.now(),
-        lastEventSummary: text,
-      );
-      await ref.read(agentTasksProvider.notifier).apply(updated);
-      _run(updated);
-    }
-  });
+  }, isMessage: true);
 
-  /// 回答 ask_user 提问：校验提问仍是最新待答项，以 replyToQuestionId
-  /// 落用户消息并续跑任务。
   Future<void> answerUserQuestion(
     AgentTask task,
     UserQuestionEvent question,
     String answer,
-  ) async {
-    if (state.contains(task.id)) return;
+  ) => _submit(task, () async {
     final text = answer.trim();
     if (text.isEmpty) throw StateError('回答不能为空');
     final events = await _store().getEvents(task.id);
     final pending = latestPendingUserQuestion(events);
-    if (!_canSubmit(task) ||
-        task.status != AgentTaskStatus.waitingInput ||
+    final latest = _latest(task);
+    if (state.contains(task.id) ||
+        latest.status != AgentTaskStatus.waitingInput ||
         pending?.id != question.id) {
       throw StateError('该提问已失效或任务不再等待回答');
     }
-
-    final processed = await _promptAfterHooks(task.id, task.workspaceId, text);
-    if (processed == null || !_canSubmit(task)) return;
-    await _checkpoint(task, text);
-    if (!_canSubmit(task)) return;
-    await _store().appendUserMessage(
-      task.id,
-      processed,
-      replyToQuestionId: question.id,
+    await _commitMessage(
+      latest,
+      text,
+      processed: await _preparePrompt(latest, text),
+      questionId: question.id,
     );
-    final updated = task.copyWith(
-      status: AgentTaskStatus.running,
-      updatedAt: DateTime.now(),
-      lastEventSummary: text,
-    );
-    await ref.read(agentTasksProvider.notifier).apply(updated);
-    _run(updated);
-  }
+  }, isMessage: true);
 
-  /// 底部输入框直接回复最新提问时走这里。
   Future<void> answerLatestUserQuestion(AgentTask task, String text) async {
     final events = await _store().getEvents(task.id);
     final question = latestPendingUserQuestion(events);
@@ -303,38 +370,27 @@ class AgentTaskRunner extends _$AgentTaskRunner {
     await answerUserQuestion(task, question, text);
   }
 
-  /// 立即打断并发送：排队消息 + 打断当前执行（LLM 流/工具/审批挂起
-  /// 都生效），循环继续，下一个安全点先消费排队消息。
   Future<void> interruptAndSend(
     AgentTask task,
     String text, {
     List<AgentUserAttachment> attachments = const [],
-  }) => _submit(task, () async {
-    final token = _tokens[task.id];
-    await _store().appendUserMessage(
-      task.id,
-      text,
-      queued: true,
-      interrupt: true,
-      attachments: attachments,
-    );
-    if (!_canSubmit(task) || !identical(token, _tokens[task.id])) return;
-    token?.requestToolInterrupt();
-    // waitingApproval 时引擎阻塞在审批挂起，不消费打断标记：
-    // 把挂起审批按拒绝回填让循环继续，否则消息会一直排队
-    // 等审批卡被处理。
-    ref
-        .read(agentApprovalRegistryProvider.notifier)
-        .respond(
-          task.id,
-          const AgentApprovalDecision(approved: false, reason: '用户打断并发送了新消息'),
-        );
-  });
+  }) => sendMessage(
+    task,
+    text,
+    queued: true,
+    interrupt: true,
+    attachments: attachments,
+  );
 
   /// 续跑 paused/waitingInput 的任务（恢复语义 L7：重放上下文接着跑）。
   Future<void> resume(AgentTask task) => _submit(task, () async {
-    if (state.contains(task.id)) return;
-    final updated = task.copyWith(
+    final latest = _latest(task);
+    if (state.contains(task.id) ||
+        (latest.status != AgentTaskStatus.paused &&
+            latest.status != AgentTaskStatus.waitingInput)) {
+      return;
+    }
+    final updated = latest.copyWith(
       status: AgentTaskStatus.running,
       updatedAt: DateTime.now(),
     );
@@ -676,6 +732,7 @@ class AgentTaskRunner extends _$AgentTaskRunner {
           if (id != task.id) id,
       };
       _finishBackgroundTask(task.id);
+      _checkQueue(task);
       final userSwitch = _pendingUserModeSwitch.remove(task.id);
       if (userSwitch != null) {
         // 用户运行中手动切模式：引擎已在安全点退出（通常 paused），

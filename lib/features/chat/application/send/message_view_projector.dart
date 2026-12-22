@@ -49,6 +49,8 @@ class MessageViewProjector {
     final blocks = orderMessageBlocks(message.blocks, fetched);
     final mainText = blocks
         .whereType<MainTextBlock>()
+        // 停止提示由消息块展示，不把它作为模型回答送入下一轮。
+        .where((block) => block.metadata?['generationStopped'] != true)
         .map((block) => block.content)
         .join('\n\n');
     final summaryText = blocks

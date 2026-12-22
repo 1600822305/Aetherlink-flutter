@@ -1,7 +1,11 @@
 import 'dart:async';
 
+import 'package:aetherlink_flutter/features/chat/data/datasources/remote/llm/adapters/llm_cancel_bridge.dart';
+import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_cancel_token.dart';
+import 'package:aetherlink_flutter/features/voice/data/tts/engines/openai_tts_engine.dart';
 import 'package:aetherlink_flutter/features/chat/data/datasources/remote/llm/llm_protocol.dart';
 import 'package:aetherlink_flutter/features/chat/domain/gateways/media_generation_gateway.dart';
+import 'package:aetherlink_flutter/features/voice/domain/tts_provider_setting.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/model_type.dart';
 import 'package:aetherlink_flutter/shared/utils/api_host.dart';
@@ -88,14 +92,20 @@ class MediaGenerationApi implements MediaGenerationGateway {
   Future<List<String>> generateImages({
     required Model model,
     required String prompt,
+    LlmCancelToken? cancelToken,
   }) {
+    final dioToken = bindLlmCancelToken(cancelToken);
     if (protocolForModel(model) == LlmProtocol.gemini) {
-      return _geminiImages(model: model, prompt: prompt);
+      return _geminiImages(model: model, prompt: prompt, cancelToken: dioToken);
     }
     if (isDashScopeImageModel(model)) {
-      return _dashScopeImages(model: model, prompt: prompt);
+      return _dashScopeImages(
+        model: model,
+        prompt: prompt,
+        cancelToken: dioToken,
+      );
     }
-    return _openAiImages(model: model, prompt: prompt);
+    return _openAiImages(model: model, prompt: prompt, cancelToken: dioToken);
   }
 
   /// Gemini 图像生成：`generateContent` + `responseModalities: [TEXT, IMAGE]`，
@@ -103,10 +113,12 @@ class MediaGenerationApi implements MediaGenerationGateway {
   Future<List<String>> _geminiImages({
     required Model model,
     required String prompt,
+    required CancelToken? cancelToken,
   }) async {
     final base = _geminiBase(model.baseUrl);
     final response = await _dio.post<Map<String, dynamic>>(
       '$base/models/${model.id}:generateContent',
+      cancelToken: cancelToken,
       options: Options(
         headers: _mergedHeaders(model, <String, dynamic>{
           'x-goog-api-key': model.apiKey ?? '',
@@ -154,10 +166,12 @@ class MediaGenerationApi implements MediaGenerationGateway {
   Future<List<String>> _dashScopeImages({
     required Model model,
     required String prompt,
+    required CancelToken? cancelToken,
   }) async {
     final base = _dashScopeBase(model.baseUrl);
     final response = await _dio.post<Map<String, dynamic>>(
       '$base/api/v1/services/aigc/multimodal-generation/generation',
+      cancelToken: cancelToken,
       options: Options(
         headers: _mergedHeaders(model, <String, dynamic>{
           'Authorization': 'Bearer ${model.apiKey ?? ''}',
@@ -210,6 +224,7 @@ class MediaGenerationApi implements MediaGenerationGateway {
   Future<List<String>> _openAiImages({
     required Model model,
     required String prompt,
+    required CancelToken? cancelToken,
   }) async {
     final id = model.id.toLowerCase();
     final isGrok = id.contains('grok');
@@ -224,6 +239,7 @@ class MediaGenerationApi implements MediaGenerationGateway {
     };
     final response = await _dio.post<Map<String, dynamic>>(
       '${formatApiHost(model.baseUrl)}/images/generations',
+      cancelToken: cancelToken,
       options: Options(
         headers: _mergedHeaders(model, <String, dynamic>{
           'Authorization': 'Bearer ${model.apiKey ?? ''}',
@@ -253,16 +269,47 @@ class MediaGenerationApi implements MediaGenerationGateway {
     return urls;
   }
 
+  @override
+  Future<({List<int> bytes, String mimeType})> generateAudio({
+    required Model model,
+    required String prompt,
+    LlmCancelToken? cancelToken,
+  }) async {
+    final result = await const OpenAiTtsEngine().synthesize(
+      prompt,
+      TtsProviderSetting(
+        id: 'media-audio',
+        kind: TtsProviderKind.openai,
+        apiKey: model.apiKey ?? '',
+        baseUrl: model.baseUrl ?? '',
+        model: model.id,
+        voice: 'alloy',
+      ),
+      dio: _dio,
+      cancelToken: bindLlmCancelToken(cancelToken),
+    );
+    return (bytes: result.bytes, mimeType: result.mimeType);
+  }
+
   // ---------------------------------------------------------------- video
 
   /// Generates a video for [prompt] and returns its playable URL. Long-running:
   /// submits the job then polls every 10s (up to 10 minutes), like the web.
   @override
-  Future<String> generateVideo({required Model model, required String prompt}) {
+  Future<String> generateVideo({
+    required Model model,
+    required String prompt,
+    LlmCancelToken? cancelToken,
+  }) {
+    final dioToken = bindLlmCancelToken(cancelToken);
     if (isVeoModel(model)) {
-      return _veoVideo(model: model, prompt: prompt);
+      return _veoVideo(model: model, prompt: prompt, cancelToken: dioToken);
     }
-    return _siliconFlowVideo(model: model, prompt: prompt);
+    return _siliconFlowVideo(
+      model: model,
+      prompt: prompt,
+      cancelToken: dioToken,
+    );
   }
 
   /// Google Veo：`models/{id}:predictLongRunning` 提交，轮询 operation 直到
@@ -271,6 +318,7 @@ class MediaGenerationApi implements MediaGenerationGateway {
   Future<String> _veoVideo({
     required Model model,
     required String prompt,
+    required CancelToken? cancelToken,
   }) async {
     final apiKey = model.apiKey ?? '';
     if (apiKey.isEmpty) {
@@ -282,6 +330,7 @@ class MediaGenerationApi implements MediaGenerationGateway {
         : 'veo-2.0-generate-001';
     final submit = await _dio.post<Map<String, dynamic>>(
       '$base/models/$modelId:predictLongRunning',
+      cancelToken: cancelToken,
       options: Options(
         headers: _mergedHeaders(model, <String, dynamic>{
           'x-goog-api-key': apiKey,
@@ -304,9 +353,10 @@ class MediaGenerationApi implements MediaGenerationGateway {
     }
 
     for (var attempt = 1; attempt <= _maxPollAttempts; attempt++) {
-      await Future<void>.delayed(_pollInterval);
+      await _waitToPoll(cancelToken);
       final poll = await _dio.get<Map<String, dynamic>>(
         '$base/$operationName',
+        cancelToken: cancelToken,
         options: Options(
           headers: _mergedHeaders(model, <String, dynamic>{
             'x-goog-api-key': apiKey,
@@ -347,6 +397,7 @@ class MediaGenerationApi implements MediaGenerationGateway {
   Future<String> _siliconFlowVideo({
     required Model model,
     required String prompt,
+    required CancelToken? cancelToken,
   }) async {
     final base = formatApiHost(model.baseUrl);
     final headers = _mergedHeaders(model, <String, dynamic>{
@@ -355,6 +406,7 @@ class MediaGenerationApi implements MediaGenerationGateway {
     });
     final submit = await _dio.post<Map<String, dynamic>>(
       '$base/video/submit',
+      cancelToken: cancelToken,
       options: Options(headers: headers),
       data: _mergedBody(model, <String, dynamic>{
         'model': model.id,
@@ -367,16 +419,18 @@ class MediaGenerationApi implements MediaGenerationGateway {
     }
 
     for (var attempt = 1; attempt <= _maxPollAttempts; attempt++) {
-      await Future<void>.delayed(_pollInterval);
+      await _waitToPoll(cancelToken);
       final Map<String, dynamic> result;
       try {
         final poll = await _dio.post<Map<String, dynamic>>(
           '$base/video/status',
+          cancelToken: cancelToken,
           options: Options(headers: headers),
           data: <String, dynamic>{'requestId': requestId},
         );
         result = poll.data ?? const <String, dynamic>{};
       } on DioException catch (e) {
+        if (CancelToken.isCancel(e)) rethrow;
         final status = e.response?.statusCode ?? 0;
         // 4xx 直接失败；5xx 继续重试（对齐 web 的轮询容错）。
         if (status >= 400 && status < 500) rethrow;
@@ -399,6 +453,16 @@ class MediaGenerationApi implements MediaGenerationGateway {
       }
     }
     throw StateError('视频生成超时，请稍后重试');
+  }
+
+  static Future<void> _waitToPoll(CancelToken? token) async {
+    final delay = Future<void>.delayed(_pollInterval);
+    if (token == null) return delay;
+    await Future.any<void>([
+      delay,
+      token.whenCancel.then<void>((e) => throw e),
+    ]);
+    if (token.isCancelled) throw token.cancelError!;
   }
 
   static String? _extractSiliconFlowVideoUrl(Map<String, dynamic> result) {

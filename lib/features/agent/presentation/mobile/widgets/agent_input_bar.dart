@@ -55,6 +55,8 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode();
   bool _hasText = false;
+  bool _isSubmitting = false;
+  String? _adoptingDraftId;
   // 模式 chip 与侧边栏「执行设置」同源：无话题时取全局默认模式（持久化），
   // 有话题时跟话题自身模式走。
   late AgentSessionMode _mode =
@@ -103,8 +105,11 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.task?.id != widget.task?.id ||
         oldWidget.task?.workspaceId != widget.task?.workspaceId) {
-      _attachments.clear();
-      _hasText = _controller.text.trim().isNotEmpty;
+      if (widget.task?.id != _adoptingDraftId || _adoptingDraftId == null) {
+        _attachments.clear();
+        _hasText = _controller.text.trim().isNotEmpty;
+      }
+      _adoptingDraftId = null;
     }
     // 切话题 / 任务模式外部变更（如 Plan→Code 一键转）时同步 chip。
     final mode = widget.task?.mode;
@@ -188,62 +193,76 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
   /// 有文字：任务执行中发送不直接发——弹三选面板（排队/立即打断并
   /// 发送/继续编辑）；草稿态/非执行中任务直接发。
   Future<void> _onSendPressed() async {
+    if (_isSubmitting) return;
     final task = _freshTask();
     if (!_stillBound(task)) return;
+    setState(() => _isSubmitting = true);
     try {
       await _send(task);
     } on WorkspaceSessionException catch (error) {
       if (mounted) AppToast.warning(context, error.message);
+    } on StateError catch (error) {
+      if (mounted) AppToast.warning(context, error.message);
+    } on Object {
+      if (mounted) AppToast.error(context, '发送失败，已保留输入内容');
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
   Future<void> _send(AgentTask? task) async {
-    var text = _controller.text.trim();
+    final original = _controller.text;
+    var text = original.trim();
     final attachments = List<AgentUserAttachment>.unmodifiable(_attachments);
     if (text.isEmpty && attachments.isEmpty) return;
     if (text.isEmpty) text = '请查看附件';
     final runner = ref.read(agentTaskRunnerProvider.notifier);
 
-    void clearInput() {
-      _controller.clear();
+    void clearInput(String id) {
+      if (!mounted || (widget.task?.id != id && _adoptingDraftId != id)) return;
+      if (_controller.text == original) _controller.clear();
       setState(() {
-        _attachments.clear();
-        _hasText = false;
+        _attachments.removeWhere(attachments.contains);
+        _hasText =
+            _controller.text.trim().isNotEmpty || _attachments.isNotEmpty;
       });
     }
 
     if (task == null) {
-      // 草稿态：发第一条消息 = 创建任务 + 启动引擎。
       final profileId = ref.read(selectedAgentProfileIdProvider);
-      final profile = ref
-          .read(agentProfilesProvider)
-          .where((p) => p.id == profileId)
-          .firstOrNull;
-      if (profile == null) return;
-      clearInput();
+      final profiles = ref.read(agentProfilesProvider);
+      final profile =
+          profiles.where((p) => p.id == profileId).firstOrNull ??
+          profiles.firstOrNull;
+      if (profile == null) throw StateError('请先选择智能体');
       final created = await runner.startNewTask(
         profile: profile,
         text: text,
         mode: _mode,
         attachments: attachments,
+        onDraftCreated: (draft) {
+          if (!mounted ||
+              widget.task != null ||
+              ref.read(selectedAgentProfileIdProvider) != profileId) {
+            throw StateError('智能体或话题已切换，请重新发送');
+          }
+          _adoptingDraftId = draft.id;
+          ref.read(selectedAgentTaskIdProvider.notifier).select(draft.id);
+        },
       );
-      if (!mounted ||
-          !ref.read(agentTasksProvider.notifier).acceptsSubmission(created)) {
-        return;
-      }
-      ref.read(selectedAgentTaskIdProvider.notifier).select(created.id);
+      clearInput(created.id);
       return;
     }
 
     if (task.status == AgentTaskStatus.draft) {
       // 空白草稿话题：发第一条消息 = 定标题 + 启动引擎。
-      clearInput();
       await runner.startDraft(
         task,
         text,
         mode: _mode,
         attachments: attachments,
       );
+      clearInput(task.id);
       return;
     }
 
@@ -253,14 +272,8 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
         AppToast.warning(context, '回答暂不支持附件');
         return;
       }
-      try {
-        await runner.answerLatestUserQuestion(task, text);
-        if (!mounted) return;
-        clearInput();
-      } on StateError catch (error) {
-        if (!mounted) return;
-        AppToast.error(context, error.message.toString());
-      }
+      await runner.answerLatestUserQuestion(task, text);
+      clearInput(task.id);
       return;
     }
 
@@ -278,29 +291,33 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
     if (!executing) {
       // paused/done/failed/cancelled：落消息并续跑（带上
       // chips 当前模式，中途切模式在这里生效）。
-      clearInput();
       await runner.sendMessage(
         target,
         text,
         mode: _mode,
         attachments: attachments,
       );
+      clearInput(task.id);
       return;
     }
     final action = await showAgentSendActionSheet(context);
-    if (!_stillBound(task)) return;
+    if (action == null ||
+        action == AgentSendAction.edit ||
+        !_stillBound(task)) {
+      return;
+    }
+    final latest = _freshTask()!;
     if (action == AgentSendAction.queue) {
-      clearInput();
       await runner.sendMessage(
-        task,
+        latest,
         text,
         queued: true,
         attachments: attachments,
       );
-    } else if (action == AgentSendAction.interrupt) {
-      clearInput();
-      await runner.interruptAndSend(task, text, attachments: attachments);
+    } else {
+      await runner.interruptAndSend(latest, text, attachments: attachments);
     }
+    clearInput(task.id);
   }
 
   /// 等引擎本次运行真正结束（状态离开 running 且 runner 不再持有该任务），
@@ -337,6 +354,7 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
   }
 
   Future<void> _onModeTap() async {
+    if (_isSubmitting) return;
     // 先释放焦点，面板关闭后不自动顶起输入法。
     FocusManager.instance.primaryFocus?.unfocus();
     final initial = _freshTask();
@@ -438,6 +456,7 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
                 padding: const EdgeInsets.only(left: 8, right: 2),
                 child: TextField(
                   controller: _controller,
+                  readOnly: _isSubmitting,
                   focusNode: _focusNode,
                   minLines: 1,
                   maxLines: 5,
@@ -467,7 +486,9 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         IconButton(
-                          onPressed: _onAttachmentPressed,
+                          onPressed: _isSubmitting
+                              ? null
+                              : _onAttachmentPressed,
                           icon: const Icon(LucideIcons.plus, size: 18),
                           padding: const EdgeInsets.all(6),
                           visualDensity: VisualDensity.compact,
@@ -501,7 +522,15 @@ class _AgentInputBarState extends ConsumerState<AgentInputBar> {
                         ),
                       ],
                     ),
-                    if (_hasText)
+                    if (_isSubmitting)
+                      const Padding(
+                        padding: EdgeInsets.all(7),
+                        child: SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    else if (_hasText)
                       IconButton(
                         onPressed: _onSendPressed,
                         icon: Icon(

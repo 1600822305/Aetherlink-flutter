@@ -12,6 +12,7 @@ import 'package:aetherlink_flutter/core/error/failure.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
 import 'package:aetherlink_flutter/features/chat/application/web_search_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/web_search_settings.dart';
+import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_cancel_token.dart';
 import 'package:aetherlink_flutter/features/models/domain/current_model.dart';
 import 'package:aetherlink_flutter/shared/domain/api_key_config.dart';
 import 'package:aetherlink_flutter/shared/domain/api_key_manager.dart';
@@ -125,9 +126,9 @@ class ChatToolExecutor {
       case MemorySearchToolRoute():
         return _runMemorySearch(args);
       case GenerateImageToolRoute():
-        return _runGenerateImage(args);
+        return _runGenerateImage(args, cancelSignal);
       case GenerateVideoToolRoute():
-        return _runGenerateVideo(args);
+        return _runGenerateVideo(args, cancelSignal);
       case KnowledgeToolRoute():
         return await runKnowledgeTool(_ref, route.toolName, args);
       case TerminalToolRoute():
@@ -540,12 +541,22 @@ class ChatToolExecutor {
     return McpToolResult(text);
   }
 
+  LlmCancelToken? _mediaToken(Future<void>? cancelSignal) {
+    if (cancelSignal == null) return null;
+    final token = LlmCancelToken();
+    cancelSignal.then((_) => token.cancel());
+    return token;
+  }
+
   /// Executes one `generate_image` call through the configured 绘画模型 slot
   /// (设置 → 辅助模型 → 媒体) — the port of Cherry Studio's `PaintingTool`
   /// backend. The slot is validated the same way as the direct 图像生成 send
   /// path: a missing / disabled / capability-mismatched slot is an explicit
   /// error result, never a silent fallback to the chat model.
-  Future<McpToolResult> _runGenerateImage(Map<String, Object?> args) async {
+  Future<McpToolResult> _runGenerateImage(
+    Map<String, Object?> args,
+    Future<void>? cancelSignal,
+  ) async {
     final prompt = (args['prompt'] as String?)?.trim() ?? '';
     if (prompt.isEmpty) {
       return const McpToolResult('generate_image 需要 prompt 参数', isError: true);
@@ -562,7 +573,11 @@ class ChatToolExecutor {
     try {
       final urls = await _ref
           .read(appMediaGenerationGatewayProvider)
-          .generateImages(model: effective, prompt: prompt);
+          .generateImages(
+            model: effective,
+            prompt: prompt,
+            cancelToken: _mediaToken(cancelSignal),
+          );
       if (urls.isEmpty) {
         return const McpToolResult('生成完成但没有返回图片', isError: true);
       }
@@ -575,7 +590,10 @@ class ChatToolExecutor {
   /// Executes one `generate_video` call through the configured 视频生成 slot —
   /// same contract as [_runGenerateImage]: missing/invalid slot is an explicit
   /// error result, never a silent fallback to the chat model.
-  Future<McpToolResult> _runGenerateVideo(Map<String, Object?> args) async {
+  Future<McpToolResult> _runGenerateVideo(
+    Map<String, Object?> args,
+    Future<void>? cancelSignal,
+  ) async {
     final prompt = (args['prompt'] as String?)?.trim() ?? '';
     if (prompt.isEmpty) {
       return const McpToolResult('generate_video 需要 prompt 参数', isError: true);
@@ -592,7 +610,11 @@ class ChatToolExecutor {
     try {
       final url = await _ref
           .read(appMediaGenerationGatewayProvider)
-          .generateVideo(model: effective, prompt: prompt);
+          .generateVideo(
+            model: effective,
+            prompt: prompt,
+            cancelToken: _mediaToken(cancelSignal),
+          );
       return McpToolResult('已生成视频并展示在对话中。', videoUrls: [url]);
     } on Object catch (error) {
       return McpToolResult('生成视频失败: ${_errorMessage(error)}', isError: true);

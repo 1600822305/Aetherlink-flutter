@@ -127,6 +127,29 @@ class AgentTasks extends _$AgentTasks {
     await ref.read(agentDaoProvider).upsertTask(task);
   }
 
+  /// 草稿变成运行态会卸载输入框，必须先把消息和任务一起提交成功。
+  Future<void> commitSubmission(
+    AgentTask task, [
+    Future<void> Function()? append,
+  ]) async {
+    final dao = ref.read(agentDaoProvider);
+    void validate() {
+      if (!acceptsSubmission(task)) {
+        throw const WorkspaceSessionException('话题已删除或工作区已变化，请重新操作');
+      }
+    }
+
+    validate();
+    await dao.transaction(() async {
+      if (append != null) await append();
+      validate();
+      await dao.upsertTask(task);
+      validate();
+    });
+    validate();
+    state = [for (final item in state) item.id == task.id ? task : item];
+  }
+
   Future<void> rename(String taskId, String title) async {
     state = [
       for (final t in state)

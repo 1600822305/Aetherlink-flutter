@@ -532,23 +532,24 @@ class TurnStreamBinder {
         );
       }
       _registry.reportOutcome(turnTopicId, BackgroundTaskOutcome.cancelled);
-      _ref.read(toolConfirmationProvider.notifier).rejectAll();
-      _ref.read(runningCommandsProvider.notifier).cancelAll();
-      await checkpointChain;
-      await _persistMessageBlocks(
-        messageId: assistantMessageId,
-        status: MessageStatus.success,
-        usage: capturedUsage,
-        metrics: Metrics(
-          latency: stopwatch.elapsedMilliseconds,
-          firstTokenLatency: firstTokenMs,
-        ),
-        blocks: [...completed],
-      );
-      await persistKeyUpdates();
-      view = await _reloadView(assistantMessageId, view);
-      _replace(views, view);
-      emitTurnEnd();
+      try {
+        await checkpointChain;
+        await _persistMessageBlocks(
+          messageId: assistantMessageId,
+          status: MessageStatus.success,
+          usage: capturedUsage,
+          metrics: Metrics(
+            latency: stopwatch.elapsedMilliseconds,
+            firstTokenLatency: firstTokenMs,
+          ),
+          blocks: [...completed],
+        );
+        await persistKeyUpdates();
+        view = await _reloadView(assistantMessageId, view);
+        _replace(views, view);
+      } finally {
+        emitTurnEnd();
+      }
       if (finalizeTurn) unawaited(_refreshTopicPreview(turnTopicId));
     }
 
@@ -629,6 +630,7 @@ class TurnStreamBinder {
         // overlapping copies.
         var continuationIndex = -1;
         for (var round = 0; ; round++) {
+          if (cancelToken.isCancelled) throw const GenerationCancelled();
           currentRound = round;
           // NB: [buffer] is NOT cleared here — an auto-continue round resumes
           // into the same buffer/block so the reply stays one seamless
@@ -640,6 +642,7 @@ class TurnStreamBinder {
             request.copyWith(messages: messages, model: effectiveForAttempt),
             cancelToken: cancelToken,
           )) {
+            if (cancelToken.isCancelled) throw const GenerationCancelled();
             switch (chunk) {
               case LlmTextDelta(:final text):
                 committed = true;
@@ -676,6 +679,7 @@ class TurnStreamBinder {
             }
           }
 
+          if (cancelToken.isCancelled) throw const GenerationCancelled();
           final roundText = buffer.toString();
           // 提示词注入 mode parses the model's XML; function mode gets the calls as
           // structured stream events.
@@ -825,6 +829,7 @@ class TurnStreamBinder {
           final generatedImageUrls = <String>[];
           final generatedVideoUrls = <String>[];
           for (final call in runnable) {
+            if (cancelToken.isCancelled) throw const GenerationCancelled();
             final route = mcp.routes[call.name]!;
             final args = decodeToolArguments(call.arguments);
             final blockId = generateId('block');
@@ -872,27 +877,22 @@ class TurnStreamBinder {
               );
               final McpToolResult result;
               if (!isCancelableCommand) {
-                // 外部 MCP 工具可能跑很久：用户点停止时立即中断它，而不是
-                // 等它返回（或超时）后这一轮才真正停下。停止之后同一轮里
-                // 排在后面的外部调用不再发出。
-                final isExternal =
-                    route is RemoteToolRoute || route is StdioToolRoute;
-                result = isExternal && cancelToken.isCancelled
-                    ? McpToolResult('工具 ${call.name} 调用已取消', isError: true)
-                    : await _toolExecutor.runTool(
-                        route,
-                        call.name,
-                        args,
-                        cancelSignal: isExternal
-                            ? cancelToken.whenCancelled
-                            : null,
-                      );
+                result = await _toolExecutor.runTool(
+                  route,
+                  call.name,
+                  args,
+                  cancelSignal: cancelToken.whenCancelled,
+                  isCanceled: () => cancelToken.isCancelled,
+                );
               } else {
                 final running = _ref.read(runningCommandsProvider.notifier);
                 final liveOutput = _ref.read(
                   commandLiveOutputProvider.notifier,
                 );
-                final cancelSignal = running.start(blockId);
+                final cancelSignal = Future.any<void>([
+                  running.start(blockId),
+                  cancelToken.whenCancelled,
+                ]);
                 try {
                   result = await _toolExecutor.runTool(
                     route,
@@ -951,9 +951,11 @@ class TurnStreamBinder {
                   toolName: call.name,
                 );
               }
-              final approved = graceUsable
-                  ? true
-                  : await confirm.request(
+              var approved = graceUsable;
+              if (!approved) {
+                try {
+                  approved = await cancelToken.waitFor(
+                    confirm.request(
                       ToolConfirmationRequest(
                         id: blockId,
                         conversationId: turnTopicId,
@@ -961,9 +963,16 @@ class TurnStreamBinder {
                         summary: toolConfirmSummary(call.name, args),
                         args: args,
                       ),
-                    );
+                    ),
+                  );
+                } on GenerationCancelled {
+                  confirm.respond(blockId, approved: false);
+                }
+              }
 
-              if (approved) {
+              if (cancelToken.isCancelled) {
+                result = const McpToolResult('用户已停止生成', isError: true);
+              } else if (approved) {
                 result = await runRoute();
               } else {
                 result = const McpToolResult('用户拒绝了此操作', isError: true);
@@ -995,14 +1004,10 @@ class TurnStreamBinder {
               ),
             );
             if (route is GenerateImageToolRoute && !result.isError) {
-              generatedImageUrls.addAll(
-                result.imageUrls ?? const <String>[],
-              );
+              generatedImageUrls.addAll(result.imageUrls ?? const <String>[]);
             }
             if (route is GenerateVideoToolRoute && !result.isError) {
-              generatedVideoUrls.addAll(
-                result.videoUrls ?? const <String>[],
-              );
+              generatedVideoUrls.addAll(result.videoUrls ?? const <String>[]);
             }
             update();
             checkpoint(force: true);
@@ -1038,8 +1043,7 @@ class TurnStreamBinder {
               ),
             );
           }
-          if (generatedImageUrls.isNotEmpty ||
-              generatedVideoUrls.isNotEmpty) {
+          if (generatedImageUrls.isNotEmpty || generatedVideoUrls.isNotEmpty) {
             update();
             checkpoint(force: true);
           }
@@ -1153,7 +1157,14 @@ class TurnStreamBinder {
                       : workingKeys[selectedIndex].id,
                 ),
           );
-          await Future<void>.delayed(_keyRetryDelay(attempt));
+          await llmRetryWait(
+            _keyRetryDelay(attempt),
+            cancelled: cancelToken.whenCancelled,
+          );
+          if (cancelToken.isCancelled) {
+            await persistStopped();
+            return;
+          }
           continue;
         }
         // 单 Key 自动重试：只在尚未流出任何内容时、且错误可重试。
@@ -1182,11 +1193,8 @@ class TurnStreamBinder {
       }
     }
 
-    // Terminal failure: reject any pending confirmations, persist any key stat
-    // changes, then mark the message errored.
+    // Terminal failure: persist key stats and mark the message errored.
     _registry.reportOutcome(turnTopicId, BackgroundTaskOutcome.failed);
-    _ref.read(toolConfirmationProvider.notifier).rejectAll();
-    _ref.read(runningCommandsProvider.notifier).cancelAll();
     await checkpointChain;
     await persistKeyUpdates();
     final capturedError = _ref
