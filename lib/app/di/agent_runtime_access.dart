@@ -57,6 +57,7 @@ import 'package:aetherlink_flutter/features/models/domain/current_model.dart';
 import 'package:aetherlink_flutter/features/workspace/application/workspace_backend_provider.dart';
 import 'package:aetherlink_flutter/features/workspace/application/workspace_view_providers.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
+import 'package:aetherlink_flutter/shared/domain/file_patch.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
@@ -65,6 +66,7 @@ import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/agent_file_tool_definitions.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_read_state.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_tools.dart';
@@ -290,7 +292,11 @@ Future<String?> workspaceHooksFile(Ref ref, String workspaceId) async {
 /// 拒绝。终端命令无法静态判定副作用，整个组不暴露。
 const Set<String> _kReadOnlyToolNames = {
   // 文件编辑器：只读子集
-  'list_files', 'read_file', 'search_files', 'preview_html',
+  'list_files',
+  'read_file',
+  'read_file_outline',
+  'search_files',
+  'preview_html',
   // 知识库：只读子集（kb_manage 有写操作，排除）
   'kb_list', 'kb_search', 'kb_read',
   // PPT：校验/QA/查看只读（pptx_render / pptx_modify 写工作区，排除）
@@ -338,6 +344,11 @@ DynamicToolCatalog _catalogFor(
 
   if (groups.contains(AgentToolGroup.fileEditor)) {
     addServer(kFileEditorServerName, FileEditorToolRoute.new);
+    for (final def in kAgentFileToolDefinitions) {
+      if (readOnly && !_kReadOnlyToolNames.contains(def.name)) continue;
+      definitions.add(def);
+      routes[def.name] = FileEditorToolRoute(def.name);
+    }
   }
   // PPT 独立工具组：编辑智能体时可单独开关，不随文件编辑组强制注入。
   if (groups.contains(AgentToolGroup.pptx)) {
@@ -1332,6 +1343,11 @@ String _summarizeArgs(String name, String argsJson) {
   try {
     final decoded = jsonDecode(argsJson);
     if (decoded is Map<String, dynamic>) {
+      if (name == 'apply_patch') {
+        final patch = FilePatch.tryParse(decoded);
+        if (patch == null) return '补丁格式错误';
+        return '${patch.dryRun ? '预演 · ' : ''}${patch.files.length} 个文件 · ${_truncate(patch.files.first.path)}';
+      }
       for (final key in const [
         'path',
         'command',
@@ -1482,6 +1498,13 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
     // 而工作台终端 tab 只显示 B 的会话——两边错位。强制覆盖后 A 的会话 ID
     // 在 B 池内查不到时会明确报告会话失效。
     final bound = _boundWorkspaceId;
+    if (route is FileEditorToolRoute &&
+        call.name == 'apply_patch' &&
+        (bound == null ||
+            bound.isEmpty ||
+            call.invocation?.workspaceId != bound)) {
+      return const AgentToolResult(ok: false, summary: '请先确认当前绑定工作区再应用补丁');
+    }
     if (route is TerminalToolRoute &&
         (bound == null ||
             bound.isEmpty ||
@@ -1547,10 +1570,12 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
           onError: (_) => _liveOutput.remove(call.id),
         ),
       );
-      final result = await Future.any<McpToolResult?>([
-        pending,
-        interrupted.future.then((_) => null),
-      ]);
+      final result = call.name == 'apply_patch'
+          ? await pending
+          : await Future.any<McpToolResult?>([
+              pending,
+              interrupted.future.then((_) => null),
+            ]);
       if (result == null) {
         return const AgentToolResult(
           ok: false,
@@ -1564,6 +1589,8 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
           !result.isError &&
           const {
             'read_file',
+            'read_file_outline',
+            'apply_patch',
             'list_files',
             'search_files',
           }.contains(route.toolName);
@@ -1826,6 +1853,37 @@ class _PolicyApprovalGate implements ApprovalGate {
     // block → 直接放行到执行器由其拦截（避免先弹审批再被拦）；
     // ask → 强制审批；allow → 免审直通（高危命令硬约束不可覆盖）。
     final hookVerdict = await _hookExecutor?.preToolUseVerdict(call);
+    if (route is FileEditorToolRoute && call.name == 'apply_patch') {
+      if (hookVerdict?.outcome == AgentHookOutcome.block) {
+        return ApprovalRequirement.allow;
+      }
+      final patch = FilePatch.tryParse(args);
+      // 格式错误由执行器返回给模型纠正，不创建审批卡或检查点。
+      if (patch == null || task.workspaceId.isEmpty) {
+        return ApprovalRequirement.allow;
+      }
+      final layers = await _ruleLayers(ref, task, workspaces);
+      final decision = evaluatePermissionRequest(
+        call.name,
+        patch.paths,
+        layers,
+      );
+      if (decision.action == PermissionAction.deny ||
+          patchHasDeniedOperation(patch, layers)) {
+        return ApprovalRequirement.forbid;
+      }
+      if (hookVerdict?.outcome == AgentHookOutcome.ask) {
+        return ApprovalRequirement.needsUser;
+      }
+      if (patch.dryRun ||
+          hookVerdict?.outcome == AgentHookOutcome.allow ||
+          decision.action == PermissionAction.allow ||
+          (task.mode == AgentSessionMode.auto &&
+              workspaces.any((w) => w.id == task.workspaceId))) {
+        return ApprovalRequirement.allow;
+      }
+      return ApprovalRequirement.needsUser;
+    }
     switch (hookVerdict?.outcome) {
       case AgentHookOutcome.block:
         return ApprovalRequirement.allow;

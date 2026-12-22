@@ -7,6 +7,7 @@
 // never split or build it by string. New files are addressed by an opaque
 // parent directory + a name, and moves/copies target an opaque parent dir.
 
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,10 +17,14 @@ import 'package:aetherlink_flutter/features/workspace/application/workspace_file
 import 'package:aetherlink_flutter/features/workspace/domain/workspace_backend.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace_text_ops.dart'
     as text_ops;
+import 'package:aetherlink_flutter/shared/domain/file_patch.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_read_state.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/patch/patch_hunks.dart';
 
+part 'patch/patch_transaction.dart';
+part 'patch/patch_workspace.dart';
 part 'write/write_target.dart';
 part 'write/entry_mutations.dart';
 part 'write/move_entry.dart';

@@ -367,28 +367,42 @@ class AgentEngine {
           // 超时分级：长命令类工具（终端等）由执行器按调用参数放宽兜底，
           // 其余维持预算一刀切值。
           final timeout = tools.timeoutFor(call, budget.toolTimeout);
-          final result = await tools
-              .execute(call, cancel)
-              .timeout(
-                timeout,
-                onTimeout: () {
-                  // 同时中止仍在运行的底层工具，避免模型重发同一命令时
-                  // 与旧命令并发（双重执行）。
-                  timeoutInterruptGen = cancel.requestToolInterrupt();
-                  // 超时不只回一句「超时 ✗」：附上已流出的部分输出
-                  // （头尾摘录），模型能看到跑到哪、决定下一步。
-                  final partial = tools.partialOutput(call);
-                  final base = '工具执行超过 ${timeout.inSeconds}s 未返回，已请求中断。';
-                  return AgentToolResult(
-                    ok: false,
-                    summary: '超时 ✗',
-                    detail: partial == null || partial.trim().isEmpty
-                        ? base
-                        : '$base\n以下是超时前已产生的部分输出（头尾摘录）：\n'
-                              '${clipAgentTimeoutPartialOutput(partial)}',
-                  );
-                },
+          final pending = tools.execute(call, cancel);
+          final result = await pending.timeout(
+            timeout,
+            onTimeout: () {
+              // 同时中止仍在运行的底层工具，避免模型重发同一命令时
+              // 与旧命令并发（双重执行）。
+              timeoutInterruptGen = cancel.requestToolInterrupt();
+              // 补丁可能正在撤销前面已落盘的文件。恢复未确认时暂停，
+              // 防止下一轮基于中间状态继续写入或重复应用。
+              if (call.name == 'apply_patch') {
+                return pending.timeout(
+                  kAgentToolTimeoutGrace,
+                  onTimeout: () {
+                    cancel.requestPause();
+                    return const AgentToolResult(
+                      ok: false,
+                      summary: '补丁超时，恢复状态待确认',
+                      detail: '已请求中断，后端仍未返回。请检查工作区和检查点后再继续。',
+                    );
+                  },
+                );
+              }
+              // 超时不只回一句「超时 ✗」：附上已流出的部分输出
+              // （头尾摘录），模型能看到跑到哪、决定下一步。
+              final partial = tools.partialOutput(call);
+              final base = '工具执行超过 ${timeout.inSeconds}s 未返回，已请求中断。';
+              return AgentToolResult(
+                ok: false,
+                summary: '超时 ✗',
+                detail: partial == null || partial.trim().isEmpty
+                    ? base
+                    : '$base\n以下是超时前已产生的部分输出（头尾摘录）：\n'
+                          '${clipAgentTimeoutPartialOutput(partial)}',
               );
+            },
+          );
           stopwatch.stop();
           if (timeoutInterruptGen > 0) {
             cancel.consumeToolInterruptOf(timeoutInterruptGen);

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:path/path.dart' as p;
 
 import 'package:aetherlink_flutter/features/agent/domain/agent_checkpoint_models.dart';
+import 'package:aetherlink_flutter/shared/domain/file_patch.dart';
 
 Map<String, dynamic> _object(String? text) {
   if (text == null) {
@@ -38,6 +39,10 @@ List<String> toolChangedFilePaths(
   String argsText, {
   String? resultText,
 }) {
+  if (toolName == 'apply_patch') {
+    final patch = FilePatch.fromArguments(argsText);
+    return patch == null || patch.dryRun ? const [] : patch.paths;
+  }
   if (!const {
     'write',
     'edit',
@@ -183,6 +188,7 @@ const Set<String> _kWorkspaceExecTools = {
 const Set<String> _kNonWorkspaceTools = {
   'list_files',
   'read_file',
+  'read_file_outline',
   'search_files',
   'pptx_check',
   'pptx_read',
@@ -257,6 +263,12 @@ ToolCheckpointScope resolveToolCheckpointScope(
     return type == 'explore'
         ? const ToolCheckpointScope.none()
         : const ToolCheckpointScope.allRepos();
+  }
+  if (toolName == 'apply_patch') {
+    final paths = toolChangedFilePaths(toolName, argsJson);
+    return paths.isEmpty
+        ? const ToolCheckpointScope.none()
+        : ToolCheckpointScope.paths(paths);
   }
   if (_kWorkspaceFileWriteTools.contains(toolName)) {
     final args = _object(argsJson);

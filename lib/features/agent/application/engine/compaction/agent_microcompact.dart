@@ -53,6 +53,7 @@ const Set<String> kMicroCompactableTools = {
   'terminal_execute',
   'terminal_session',
   'read_file',
+  'read_file_outline',
   'list_files',
   'search_files',
   'get_file_info',
@@ -266,6 +267,7 @@ List<AgentEvent> _budgetContext(List<AgentEvent> entries) {
     if (event is! ToolCallEvent ||
         !const {
           'read_file',
+          'read_file_outline',
           'list_files',
           'search_files',
         }.contains(event.toolName)) {

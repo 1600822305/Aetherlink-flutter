@@ -39,12 +39,15 @@ String segmentSummary(SegmentBlock block) => block._summary ??=
     _segmentSummary(block);
 
 String _segmentSummary(SegmentBlock block) {
-  var read = 0, write = 0, exec = 0, other = 0;
+  var read = 0, write = 0, exec = 0, other = 0, previews = 0;
   for (final e in block.toolCalls) {
     final name = e.toolName.toLowerCase();
     if (name.contains('terminal') || name.contains('execute')) {
       exec++;
-    } else if (name.contains('write') ||
+    } else if (name == 'apply_patch' && _isPatchPreview(e.argsDetail)) {
+      previews++;
+    } else if (name == 'apply_patch' ||
+        name.contains('write') ||
         name.contains('create') ||
         name.contains('edit') ||
         name.contains('diff') ||
@@ -66,11 +69,21 @@ String _segmentSummary(SegmentBlock block) {
     }
   }
   final max = [read, write, exec, other].reduce((a, b) => a > b ? a : b);
-  if (max == 0) return '思考';
+  if (max == 0) return previews > 0 ? '预演补丁' : '思考';
   if (max == exec) return '执行命令';
   if (max == write) return '修改文件';
   if (max == read) return '检索查看';
   return '调用工具';
+}
+
+bool _isPatchPreview(String? args) {
+  if (args == null) return false;
+  try {
+    final data = jsonDecode(args);
+    return data is Map && data['dry_run'] == true;
+  } on FormatException {
+    return false;
+  }
 }
 
 /// 单条工具的行统计缓存（按事件 id）：成功后参数不再变，避免每次
@@ -118,7 +131,30 @@ final Map<String, ({int added, int removed})> _lineStatsCache = {};
   if (e.state != AgentToolCallState.success || raw == null || raw.isEmpty) {
     return (added: 0, removed: 0);
   }
-  return _lineStatsCache[e.id] ??= _eventLineStats(raw);
+  return _lineStatsCache[e.id] ??= e.toolName == 'apply_patch'
+      ? _patchLineStats(e.resultDetail)
+      : _eventLineStats(raw);
+}
+
+({int added, int removed}) _patchLineStats(String? result) {
+  if (result != null) {
+    try {
+      final payload = jsonDecode(result);
+      final data = payload is Map ? payload['data'] : null;
+      if (data is Map &&
+          data['dryRun'] == false &&
+          data['linesAdded'] is int &&
+          data['linesRemoved'] is int) {
+        return (
+          added: data['linesAdded'] as int,
+          removed: data['linesRemoved'] as int,
+        );
+      }
+    } on FormatException {
+      // Hook 改写输出后不再从输入估算，避免把预演当成写入。
+    }
+  }
+  return (added: 0, removed: 0);
 }
 
 /// 段内代码行变更统计（Devin 风格段头 +N −N）：从写类工具的
@@ -138,7 +174,7 @@ final Map<String, ({int added, int removed})> _lineStatsCache = {};
     if (e.state != AgentToolCallState.success) continue;
     final raw = e.argsDetail;
     if (raw == null || raw.isEmpty) continue;
-    final stats = _lineStatsCache[e.id] ??= _eventLineStats(raw);
+    final stats = toolLineStats(e);
     added += stats.added;
     removed += stats.removed;
   }

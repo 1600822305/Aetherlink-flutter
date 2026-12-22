@@ -517,16 +517,12 @@ class RemoteSshBackend extends WorkspaceBackend {
     }
   }
 
-  // Whether [path] itself is a symlink (dartssh2 has no lstat; readlink
-  // succeeds only on links).
-  Future<bool> _isSymlink(SftpClient sftp, String path) async {
-    try {
-      await sftp.readlink(path);
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
+  @override
+  Future<bool> isSymbolicLink(String path) async =>
+      _isSymlink(await _sftpClient(), path);
+
+  Future<bool> _isSymlink(SftpClient sftp, String path) async =>
+      (await sftp.stat(path, followLink: false)).isSymbolicLink;
 
   @override
   Future<void> delete(

@@ -87,7 +87,9 @@ class ToolRow extends StatelessWidget {
         ],
       );
     } else {
-      final verb = _verbOf(event.toolName);
+      final verb = event.toolName == 'apply_patch' && args['dry_run'] == true
+          ? '预演补丁'
+          : _verbOf(event.toolName);
       final target = _targetOf(event.toolName, args) ?? event.argSummary;
       final stats = toolLineStats(event);
       body = Row(
@@ -241,6 +243,8 @@ Map<String, dynamic> _args(String? raw) {
 
 /// 内置工具 → 中文动词；未识别的返回原工具名。
 String _verbOf(String tool) => switch (tool) {
+  'read_file_outline' => '查看结构',
+  'apply_patch' => '应用补丁',
   'read_file' || 'kb_read' || 'pptx_read' || 'pptx_outline' => '读取',
   'write' || 'pptx_draft' => '写入',
   'edit' || 'pptx_edit' || 'pptx_modify' => '编辑',
@@ -266,6 +270,7 @@ String _verbOf(String tool) => switch (tool) {
 
 /// 一行里显示的对象：路径只留文件名，搜索显示关键词，网页显示网址。
 String? _targetOf(String tool, Map<String, dynamic> args) {
+  if (tool == 'apply_patch') return null;
   String? str(String k) {
     final v = args[k];
     return v is String && v.trim().isNotEmpty ? v.trim() : null;

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/patch_preview_button.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_approval_registry.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/event_rail.dart';
@@ -23,7 +24,11 @@ class ApprovalCard extends ConsumerWidget {
     final theme = Theme.of(context);
     const orange = Colors.orange;
     final pending = ref.watch(agentApprovalRegistryProvider)[taskId];
-    final active = pending != null && pending.call.name == event.toolName;
+    final active =
+        pending != null &&
+        pending.call.name == event.toolName &&
+        (event.toolName != 'apply_patch' ||
+            pending.call.argsJson == event.argsDetail);
 
     void respond(AgentApprovalDecision decision) {
       ref
@@ -37,68 +42,73 @@ class ApprovalCard extends ConsumerWidget {
         title: event.toolName,
         entries: () => toolCopyEntries(event),
         child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: orange.withValues(alpha: 0.5)),
-          color: orange.withValues(alpha: 0.05),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '⚠ 等待授权',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: orange,
-                fontWeight: FontWeight.w700,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: orange.withValues(alpha: 0.5)),
+            color: orange.withValues(alpha: 0.05),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '⚠ 等待授权',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: orange,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '${event.toolName} ${event.argSummary}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                fontFamily: 'monospace',
+              const SizedBox(height: 6),
+              Text(
+                '${event.toolName} ${event.argSummary}',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontFamily: 'monospace',
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                FilledButton(
-                  onPressed: active
-                      ? () =>
-                            respond(const AgentApprovalDecision(approved: true))
-                      : null,
-                  style: FilledButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
+              if (event.toolName == 'apply_patch')
+                PatchPreviewButton(
+                  args: active ? pending.call.argsJson : event.argsDetail ?? '',
+                ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  FilledButton(
+                    onPressed: active
+                        ? () => respond(
+                            const AgentApprovalDecision(approved: true),
+                          )
+                        : null,
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('批准'),
                   ),
-                  child: const Text('批准'),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton(
-                  onPressed: active
-                      ? () => respond(
-                          const AgentApprovalDecision(
-                            approved: false,
-                            reason: '用户拒绝',
-                          ),
-                        )
-                      : null,
-                  style: OutlinedButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: active
+                        ? () => respond(
+                            const AgentApprovalDecision(
+                              approved: false,
+                              reason: '用户拒绝',
+                            ),
+                          )
+                        : null,
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('拒绝'),
                   ),
-                  child: const Text('拒绝'),
-                ),
-                const SizedBox(width: 8),
-                ApprovalGrantMenuButton(
-                  enabled: active,
-                  patterns: active ? pending.alwaysPatterns : const [],
-                  onSelected: respond,
-                ),
-              ],
-            ),
-          ],
+                  const SizedBox(width: 8),
+                  ApprovalGrantMenuButton(
+                    enabled: active,
+                    patterns: active ? pending.alwaysPatterns : const [],
+                    onSelected: respond,
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -107,6 +117,7 @@ class ApprovalCard extends ConsumerWidget {
 /// 「更多 ▾」授权菜单：按本次命中的 pattern 动态生成选项（焦点 tab 复用）。
 class ApprovalGrantMenuButton extends StatelessWidget {
   const ApprovalGrantMenuButton({
+    super.key,
     required this.enabled,
     required this.patterns,
     required this.onSelected,

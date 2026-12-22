@@ -358,6 +358,9 @@ abstract class WorkspaceBackend {
   /// hides the destructive actions and backends throw when one is attempted.
   bool isProtectedPath(String path) => false;
 
+  /// 文件补丁不能沿链接越出绑定目录。不支持链接的后端沿用默认值。
+  Future<bool> isSymbolicLink(String path) async => false;
+
   /// The backend user's home directory (posix path), used to expand `~` in
   /// tool-supplied paths. Null when the backend has no home concept (SAF) or
   /// it can't be determined.
