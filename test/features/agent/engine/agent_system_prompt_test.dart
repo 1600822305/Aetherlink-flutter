@@ -12,16 +12,16 @@ void main() {
   final now = DateTime(2026, 1, 1);
 
   AgentTask task(AgentSessionMode mode) => AgentTask(
-        id: 't1',
-        profileId: 'p1',
-        title: '测试',
-        workspaceId: 'w1',
-        workspaceName: '工作区',
-        status: AgentTaskStatus.running,
-        mode: mode,
-        createdAt: now,
-        updatedAt: now,
-      );
+    id: 't1',
+    profileId: 'p1',
+    title: '测试',
+    workspaceId: 'w1',
+    workspaceName: '工作区',
+    status: AgentTaskStatus.running,
+    mode: mode,
+    createdAt: now,
+    updatedAt: now,
+  );
 
   const profile = AgentProfile(
     id: 'p1',
@@ -41,6 +41,52 @@ void main() {
         state: state,
         argsDetail: plan == null ? null : jsonEncode({'plan': plan}),
       );
+
+  String filePrompt(AgentSessionMode mode, {String workspaceId = 'w1'}) =>
+      buildAgentSystemPrompt(
+        task: task(mode).copyWith(workspaceId: workspaceId),
+        profile: profile.copyWith(tools: {AgentToolGroup.fileEditor}),
+        events: const [],
+      );
+
+  test('文件组关闭时不提示文件工具', () {
+    final prompt = buildAgentSystemPrompt(
+      task: task(AgentSessionMode.code),
+      profile: profile,
+      events: const [],
+    );
+    for (final name in [
+      'list_files',
+      'search_files',
+      'read_file',
+      'apply_patch',
+    ]) {
+      expect(prompt, isNot(contains(name)));
+    }
+  });
+
+  test('只读模式仅提示定位和读取，计划模式保留提交审批指引', () {
+    for (final mode in [AgentSessionMode.ask, AgentSessionMode.plan]) {
+      final prompt = filePrompt(mode);
+      expect(prompt, contains('read_file_outline'));
+      expect(prompt, contains('read_file '));
+      for (final name in ['edit', 'write', 'apply_patch']) {
+        expect(prompt, isNot(contains(name)));
+      }
+      expect(prompt.contains(kToolExitPlanMode), mode == AgentSessionMode.plan);
+    }
+  });
+
+  test('写模式区分单文件与跨文件，未绑定时不推荐补丁', () {
+    for (final mode in [AgentSessionMode.code, AgentSessionMode.auto]) {
+      final prompt = filePrompt(mode);
+      expect(prompt, contains('edit'));
+      expect(prompt, contains('write'));
+      expect(prompt, contains('apply_patch'));
+      expect(prompt, contains('dry_run'));
+      expect(filePrompt(mode, workspaceId: ''), isNot(contains('apply_patch')));
+    }
+  });
 
   test('已批准方案置尾注入系统提示（非 Plan 模式）', () {
     final prompt = buildAgentSystemPrompt(
