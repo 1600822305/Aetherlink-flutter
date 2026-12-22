@@ -4,6 +4,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:aetherlink_flutter/app/di/model_access.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_role.dart';
+import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_cancel_token.dart';
 import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_chat_request.dart';
 import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_gateway.dart';
 import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_message.dart';
@@ -148,11 +149,13 @@ Stream<ComboStreamEvent> executeSequentialCombo({
   required List<LlmMessage> messages,
   required String? system,
   int? maxTokens,
+  LlmCancelToken? cancelToken,
 }) async* {
   final thinkingModel = resolution.thinkingModel;
   final generatingModel = resolution.generatingModel;
   if (thinkingModel == null || generatingModel == null) return;
 
+  if (cancelToken?.isCancelled ?? false) return;
   // Phase 1: Thinking
   yield ComboPhaseStart(phase: 'thinking', modelName: thinkingModel.model.name);
 
@@ -164,7 +167,10 @@ Stream<ComboStreamEvent> executeSequentialCombo({
   );
 
   final reasoning = StringBuffer();
-  await for (final chunk in thinkingGateway.streamChat(thinkingRequest)) {
+  await for (final chunk in thinkingGateway.streamChat(
+    thinkingRequest,
+    cancelToken: cancelToken,
+  )) {
     switch (chunk) {
       case LlmTextDelta(:final text):
         reasoning.write(text);
@@ -181,6 +187,7 @@ Stream<ComboStreamEvent> executeSequentialCombo({
   }
   yield const ComboPhaseDone(phase: 'thinking');
 
+  if (cancelToken?.isCancelled ?? false) return;
   // Phase 2: Generating with reasoning context
   yield ComboPhaseStart(
     phase: 'generating',
@@ -213,7 +220,10 @@ Stream<ComboStreamEvent> executeSequentialCombo({
     extraBody: generatingModel.model.providerExtraBody,
   );
 
-  await for (final chunk in generatingGateway.streamChat(genRequest)) {
+  await for (final chunk in generatingGateway.streamChat(
+    genRequest,
+    cancelToken: cancelToken,
+  )) {
     switch (chunk) {
       case LlmTextDelta(:final text):
         yield ComboTextDelta(text);

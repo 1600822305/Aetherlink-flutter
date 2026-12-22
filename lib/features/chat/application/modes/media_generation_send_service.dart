@@ -9,14 +9,14 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/app/di/media_model_access.dart';
-import 'package:aetherlink_flutter/core/network/dio_client.dart';
 import 'package:aetherlink_flutter/core/utils/id_generator.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_providers.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_state.dart';
-import 'package:aetherlink_flutter/features/chat/application/message_versioning.dart';
 import 'package:aetherlink_flutter/features/chat/application/input_modes_controller.dart';
+import 'package:aetherlink_flutter/features/chat/application/message_versioning.dart';
 import 'package:aetherlink_flutter/features/chat/application/modes/chat_mode_context.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/chat_error_capture.dart';
+import 'package:aetherlink_flutter/features/chat/application/streaming_registry.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/chat_error.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/composer_attachment.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message.dart';
@@ -25,10 +25,9 @@ import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_s
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_file_reference.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_role.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_status.dart';
+import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_cancel_token.dart';
 import 'package:aetherlink_flutter/features/models/domain/current_model.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
-import 'package:aetherlink_flutter/features/voice/data/tts/engines/openai_tts_engine.dart';
-import 'package:aetherlink_flutter/features/voice/domain/tts_provider_setting.dart';
 import 'package:aetherlink_flutter/shared/domain/model_detection/model_checks.dart';
 
 /// 图像/视频生成模式的发送链路（[ChatController] 的协作对象）。
@@ -50,14 +49,16 @@ class MediaGenerationSendService {
     String trimmed, {
     required List<ComposerAttachment> attachments,
     required ChatState snapshot,
+    void Function()? onAccepted,
   }) async {
     // Media models live in their own slots (设置 → 辅助模型 → 媒体), never
     // the app-level chat model — Cherry Studio does the same (painting model
     // in ModelSettings, separate from the default chat model).
-    final current =
-        await _ctx.ref.read(_mediaSlotProvider(mode).future);
+    final originalTopic = _ctx.topicId;
+    final current = await _ctx.ref.read(_mediaSlotProvider(mode).future);
     final effective = current == null ? null : effectiveModelFor(current);
 
+    if (_ctx.topicId != originalTopic) return;
     final topicId = await _ctx.ensureTopic();
     final now = DateTime.now();
 
@@ -88,11 +89,6 @@ class MediaGenerationSendService {
       status: MessageStatus.success,
       blocks: <String>[for (final block in userBlocks) block.id],
     );
-    await _ctx.repo.saveMessage(userMessage);
-    for (final block in userBlocks) {
-      await _ctx.repo.saveMessageBlock(block);
-    }
-
     // 2. Assistant placeholder: a processing IMAGE/VIDEO block — rendered as
     //    a media-shaped skeleton card (shimmer + elapsed timer) instead of a
     //    static line of text, so the wait reads as generation progress.
@@ -115,8 +111,15 @@ class MediaGenerationSendService {
       askId: userMessageId,
       blocks: <String>[placeholderBlock.id],
     );
-    await _ctx.repo.saveMessage(assistantMessage);
-    await _ctx.repo.saveMessageBlock(placeholderBlock);
+    await _ctx.repo.runInTransaction(() async {
+      await _ctx.repo.saveMessage(userMessage);
+      for (final block in userBlocks) {
+        await _ctx.repo.saveMessageBlock(block);
+      }
+
+      await _ctx.repo.saveMessage(assistantMessage);
+      await _ctx.repo.saveMessageBlock(placeholderBlock);
+    });
 
     final userView = ChatMessageView(
       id: userMessageId,
@@ -143,6 +146,7 @@ class MediaGenerationSendService {
     );
     final views = [...snapshot.messages, userView, assistantView];
     _ctx.emitTurn(topicId, views, streaming: true);
+    onAccepted?.call();
 
     await _generateAndFinalize(
       mode,
@@ -170,8 +174,7 @@ class MediaGenerationSendService {
     required int index,
     required List<ChatMessageView> views,
   }) async {
-    final current =
-        await _ctx.ref.read(_mediaSlotProvider(mode).future);
+    final current = await _ctx.ref.read(_mediaSlotProvider(mode).future);
     final effective = current == null ? null : effectiveModelFor(current);
     final now = DateTime.now();
 
@@ -293,8 +296,11 @@ class MediaGenerationSendService {
     required Model? effective,
     required CurrentModel? current,
   }) async {
-    final api = _ctx.ref.read(mediaGenerationApiProvider);
+    final registry = _ctx.ref.read(streamingRegistryProvider.notifier);
+    final cancelToken = registry.turnToken(topicId);
+    registry.bindToken(topicId, cancelToken);
     try {
+      final api = _ctx.ref.read(mediaGenerationApiProvider);
       final List<MessageBlock> finalBlocks;
       if (effective == null) {
         throw StateError(
@@ -322,7 +328,11 @@ class MediaGenerationSendService {
         );
       }
       if (mode == InputMode.image) {
-        final urls = await api.generateImages(model: effective, prompt: prompt);
+        final urls = await api.generateImages(
+          model: effective,
+          prompt: prompt,
+          cancelToken: cancelToken,
+        );
         finalBlocks = <MessageBlock>[
           for (final url in urls)
             MessageBlock.image(
@@ -338,19 +348,10 @@ class MediaGenerationSendService {
             ),
         ];
       } else if (mode == InputMode.audio) {
-        // 音频走 OpenAI 兼容的 /audio/speech：大多数中转站与官方端点都用
-        // 这个形态；effectiveModelFor 已把 provider 级 key/URL 填进来。
-        final result = await const OpenAiTtsEngine().synthesize(
-          prompt,
-          TtsProviderSetting(
-            id: 'media-audio',
-            kind: TtsProviderKind.openai,
-            apiKey: effective.apiKey ?? '',
-            baseUrl: effective.baseUrl ?? '',
-            model: effective.id,
-            voice: 'alloy',
-          ),
-          dio: buildAppDio(),
+        final result = await api.generateAudio(
+          model: effective,
+          prompt: prompt,
+          cancelToken: cancelToken,
         );
         final encoded = base64Encode(result.bytes);
         finalBlocks = <MessageBlock>[
@@ -375,7 +376,11 @@ class MediaGenerationSendService {
           ),
         ];
       } else {
-        final url = await api.generateVideo(model: effective, prompt: prompt);
+        final url = await api.generateVideo(
+          model: effective,
+          prompt: prompt,
+          cancelToken: cancelToken,
+        );
         finalBlocks = <MessageBlock>[
           MessageBlock.video(
             id: generateId('block'),
@@ -388,6 +393,7 @@ class MediaGenerationSendService {
           ),
         ];
       }
+      if (cancelToken.isCancelled) throw const GenerationCancelled();
       await _ctx.persistMessageBlocks(
         messageId: assistantMessageId,
         status: MessageStatus.success,
@@ -396,6 +402,10 @@ class MediaGenerationSendService {
       assistantView = await _ctx.reloadView(assistantMessageId, assistantView);
       _ctx.replace(views, assistantView);
     } on Object catch (error, stackTrace) {
+      if (cancelToken.isCancelled) {
+        await _ctx.persistStopped(views, assistantView, mediaMode: mode);
+        return;
+      }
       final chatError = _ctx.ref
           .read(chatErrorCaptureProvider)
           .capture(
@@ -433,7 +443,9 @@ class MediaGenerationSendService {
         blocks: errorBlocks,
       );
       _ctx.replace(views, assistantView);
+    } finally {
+      registry.releaseToken(topicId, cancelToken);
+      _ctx.emitTurn(topicId, views, streaming: false);
     }
-    _ctx.emitTurn(topicId, views, streaming: false);
   }
 }

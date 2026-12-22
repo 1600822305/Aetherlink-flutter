@@ -20,6 +20,7 @@ import 'package:aetherlink_flutter/features/chat/application/mounted_knowledge_b
 import 'package:aetherlink_flutter/features/chat/application/send/chat_error_capture.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/llm_request_params.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/world_book_request_builder.dart';
+import 'package:aetherlink_flutter/features/chat/application/streaming_registry.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/chat_error.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/composer_attachment.dart';
@@ -29,6 +30,7 @@ import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_s
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_role.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_status.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/multi_model_message_style.dart';
+import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_cancel_token.dart';
 import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_chat_request.dart';
 import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_message.dart';
 import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_message_segment.dart';
@@ -66,6 +68,7 @@ class MultiModelSendService {
     String text,
     List<CurrentModel> models, {
     List<ComposerAttachment> attachments = const <ComposerAttachment>[],
+    void Function()? onAccepted,
   }) async {
     final trimmed = text.trim();
     if ((trimmed.isEmpty && attachments.isEmpty) || models.isEmpty) return;
@@ -106,15 +109,6 @@ class MultiModelSendService {
       mentions: <Model>[for (final m in models) m.model],
       blocks: <String>[for (final block in userBlocks) block.id],
     );
-    await _ctx.repo.saveMessage(userMessage);
-    for (final block in userBlocks) {
-      await _ctx.repo.saveMessageBlock(block);
-    }
-
-    // 2. One sibling-group id for this turn — unique within the topic so the
-    //    projection groups exactly these replies.
-    final siblingsGroupId = await _nextSiblingsGroupId(topicId);
-
     final userView = ChatMessageView(
       id: userMessageId,
       role: MessageRole.user,
@@ -134,63 +128,73 @@ class MultiModelSendService {
         : MultiModelMessageStyle.fold;
     final siblings = <_MultiModelSibling>[];
     final assistantViews = <ChatMessageView>[];
-    for (var i = 0; i < models.length; i++) {
-      final current = models[i];
-      final effective = effectiveModelFor(current);
-      // Staggered by index so the display order (chronological within the group)
-      // is deterministic and matches the selection order.
-      final assistantTime = now.add(Duration(microseconds: 1 + i));
-      final assistantMessageId = generateId('msg');
-      final assistantBlockId = generateId('block');
-      final assistantMessage = Message(
-        id: assistantMessageId,
-        role: MessageRole.assistant,
-        assistantId: _ctx.assistantId,
-        topicId: topicId,
-        createdAt: assistantTime,
-        status: MessageStatus.streaming,
-        model: effective,
-        askId: userMessageId,
-        siblingsGroupId: siblingsGroupId,
-        multiModelMessageStyle: defaultStyle,
-        foldSelected: i == 0,
-        blocks: <String>[assistantBlockId],
-      );
-      await _ctx.repo.saveMessage(assistantMessage);
-      await _ctx.repo.saveMessageBlock(
-        MessageBlock.mainText(
-          id: assistantBlockId,
-          messageId: assistantMessageId,
-          status: MessageBlockStatus.streaming,
-          createdAt: assistantTime,
-          content: '',
-        ),
-      );
-      final assistantView = ChatMessageView(
-        id: assistantMessageId,
-        role: MessageRole.assistant,
-        status: MessageStatus.streaming,
-        createdAt: assistantTime,
-        modelName: effective.name,
-        providerName: current.provider.name,
-        modelId: effective.id,
-        providerId: current.provider.id,
-        askId: userMessageId,
-        siblingsGroupId: siblingsGroupId,
-        multiModelMessageStyle: defaultStyle,
-        foldSelected: i == 0,
-      );
-      assistantViews.add(assistantView);
-      siblings.add((
-        current: current,
-        effective: effective,
-        assistantMessageId: assistantMessageId,
-        assistantBlockId: assistantBlockId,
-        assistantTime: assistantTime,
-        assistantView: assistantView,
-      ));
-    }
+    await _ctx.repo.runInTransaction(() async {
+      await _ctx.repo.saveMessage(userMessage);
+      for (final block in userBlocks) {
+        await _ctx.repo.saveMessageBlock(block);
+      }
 
+      // 2. One sibling-group id for this turn — unique within the topic so the
+      //    projection groups exactly these replies.
+      final siblingsGroupId = await _nextSiblingsGroupId(topicId);
+
+      for (var i = 0; i < models.length; i++) {
+        final current = models[i];
+        final effective = effectiveModelFor(current);
+        // Staggered by index so the display order (chronological within the group)
+        // is deterministic and matches the selection order.
+        final assistantTime = now.add(Duration(microseconds: 1 + i));
+        final assistantMessageId = generateId('msg');
+        final assistantBlockId = generateId('block');
+        final assistantMessage = Message(
+          id: assistantMessageId,
+          role: MessageRole.assistant,
+          assistantId: _ctx.assistantId,
+          topicId: topicId,
+          createdAt: assistantTime,
+          status: MessageStatus.streaming,
+          model: effective,
+          askId: userMessageId,
+          siblingsGroupId: siblingsGroupId,
+          multiModelMessageStyle: defaultStyle,
+          foldSelected: i == 0,
+          blocks: <String>[assistantBlockId],
+        );
+        await _ctx.repo.saveMessage(assistantMessage);
+        await _ctx.repo.saveMessageBlock(
+          MessageBlock.mainText(
+            id: assistantBlockId,
+            messageId: assistantMessageId,
+            status: MessageBlockStatus.streaming,
+            createdAt: assistantTime,
+            content: '',
+          ),
+        );
+        final assistantView = ChatMessageView(
+          id: assistantMessageId,
+          role: MessageRole.assistant,
+          status: MessageStatus.streaming,
+          createdAt: assistantTime,
+          modelName: effective.name,
+          providerName: current.provider.name,
+          modelId: effective.id,
+          providerId: current.provider.id,
+          askId: userMessageId,
+          siblingsGroupId: siblingsGroupId,
+          multiModelMessageStyle: defaultStyle,
+          foldSelected: i == 0,
+        );
+        assistantViews.add(assistantView);
+        siblings.add((
+          current: current,
+          effective: effective,
+          assistantMessageId: assistantMessageId,
+          assistantBlockId: assistantBlockId,
+          assistantTime: assistantTime,
+          assistantView: assistantView,
+        ));
+      }
+    });
     final views = <ChatMessageView>[
       ...snapshot.messages,
       userView,
@@ -198,6 +202,10 @@ class MultiModelSendService {
     ];
     _ctx.emitTurn(topicId, views, streaming: true);
 
+    onAccepted?.call();
+    final cancelToken = _ctx.ref
+        .read(streamingRegistryProvider.notifier)
+        .turnToken(topicId);
     // 4/5. Everything after the streaming:true emit runs inside try/finally:
     //    an escaped exception anywhere here would skip step 6 and leave the
     //    topic in streaming state forever (every send/regenerate becomes a
@@ -206,31 +214,37 @@ class MultiModelSendService {
       // 4. Shared request context: the history up to and including the user
       //    turn. The sibling placeholders are excluded so every model answers
       //    the same conversation independently.
-      final mcp = await _ctx.mcpSetup();
+      final mcp = await cancelToken.waitFor(_ctx.mcpSetup());
       final ctx = _ctx.contextSettings();
       final params = _ctx.parameterFields();
-      final regexRules = await _ctx.sendingRegexRules();
+      final regexRules = await cancelToken.waitFor(_ctx.sendingRegexRules());
       final baseViews = <ChatMessageView>[...snapshot.messages, userView];
       final contextViews = _ctx.trimViews(
         _ctx.filterSiblingsForContext(baseViews),
         ctx.contextCount,
       );
-      final memInjection = await collectChatMemoryInjection(
-        _ctx.ref,
-        assistantId: _ctx.assistantId,
-        query: trimmed,
+      final memInjection = await cancelToken.waitFor(
+        collectChatMemoryInjection(
+          _ctx.ref,
+          assistantId: _ctx.assistantId,
+          query: trimmed,
+        ),
       );
-      final kbInjection = await collectChatKnowledgeInjection(
-        _ctx.ref,
-        baseIds: _ctx.ref.read(mountedKnowledgeBasesProvider),
-        query: trimmed,
+      final kbInjection = await cancelToken.waitFor(
+        collectChatKnowledgeInjection(
+          _ctx.ref,
+          baseIds: _ctx.ref.read(mountedKnowledgeBasesProvider),
+          query: trimmed,
+        ),
       );
       // 世界书: scanned + timer-advanced exactly once for the shared user turn;
       // every sibling gets the same entries (fair comparison, one tick).
-      final worldBook = await _ctx.worldBook.evaluate(
-        contextViews,
-        topicId: topicId,
-        userMessageId: userMessageId,
+      final worldBook = await cancelToken.waitFor(
+        _ctx.worldBook.evaluate(
+          contextViews,
+          topicId: topicId,
+          userMessageId: userMessageId,
+        ),
       );
 
       // 5. Stream every sibling in parallel; each keeps the turn alive
@@ -271,6 +285,7 @@ class MultiModelSendService {
       _ctx.emitTurn(topicId, views, streaming: false);
     }
     unawaited(_ctx.refreshTopicPreview(topicId));
+    if (cancelToken.isCancelled) return;
     unawaited(_ctx.generateTitle(topicId));
     unawaited(_ctx.maybeGenerateSuggestions(topicId, List.of(views)));
     unawaited(_ctx.maybeExtractMemory(topicId));
@@ -293,28 +308,35 @@ class MultiModelSendService {
     required WorldBookTurn worldBook,
   }) async {
     try {
+      final cancelToken = _ctx.ref
+          .read(streamingRegistryProvider.notifier)
+          .turnToken(topicId);
       final effective = sibling.effective;
       final provider = sibling.current.provider;
-      final messages = await _ctx.worldBook.inject(
-        contextViews,
-        worldBook,
-        chatModel: effective,
-        regexRules: regexRules,
-        toolMode: mcp.mode,
+      final messages = await cancelToken.waitFor(
+        _ctx.worldBook.inject(
+          contextViews,
+          worldBook,
+          chatModel: effective,
+          regexRules: regexRules,
+          toolMode: mcp.mode,
+        ),
       );
       final request = LlmChatRequest(
         model: effective,
         system: _ctx.systemFor(
           mcp,
-          await _ctx.buildSystemPromptWith(
-            _ctx.joinInjectionSections(
-              memInjection.section,
-              kbInjection.section,
+          await cancelToken.waitFor(
+            _ctx.buildSystemPromptWith(
+              _ctx.joinInjectionSections(
+                memInjection.section,
+                kbInjection.section,
+              ),
+              modelName: effective.name,
+              modelId: effective.id,
+              providerName: provider.name,
+              worldBook: worldBook,
             ),
-            modelName: effective.name,
-            modelId: effective.id,
-            providerName: provider.name,
-            worldBook: worldBook,
           ),
         ),
         messages: messages,
@@ -401,6 +423,10 @@ class MultiModelSendService {
     required Object error,
     StackTrace? stackTrace,
   }) async {
+    if (error is GenerationCancelled) {
+      await _ctx.persistStopped(views, sibling.assistantView);
+      return;
+    }
     final chatError = _ctx.ref
         .read(chatErrorCaptureProvider)
         .capture(
@@ -541,6 +567,7 @@ class MultiModelSendService {
     String text,
     ComboResolution resolution, {
     List<ComposerAttachment> attachments = const <ComposerAttachment>[],
+    void Function()? onAccepted,
   }) async {
     final snapshot = _ctx.snapshot ?? ChatState.initial();
     final topicId = await _ctx.ensureTopic();
@@ -577,11 +604,6 @@ class MultiModelSendService {
       status: MessageStatus.success,
       blocks: <String>[for (final block in userBlocks) block.id],
     );
-    await _ctx.repo.saveMessage(userMessage);
-    for (final block in userBlocks) {
-      await _ctx.repo.saveMessageBlock(block);
-    }
-
     // 2. Assistant message with a thinking block + main text block.
     final assistantTime = now.add(const Duration(microseconds: 1));
     final assistantMessageId = generateId('msg');
@@ -608,26 +630,32 @@ class MultiModelSendService {
       askId: userMessageId,
       blocks: <String>[thinkingBlockId, mainBlockId],
     );
-    await _ctx.repo.saveMessage(assistantMessage);
-    await _ctx.repo.saveMessageBlock(
-      MessageBlock.thinking(
-        id: thinkingBlockId,
-        messageId: assistantMessageId,
-        status: MessageBlockStatus.streaming,
-        createdAt: assistantTime,
-        content: '',
-      ),
-    );
-    await _ctx.repo.saveMessageBlock(
-      MessageBlock.mainText(
-        id: mainBlockId,
-        messageId: assistantMessageId,
-        status: MessageBlockStatus.streaming,
-        createdAt: assistantTime,
-        content: '',
-      ),
-    );
+    await _ctx.repo.runInTransaction(() async {
+      await _ctx.repo.saveMessage(userMessage);
+      for (final block in userBlocks) {
+        await _ctx.repo.saveMessageBlock(block);
+      }
 
+      await _ctx.repo.saveMessage(assistantMessage);
+      await _ctx.repo.saveMessageBlock(
+        MessageBlock.thinking(
+          id: thinkingBlockId,
+          messageId: assistantMessageId,
+          status: MessageBlockStatus.streaming,
+          createdAt: assistantTime,
+          content: '',
+        ),
+      );
+      await _ctx.repo.saveMessageBlock(
+        MessageBlock.mainText(
+          id: mainBlockId,
+          messageId: assistantMessageId,
+          status: MessageBlockStatus.streaming,
+          createdAt: assistantTime,
+          content: '',
+        ),
+      );
+    });
     final userView = ChatMessageView(
       id: userMessageId,
       role: MessageRole.user,
@@ -647,47 +675,55 @@ class MultiModelSendService {
     var views = [...snapshot.messages, userView, assistantView];
     _ctx.emitTurn(topicId, views, streaming: true);
 
-    // 3. Build messages for the thinking model request.
-    final ctx = _ctx.contextSettings();
-    final contextViews = _ctx.trimViews(
-      _ctx.filterSiblingsForContext(views),
-      ctx.contextCount,
-    );
-    final regexRules = await _ctx.sendingRegexRules();
-    final worldBook = await _ctx.worldBook.evaluate(
-      contextViews,
-      topicId: topicId,
-      userMessageId: userMessageId,
-    );
-    final llmMessages = applyWorldBookMessages([
-      for (final view in contextViews)
-        if (view.role != MessageRole.assistant || view.text.isNotEmpty)
-          LlmMessageSegment(
-            role: view.role,
-            messages: [
-              LlmMessage(
-                role: view.role,
-                content: _ctx.requestContent(view, regexRules: regexRules),
-              ),
-            ],
-          ),
-    ], worldBook);
-
-    final gatewayFactory = _ctx.ref.read(llmGatewayFactoryProvider);
-    final thinkingGateway = gatewayFactory.forModel(thinking.model);
-    final generatingGateway = gatewayFactory.forModel(generating.model);
-
-    final system = _ctx.systemFor(
-      await _ctx.mcpSetup(),
-      await _ctx.buildSystemPrompt(
-        modelName: comboLabel,
-        modelId: comboModel.id,
-        providerName: '模型组合',
-        worldBook: worldBook,
-      ),
-    );
-
+    onAccepted?.call();
+    final registry = _ctx.ref.read(streamingRegistryProvider.notifier);
+    final cancelToken = registry.turnToken(topicId);
+    registry.bindToken(topicId, cancelToken);
     try {
+      // 3. Build messages for the thinking model request.
+      final ctx = _ctx.contextSettings();
+      final contextViews = _ctx.trimViews(
+        _ctx.filterSiblingsForContext(views),
+        ctx.contextCount,
+      );
+      final regexRules = await cancelToken.waitFor(_ctx.sendingRegexRules());
+      final worldBook = await cancelToken.waitFor(
+        _ctx.worldBook.evaluate(
+          contextViews,
+          topicId: topicId,
+          userMessageId: userMessageId,
+        ),
+      );
+      final llmMessages = applyWorldBookMessages([
+        for (final view in contextViews)
+          if (view.role != MessageRole.assistant || view.text.isNotEmpty)
+            LlmMessageSegment(
+              role: view.role,
+              messages: [
+                LlmMessage(
+                  role: view.role,
+                  content: _ctx.requestContent(view, regexRules: regexRules),
+                ),
+              ],
+            ),
+      ], worldBook);
+
+      final gatewayFactory = _ctx.ref.read(llmGatewayFactoryProvider);
+      final thinkingGateway = gatewayFactory.forModel(thinking.model);
+      final generatingGateway = gatewayFactory.forModel(generating.model);
+
+      final system = _ctx.systemFor(
+        await cancelToken.waitFor(_ctx.mcpSetup()),
+        await cancelToken.waitFor(
+          _ctx.buildSystemPrompt(
+            modelName: comboLabel,
+            modelId: comboModel.id,
+            providerName: '模型组合',
+            worldBook: worldBook,
+          ),
+        ),
+      );
+
       final reasoningBuf = StringBuffer();
       final mainBuf = StringBuffer();
 
@@ -695,6 +731,7 @@ class MultiModelSendService {
         resolution: resolution,
         thinkingGateway: thinkingGateway,
         generatingGateway: generatingGateway,
+        cancelToken: cancelToken,
         messages: llmMessages,
         system: system,
         maxTokens: ctx.maxTokens,
@@ -742,6 +779,7 @@ class MultiModelSendService {
         }
       }
 
+      if (cancelToken.isCancelled) throw const GenerationCancelled();
       // 4. Finalize — keep blocks so the bubble stays visible after streaming.
       final finalBlocks = [
         MessageBlock.thinking(
@@ -764,8 +802,6 @@ class MultiModelSendService {
         blocks: finalBlocks,
       );
       views = [...views.take(views.length - 1), assistantView];
-      _ctx.emitTurn(topicId, views, streaming: false);
-
       await _ctx.repo.saveMessageBlock(
         MessageBlock.thinking(
           id: thinkingBlockId,
@@ -788,14 +824,34 @@ class MultiModelSendService {
         assistantMessage.copyWith(status: MessageStatus.success),
       );
     } on Object catch (e) {
+      if (cancelToken.isCancelled) {
+        if (assistantView.text.isEmpty && assistantView.thinking.isEmpty) {
+          await _ctx.persistStopped(views, assistantView);
+        } else {
+          final blocks = assistantView.blocks
+              .map((b) => b.copyWith(status: MessageBlockStatus.success))
+              .toList();
+          _ctx.replace(
+            views,
+            assistantView.copyWith(
+              status: MessageStatus.success,
+              blocks: blocks,
+            ),
+          );
+          await _ctx.persistMessageBlocks(
+            messageId: assistantMessageId,
+            status: MessageStatus.success,
+            blocks: blocks,
+          );
+        }
+        return;
+      }
       final errorText = e is Failure ? e.message : e.toString();
       assistantView = assistantView.copyWith(
         status: MessageStatus.error,
         text: errorText,
       );
       views = [...views.take(views.length - 1), assistantView];
-      _ctx.emitTurn(topicId, views, streaming: false);
-
       await _ctx.repo.saveMessageBlock(
         MessageBlock.mainText(
           id: mainBlockId,
@@ -808,6 +864,9 @@ class MultiModelSendService {
       await _ctx.repo.saveMessage(
         assistantMessage.copyWith(status: MessageStatus.error),
       );
+    } finally {
+      registry.releaseToken(topicId, cancelToken);
+      _ctx.emitTurn(topicId, views, streaming: false);
     }
   }
 

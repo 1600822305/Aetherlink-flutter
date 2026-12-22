@@ -7,13 +7,17 @@ import 'package:aetherlink_flutter/app/di/knowledge_access.dart';
 import 'package:aetherlink_flutter/app/di/memory_access.dart';
 import 'package:aetherlink_flutter/app/di/media_model_access.dart';
 import 'package:aetherlink_flutter/app/di/model_access.dart';
+import 'package:aetherlink_flutter/core/utils/id_generator.dart';
 import 'package:aetherlink_flutter/features/chat/application/combo_executor.dart';
 import 'package:aetherlink_flutter/app/di/model_combo_access.dart';
-import 'package:aetherlink_flutter/app/di/world_book_access.dart' show WorldBookTrigger;
-import 'package:aetherlink_flutter/shared/domain/model_combo.dart';
-import 'package:aetherlink_flutter/core/utils/id_generator.dart';
-import 'package:aetherlink_flutter/features/chat/application/chat_providers.dart';
+import 'package:aetherlink_flutter/app/di/world_book_access.dart'
+    show WorldBookTrigger;
 import 'package:aetherlink_flutter/features/chat/application/input_modes_controller.dart';
+import 'package:aetherlink_flutter/features/chat/application/streaming_registry.dart';
+import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_status.dart';
+import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_cancel_token.dart';
+import 'package:aetherlink_flutter/shared/domain/model_combo.dart';
+import 'package:aetherlink_flutter/features/chat/application/chat_providers.dart';
 import 'package:aetherlink_flutter/features/chat/application/parameter_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_send_hooks.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/interrupted_settlement.dart'
@@ -39,7 +43,6 @@ import 'package:aetherlink_flutter/features/chat/application/mounted_knowledge_b
 import 'package:aetherlink_flutter/features/chat/application/multi_model_mentions_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar_controllers.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
-import 'package:aetherlink_flutter/features/chat/application/streaming_registry.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_executor.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_setup.dart';
@@ -48,7 +51,6 @@ import 'package:aetherlink_flutter/features/chat/domain/entities/message.dart';
 import 'package:aetherlink_flutter/features/chat/domain/message_ordering.dart';
 import 'package:aetherlink_flutter/shared/domain/model_detection/model_checks.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
-import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_status.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_file_reference.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_role.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_status.dart';
@@ -66,7 +68,8 @@ import 'package:aetherlink_flutter/shared/domain/assistant_regex.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/model_provider.dart';
 import 'package:aetherlink_flutter/shared/domain/topic.dart';
-import 'package:aetherlink_flutter/shared/services/mobile_background.dart' show BackgroundTaskOutcome;
+import 'package:aetherlink_flutter/shared/services/mobile_background.dart'
+    show BackgroundTaskOutcome;
 
 part 'chat_controller.g.dart';
 
@@ -402,6 +405,21 @@ class ChatController extends _$ChatController {
     return [for (final s in siblings) s.id];
   }
 
+  // isStreaming 要到首批消息提交后才置位，先同步占住当前话题。
+  final Map<String?, Object> _submissions = {};
+
+  Future<void> _guardTurn(Future<void> Function() submit) async {
+    final id = _topicId;
+    if (_submissions.containsKey(id)) return;
+    final owner = Object();
+    _submissions[id] = owner;
+    try {
+      await submit();
+    } finally {
+      _submissions.removeWhere((_, value) => identical(value, owner));
+    }
+  }
+
   /// Sends [text] as a user message and streams the assistant reply. A
   /// blank message with no [attachments], a missing current model, or an
   /// in-flight stream are no-ops (the composer also disables the button in those
@@ -413,7 +431,15 @@ class ChatController extends _$ChatController {
   Future<void> send(
     String text, {
     List<ComposerAttachment> attachments = const <ComposerAttachment>[],
-  }) async {
+    void Function()? onAccepted,
+  }) => _guardTurn(() => _send(text, attachments, onAccepted));
+
+  Future<void> _send(
+    String text,
+    List<ComposerAttachment> attachments,
+    void Function()? onAccepted,
+  ) async {
+    final originalTopic = _topicId;
     final trimmed = text.trim();
     if (trimmed.isEmpty && attachments.isEmpty) return;
 
@@ -421,11 +447,14 @@ class ChatController extends _$ChatController {
     // 且不受 isStreaming 限制（辩论进行中大部分时间在流式）。
     final interceptor = ref.read(chatSendInterceptorHolderProvider);
     if (interceptor != null && trimmed.isNotEmpty && attachments.isEmpty) {
-      if (await interceptor(trimmed)) return;
+      if (await interceptor(trimmed)) {
+        onAccepted?.call();
+        return;
+      }
     }
 
     await ref.read(inputModeControllerProvider.notifier).hydrated;
-    if (!ref.mounted) return;
+    if (!ref.mounted || originalTopic != _topicId) return;
 
     final snapshot = state.value ?? ChatState.initial();
     if (snapshot.isStreaming) return;
@@ -445,6 +474,7 @@ class ChatController extends _$ChatController {
         trimmed,
         attachments: attachments,
         snapshot: snapshot,
+        onAccepted: onAccepted,
       );
       return;
     }
@@ -453,8 +483,17 @@ class ChatController extends _$ChatController {
     // model, then clear the staged selection (a one-shot, like the web).
     final mentions = ref.read(multiModelMentionsProvider);
     if (mentions.isNotEmpty) {
-      ref.read(multiModelMentionsProvider.notifier).clear();
-      await sendMultiModel(trimmed, mentions, attachments: attachments);
+      await _multiModel.sendMultiModel(
+        trimmed,
+        mentions,
+        attachments: attachments,
+        onAccepted: () {
+          if (identical(ref.read(multiModelMentionsProvider), mentions)) {
+            ref.read(multiModelMentionsProvider.notifier).clear();
+          }
+          onAccepted?.call();
+        },
+      );
       return;
     }
 
@@ -465,19 +504,21 @@ class ChatController extends _$ChatController {
       final resolution = await ref.read(
         resolveComboProvider(activeComboId).future,
       );
+      if (originalTopic != _topicId) return;
       if (resolution != null &&
           resolution.combo.strategy == ModelComboStrategy.sequential) {
         await _multiModel.sendCombo(
           trimmed,
           resolution,
           attachments: attachments,
+          onAccepted: onAccepted,
         );
         return;
       }
     }
 
     final current = await ref.read(appCurrentModelProvider.future);
-    if (current == null) return;
+    if (current == null || originalTopic != _topicId) return;
 
     final topicId = await _ensureTopic();
     final now = DateTime.now();
@@ -511,11 +552,6 @@ class ChatController extends _$ChatController {
       status: MessageStatus.success,
       blocks: <String>[for (final block in userBlocks) block.id],
     );
-    await _repo.saveMessage(userMessage);
-    for (final block in userBlocks) {
-      await _repo.saveMessageBlock(block);
-    }
-
     // 2. Assistant message in streaming state, persisted.
     final assistantTime = now.add(const Duration(microseconds: 1));
     final assistantMessageId = generateId('msg');
@@ -532,17 +568,23 @@ class ChatController extends _$ChatController {
       askId: userMessageId,
       blocks: <String>[assistantBlockId],
     );
-    await _repo.saveMessage(assistantMessage);
-    await _repo.saveMessageBlock(
-      MessageBlock.mainText(
-        id: assistantBlockId,
-        messageId: assistantMessageId,
-        status: MessageBlockStatus.streaming,
-        createdAt: assistantTime,
-        content: '',
-      ),
-    );
+    await _repo.runInTransaction(() async {
+      await _repo.saveMessage(userMessage);
+      for (final block in userBlocks) {
+        await _repo.saveMessageBlock(block);
+      }
 
+      await _repo.saveMessage(assistantMessage);
+      await _repo.saveMessageBlock(
+        MessageBlock.mainText(
+          id: assistantBlockId,
+          messageId: assistantMessageId,
+          status: MessageBlockStatus.streaming,
+          createdAt: assistantTime,
+          content: '',
+        ),
+      );
+    });
     final userView = ChatMessageView(
       id: userMessageId,
       role: MessageRole.user,
@@ -561,50 +603,60 @@ class ChatController extends _$ChatController {
     );
     final views = [...snapshot.messages, userView, assistantView];
     _emitTurn(topicId, views, streaming: true);
+    onAccepted?.call();
 
     // 3. Build the request from the current model + history (the user turn we
     // just added included; the empty assistant placeholder excluded).
     // 请求准备阶段（MCP 配置 / 正则 / 世界书 / 记忆与知识库注入 / 系统提示词）抛
     // 异常时兜底：上面已经把话题标成「生成中」，不处理的话它会一直停在生成中。
     var streamStarted = false;
+    final cancelToken = _registry.turnToken(topicId);
     try {
-      final mcp = await _mcpSetup();
+      final mcp = await cancelToken.waitFor(_mcpSetup());
       final ctx = _contextSettings();
       final params = _parameterFields();
       final contextViews = _trimViews(
         _filterSiblingsForContext(views),
         ctx.contextCount,
       );
-      final regexRules = await _sendingRegexRules();
-      final worldBook = await _worldBookRequest.build(
-        contextViews,
-        topicId: topicId,
-        userMessageId: userMessageId,
-        chatModel: effective,
-        regexRules: regexRules,
-        toolMode: mcp.mode,
+      final regexRules = await cancelToken.waitFor(_sendingRegexRules());
+      final worldBook = await cancelToken.waitFor(
+        _worldBookRequest.build(
+          contextViews,
+          topicId: topicId,
+          userMessageId: userMessageId,
+          chatModel: effective,
+          regexRules: regexRules,
+          toolMode: mcp.mode,
+        ),
       );
       final messages = worldBook.messages;
-      final memInjection = await collectChatMemoryInjection(
-        ref,
-        assistantId: _assistantId,
-        query: trimmed,
+      final memInjection = await cancelToken.waitFor(
+        collectChatMemoryInjection(
+          ref,
+          assistantId: _assistantId,
+          query: trimmed,
+        ),
       );
-      final kbInjection = await collectChatKnowledgeInjection(
-        ref,
-        baseIds: ref.read(mountedKnowledgeBasesProvider),
-        query: trimmed,
+      final kbInjection = await cancelToken.waitFor(
+        collectChatKnowledgeInjection(
+          ref,
+          baseIds: ref.read(mountedKnowledgeBasesProvider),
+          query: trimmed,
+        ),
       );
       final request = LlmChatRequest(
         model: effective,
         system: _systemFor(
           mcp,
-          await _buildSystemPromptWith(
-            _joinInjectionSections(memInjection.section, kbInjection.section),
-            modelName: effective.name,
-            modelId: effective.id,
-            providerName: current.provider.name,
-            worldBook: worldBook.turn,
+          await cancelToken.waitFor(
+            _buildSystemPromptWith(
+              _joinInjectionSections(memInjection.section, kbInjection.section),
+              modelName: effective.name,
+              modelId: effective.id,
+              providerName: current.provider.name,
+              worldBook: worldBook.turn,
+            ),
           ),
         ),
         messages: messages,
@@ -738,7 +790,10 @@ class ChatController extends _$ChatController {
     ];
   }
 
-  Future<void> regenerate(String messageId, {CurrentModel? withModel}) async {
+  Future<void> regenerate(String messageId, {CurrentModel? withModel}) =>
+      _guardTurn(() => _regenerate(messageId, withModel: withModel));
+
+  Future<void> _regenerate(String messageId, {CurrentModel? withModel}) async {
     final snapshot = state.value;
     if (snapshot == null || snapshot.isStreaming) return;
     // Same ordering as [send]: a no-op call must not clear the truncation mark.
@@ -753,6 +808,11 @@ class ChatController extends _$ChatController {
     // 媒体生成结果（IMAGE/VIDEO 块）的重新生成不走 LLM，而是按媒体槽位
     // 重跑生成链路 —— 否则一条生图结果会被「重新生成」成一段文字回复。
     final targetBlocks = await _repo.getMessageBlocksByMessageId(messageId);
+    final stoppedMode = targetBlocks
+        .whereType<MainTextBlock>()
+        .where((b) => b.metadata?['generationStopped'] == true)
+        .firstOrNull
+        ?.metadata?['mediaMode'];
     final mediaMode = targetBlocks.any((b) => b is ImageBlock)
         ? InputMode.image
         : targetBlocks.any((b) => b is VideoBlock)
@@ -761,7 +821,12 @@ class ChatController extends _$ChatController {
             (b) => b is FileBlock && b.mimeType.startsWith('audio/'),
           )
         ? InputMode.audio
-        : null;
+        : switch (stoppedMode) {
+            'image' => InputMode.image,
+            'video' => InputMode.video,
+            'audio' => InputMode.audio,
+            _ => null,
+          };
     final withModelIsMedia =
         withModel != null &&
         (isGenerateImageModel(withModel.model) ||
@@ -780,8 +845,7 @@ class ChatController extends _$ChatController {
       // 换模型重新生成选了媒体模型：种类一致时写入槽位后重跑。种类不一致
       // （比如给图片回复选了视频模型）忽略该 override —— 消息内容种类
       // 不变，写错槽位会让槽位解析直接失败。
-      final withModelKind =
-          withModelIsMedia ? modeFor(withModel.model) : null;
+      final withModelKind = withModelIsMedia ? modeFor(withModel.model) : null;
       if (withModelIsMedia && withModelKind == mode) {
         final ctrl = ref.read(mediaModelControllerProvider.notifier);
         switch (mode) {
@@ -877,8 +941,9 @@ class ChatController extends _$ChatController {
     // 请求准备阶段（MCP 配置 / 正则 / 世界书 / 记忆与知识库注入 / 系统提示词）抛
     // 异常时兜底：上面已经把话题标成「生成中」，不处理的话它会一直停在生成中。
     var streamStarted = false;
+    final cancelToken = _registry.turnToken(target.topicId);
     try {
-      final mcp = await _mcpSetup();
+      final mcp = await cancelToken.waitFor(_mcpSetup());
       final ctx = _contextSettings();
       final params = _parameterFields();
       final contextViews = _trimViews(
@@ -890,27 +955,32 @@ class ChatController extends _$ChatController {
         ),
         ctx.contextCount,
       );
-      final regexRules = await _sendingRegexRules();
-      final worldBook = await _worldBookRequest.build(
-        contextViews,
-        topicId: target.topicId,
-        userMessageId: target.askId ??
-            WorldBookRequestBuilder.ownerUserId(views.sublist(0, index)),
-        chatModel: effective,
-        regexRules: regexRules,
-        toolMode: mcp.mode,
-        trigger: WorldBookTrigger.regenerate,
+      final regexRules = await cancelToken.waitFor(_sendingRegexRules());
+      final worldBook = await cancelToken.waitFor(
+        _worldBookRequest.build(
+          contextViews,
+          topicId: target.topicId,
+          userMessageId:
+              target.askId ??
+              WorldBookRequestBuilder.ownerUserId(views.sublist(0, index)),
+          chatModel: effective,
+          regexRules: regexRules,
+          toolMode: mcp.mode,
+          trigger: WorldBookTrigger.regenerate,
+        ),
       );
       final messages = worldBook.messages;
       final request = LlmChatRequest(
         model: effective,
         system: _systemFor(
           mcp,
-          await _buildSystemPrompt(
-            modelName: effective.name,
-            modelId: effective.id,
-            providerName: current.provider.name,
-            worldBook: worldBook.turn,
+          await cancelToken.waitFor(
+            _buildSystemPrompt(
+              modelName: effective.name,
+              modelId: effective.id,
+              providerName: current.provider.name,
+              worldBook: worldBook.turn,
+            ),
           ),
         ),
         messages: messages,
@@ -997,8 +1067,7 @@ class ChatController extends _$ChatController {
     String? fallbackPrompt;
     for (final block in targetBlocks) {
       if (block is ToolBlock && block.toolName == toolName) {
-        final prompt =
-            (block.arguments?['prompt'] as String?)?.trim() ?? '';
+        final prompt = (block.arguments?['prompt'] as String?)?.trim() ?? '';
         if (prompt.isEmpty) continue;
         if (block.status == MessageBlockStatus.success) return prompt;
         fallbackPrompt ??= prompt;
@@ -1037,7 +1106,9 @@ class ChatController extends _$ChatController {
   /// far. A no-op while a reply is streaming, when the conversation has not
   /// loaded, when no model is selected, or when [messageId] is not a loaded user
   /// message.
-  Future<void> resend(String messageId) async {
+  Future<void> resend(String messageId) => _guardTurn(() => _resend(messageId));
+
+  Future<void> _resend(String messageId) async {
     final snapshot = state.value;
     if (snapshot == null || snapshot.isStreaming) return;
 
@@ -1050,7 +1121,7 @@ class ChatController extends _$ChatController {
     // Reuse 重新生成 when this user message already has a reply.
     final replyId = await _findAssistantReplyId(userMessage, snapshot.messages);
     if (replyId != null) {
-      await regenerate(replyId);
+      await _regenerate(replyId);
       return;
     }
 
@@ -1096,33 +1167,38 @@ class ChatController extends _$ChatController {
     // 请求准备阶段（MCP 配置 / 正则 / 世界书 / 记忆与知识库注入 / 系统提示词）抛
     // 异常时兜底：上面已经把话题标成「生成中」，不处理的话它会一直停在生成中。
     var streamStarted = false;
+    final cancelToken = _registry.turnToken(userMessage.topicId);
     try {
-      final mcp = await _mcpSetup();
+      final mcp = await cancelToken.waitFor(_mcpSetup());
       final ctx = _contextSettings();
       final params = _parameterFields();
       final contextViews = _trimViews(
         _filterSiblingsForContext(snapshot.messages),
         ctx.contextCount,
       );
-      final regexRules = await _sendingRegexRules();
-      final worldBook = await _worldBookRequest.build(
-        contextViews,
-        topicId: userMessage.topicId,
-        userMessageId: messageId,
-        chatModel: effective,
-        regexRules: regexRules,
-        toolMode: mcp.mode,
+      final regexRules = await cancelToken.waitFor(_sendingRegexRules());
+      final worldBook = await cancelToken.waitFor(
+        _worldBookRequest.build(
+          contextViews,
+          topicId: userMessage.topicId,
+          userMessageId: messageId,
+          chatModel: effective,
+          regexRules: regexRules,
+          toolMode: mcp.mode,
+        ),
       );
       final messages = worldBook.messages;
       final request = LlmChatRequest(
         model: effective,
         system: _systemFor(
           mcp,
-          await _buildSystemPrompt(
-            modelName: effective.name,
-            modelId: effective.id,
-            providerName: current.provider.name,
-            worldBook: worldBook.turn,
+          await cancelToken.waitFor(
+            _buildSystemPrompt(
+              modelName: effective.name,
+              modelId: effective.id,
+              providerName: current.provider.name,
+              worldBook: worldBook.turn,
+            ),
           ),
         ),
         messages: messages,
@@ -1199,7 +1275,10 @@ class ChatController extends _$ChatController {
   /// an assistant message, and streams a new completion that picks up from
   /// where the model was cut off. The new content is appended to the existing
   /// blocks (not replacing them).
-  Future<void> continueGenerating(String messageId) async {
+  Future<void> continueGenerating(String messageId) =>
+      _guardTurn(() => _continueGenerating(messageId));
+
+  Future<void> _continueGenerating(String messageId) async {
     final snapshot = state.value;
     if (snapshot == null || snapshot.isStreaming) return;
 
@@ -1245,7 +1324,8 @@ class ChatController extends _$ChatController {
     final worldBook = await _worldBookRequest.evaluate(
       [...history, views[msgIndex]],
       topicId: message.topicId,
-      userMessageId: message.askId ?? WorldBookRequestBuilder.ownerUserId(history),
+      userMessageId:
+          message.askId ?? WorldBookRequestBuilder.ownerUserId(history),
       trigger: WorldBookTrigger.continueGeneration,
     );
     final messages = [
@@ -1278,7 +1358,12 @@ class ChatController extends _$ChatController {
       await _repo.getMessageBlocksByMessageId(messageId),
     );
 
-    // Update the message status to streaming.
+    final systemPrompt = await _buildSystemPrompt(
+      modelName: effective.name,
+      modelId: effective.id,
+      providerName: current.provider.name,
+      worldBook: worldBook,
+    );
     await _repo.saveMessage(
       message.copyWith(status: MessageStatus.streaming, updatedAt: now),
     );
@@ -1297,17 +1382,7 @@ class ChatController extends _$ChatController {
     await _streamInto(
       request: LlmChatRequest(
         model: effective,
-        // Continue used to send no system prompt at all (skills / memory /
-        // 世界书 were silently dropped); assemble it like regenerate does.
-        system: _systemFor(
-          mcp,
-          await _buildSystemPrompt(
-            modelName: effective.name,
-            modelId: effective.id,
-            providerName: current.provider.name,
-            worldBook: worldBook,
-          ),
-        ),
+        system: _systemFor(mcp, systemPrompt),
         messages: messages,
         maxTokens: ctx.maxTokens,
         temperature: params.temperature,
@@ -1809,6 +1884,11 @@ class ChatController extends _$ChatController {
         updatedAt: now,
       ),
     );
+    if (_topicId != null && _topicId != topicId) {
+      throw StateError('话题已切换，请重新发送');
+    }
+    final owner = _submissions.remove(null);
+    if (owner != null) _submissions[topicId] = owner;
     _topicId = topicId;
     return topicId;
   }
@@ -1844,6 +1924,15 @@ class ChatController extends _$ChatController {
     required CurrentModel current,
     required Model effective,
   }) async {
+    if (error is GenerationCancelled ||
+        _registry.turnToken(topicId).isCancelled) {
+      try {
+        await _modeContext.persistStopped(views, assistantView);
+      } finally {
+        _emitTurn(topicId, views, streaming: false);
+      }
+      return;
+    }
     final chatError = ref
         .read(chatErrorCaptureProvider)
         .capture(
@@ -1909,7 +1998,9 @@ class ChatController extends _$ChatController {
     String text,
     List<CurrentModel> models, {
     List<ComposerAttachment> attachments = const <ComposerAttachment>[],
-  }) => _multiModel.sendMultiModel(text, models, attachments: attachments);
+  }) => _guardTurn(
+    () => _multiModel.sendMultiModel(text, models, attachments: attachments),
+  );
 
   /// 选中多模型组里的一条 sibling；见 [MultiModelSendService.selectSibling]。
   Future<void> selectSibling(String messageId) =>

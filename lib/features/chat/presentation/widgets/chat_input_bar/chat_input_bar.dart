@@ -203,19 +203,42 @@ class _ChatInputBarState extends ConsumerState<ChatInputBar> {
     super.dispose();
   }
 
-  void _send() {
+  Object? _pending;
+
+  Future<void> _send() async {
+    if (_pending != null) return;
     final text = _controller.text;
     final attachments = ref.read(composerAttachmentsProvider);
     if (text.trim().isEmpty && attachments.isEmpty) return;
-    // Dismiss keyboard before sending (original: smartHandleSubmit →
-    // hideKeyboard() → activeElement.blur()).
+    final request = Object();
+    setState(() => _pending = request);
     _focusNode.unfocus();
-    _controller.clear();
-    ref.read(composerAttachmentsProvider.notifier).clear();
-    setState(() => _hasText = false);
-    ref
-        .read(chatControllerProvider.notifier)
-        .send(text, attachments: attachments);
+    try {
+      await ref
+          .read(chatControllerProvider.notifier)
+          .send(
+            text,
+            attachments: attachments,
+            onAccepted: () {
+              if (!mounted || _pending != request) return;
+              if (_controller.text == text) _controller.clear();
+              final staged = ref.read(composerAttachmentsProvider.notifier);
+              for (final attachment in attachments) {
+                staged.removeById(attachment.id);
+              }
+              setState(() => _pending = null);
+            },
+          );
+    } on Object {
+      if (mounted) {
+        AppToast.error(
+          context,
+          _pending == request ? '发送失败，已保留输入内容' : '回复处理失败，请重试',
+        );
+      }
+    } finally {
+      if (mounted && _pending == request) setState(() => _pending = null);
+    }
   }
 
   /// Paste interceptor (port of `LongTextPasteService.handleTextPaste`): when
@@ -347,13 +370,17 @@ class _ChatInputBarState extends ConsumerState<ChatInputBar> {
           );
     // A lone pasted-as-file attachment (no typed text) can still be sent.
     final canSend =
-        modelReady && (_hasText || attachments.isNotEmpty) && !isStreaming;
+        _pending == null &&
+        modelReady &&
+        (_hasText || attachments.isNotEmpty) &&
+        !isStreaming;
     _canSend = canSend;
 
     final composer = InputBoxComposer(
       settings: settings,
       controller: _controller,
       focusNode: _focusNode,
+      readOnly: _pending != null,
       sendWithEnter: behavior.sendWithEnter,
       enterAsNewline: behavior.mobileInputMethodEnterAsNewline,
       canSend: canSend,

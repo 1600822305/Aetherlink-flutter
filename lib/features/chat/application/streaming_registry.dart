@@ -48,6 +48,12 @@ class StreamingRegistry extends _$StreamingRegistry {
   final Map<String, List<LlmCancelToken>> _tokens =
       <String, List<LlmCancelToken>>{};
 
+  // 从占位消息出现到整轮结束共享，覆盖尚未绑定 HTTP 请求的准备阶段。
+  final Map<String, LlmCancelToken> _turns = {};
+
+  LlmCancelToken turnToken(String topicId) =>
+      _turns.putIfAbsent(topicId, LlmCancelToken.new);
+
   /// Worst outcome reported by the topic's streams, reported to the background
   /// runtime once the whole turn ends.
   final Map<String, BackgroundTaskOutcome> _outcomes =
@@ -76,6 +82,7 @@ class StreamingRegistry extends _$StreamingRegistry {
   void finish(String topicId) {
     if (_tokens[topicId]?.isNotEmpty ?? false) return;
     _tokens.remove(topicId);
+    _turns.remove(topicId);
     final outcome = _outcomes.remove(topicId);
     unawaited(
       MobileBackgroundCoordinator.instance.finish(
@@ -94,6 +101,7 @@ class StreamingRegistry extends _$StreamingRegistry {
   /// first bind registers the topic with the background runtime, so the
   /// request keeps running before the first chunk arrives too.
   void bindToken(String topicId, LlmCancelToken token) {
+    if (_turns[topicId]?.isCancelled ?? false) token.cancel();
     (_tokens[topicId] ??= <LlmCancelToken>[]).add(token);
     unawaited(
       MobileBackgroundCoordinator.instance.start(
@@ -133,6 +141,10 @@ class StreamingRegistry extends _$StreamingRegistry {
 
   /// Aborts every in-flight request on [topicId] (all parallel siblings).
   void cancel(String topicId) {
+    if (state.isStreaming(topicId)) {
+      turnToken(topicId).cancel();
+      reportOutcome(topicId, BackgroundTaskOutcome.cancelled);
+    }
     final tokens = _tokens[topicId];
     if (tokens == null) return;
     for (final token in tokens) {

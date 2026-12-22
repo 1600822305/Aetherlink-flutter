@@ -1,3 +1,5 @@
+import 'package:aetherlink_flutter/core/utils/id_generator.dart';
+import 'package:aetherlink_flutter/features/chat/application/input_modes_controller.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:aetherlink_flutter/app/di/knowledge_access.dart';
@@ -9,6 +11,7 @@ import 'package:aetherlink_flutter/features/chat/application/mcp_tools_controlle
 import 'package:aetherlink_flutter/features/chat/application/send/world_book_request_builder.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/composer_attachment.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
+import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_status.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_status.dart';
 import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_chat_request.dart';
 import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_message.dart';
@@ -174,6 +177,40 @@ class ChatModeContext {
     required ComposerAttachment attachment,
   })
   attachmentBlock;
+
+  Future<void> persistStopped(
+    List<ChatMessageView> views,
+    ChatMessageView assistant, {
+    InputMode? mediaMode,
+  }) async {
+    const text = '已停止生成';
+    final blocks = [
+      MessageBlock.mainText(
+        id: generateId('block'),
+        messageId: assistant.id,
+        status: MessageBlockStatus.success,
+        createdAt: assistant.createdAt ?? DateTime.now(),
+        content: text,
+        metadata: {
+          'generationStopped': true,
+          if (mediaMode != null) 'mediaMode': mediaMode.name,
+        },
+      ),
+    ];
+    replace(
+      views,
+      assistant.copyWith(
+        status: MessageStatus.success,
+        text: '',
+        blocks: blocks,
+      ),
+    );
+    await persistMessageBlocks(
+      messageId: assistant.id,
+      status: MessageStatus.success,
+      blocks: blocks,
+    );
+  }
 
   final StreamIntoFn streamInto;
   final Future<void> Function({

@@ -189,6 +189,21 @@ class AgentDao extends DatabaseAccessor<AppDatabase> with _$AgentDaoMixin {
     ];
   }
 
+  Future<AgentEvent?> getEventById(String taskId, String id) async {
+    final row =
+        await (select(agentEventRows)
+              ..where((e) => e.taskId.equals(taskId) & e.id.equals(id)))
+            .getSingleOrNull();
+    if (row == null) return null;
+    return decodeAgentEvent(
+      id: row.id,
+      seq: row.seq,
+      at: DateTime.fromMillisecondsSinceEpoch(row.createdAt),
+      kind: row.kind,
+      payloadJson: row.payloadJson,
+    );
+  }
+
   /// 话题内当前最大 seq（无事件时 0），新事件从这里续增。
   Future<int> maxSeq(String taskId) async {
     final expr = agentEventRows.seq.max();
