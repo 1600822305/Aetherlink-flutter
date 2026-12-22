@@ -27,6 +27,7 @@ class ReadFileRangeResult {
     required this.startLine,
     required this.endLine,
     required this.rangeHash,
+    this.contentHash,
   });
 
   final String content;
@@ -35,6 +36,7 @@ class ReadFileRangeResult {
   final int startLine;
   final int endLine;
   final String rangeHash;
+  final String? contentHash;
 
   factory ReadFileRangeResult.fromMap(Map<Object?, Object?> map) =>
       ReadFileRangeResult(
@@ -43,6 +45,7 @@ class ReadFileRangeResult {
         startLine: (map['startLine'] as num?)?.toInt() ?? 0,
         endLine: (map['endLine'] as num?)?.toInt() ?? 0,
         rangeHash: (map['rangeHash'] as String?) ?? '',
+        contentHash: map['contentHash'] as String?,
       );
 }
 

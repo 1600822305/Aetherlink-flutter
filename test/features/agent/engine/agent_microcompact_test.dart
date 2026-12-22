@@ -256,6 +256,26 @@ void main() {
   });
 
   group('buildContextView', () {
+    test('近期文件并发读取也受总预算约束，完整保留最新页和原始事件', () {
+      final events = <AgentEvent>[
+        _tool(1, name: 'list_files', detailChars: 17000),
+        _tool(2, name: 'search_files', detailChars: 17000),
+        _tool(3, name: 'read_file', detailChars: 45000),
+      ];
+      for (final enabled in [true, false]) {
+        final view = buildContextView(events, microCompactEnabled: enabled);
+        final details = view.whereType<ToolCallEvent>().map(
+          (e) => e.resultDetail!,
+        );
+        expect(
+          details.join().length,
+          lessThanOrEqualTo(kToolResultBudgetChars),
+        );
+        expect(details.last, 'x' * 45000);
+        expect((events.first as ToolCallEvent).resultDetail, 'x' * 17000);
+      }
+    });
+
     test('去重 → microcompact → 预算摘录串联生效且确定性', () {
       final entries = <AgentEvent>[
         _user(0, 'go'),

@@ -23,6 +23,7 @@ import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_tools.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/read/file_read_delivery.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/knowledge/knowledge_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/pptx/pptx_tools.dart';
@@ -70,6 +71,7 @@ class ChatToolExecutor {
     Future<void>? cancelSignal,
     bool Function()? isCanceled,
     ToolInvocation? invocation,
+    FileReadDelivery? fileReads,
     void Function(String chunk)? onOutput,
   }) async {
     switch (route) {
@@ -81,6 +83,8 @@ class ChatToolExecutor {
           route.toolName,
           args,
           sessionKey: _sessionKey,
+          delivery: fileReads,
+          isCanceled: isCanceled,
         );
       case BuiltinToolRoute(:final serverName, :final env):
         return await runBuiltinTool(

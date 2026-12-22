@@ -120,6 +120,7 @@ class ReadHandlers(private val repo: DocumentRepository) {
             "startLine" to slice.startLine,
             "endLine" to slice.endLine,
             "rangeHash" to LineText.sha256Hex(slice.content.toByteArray(Charsets.UTF_8)),
+            "contentHash" to LineText.sha256Hex(text.toByteArray(Charsets.UTF_8)),
         )
     }
 

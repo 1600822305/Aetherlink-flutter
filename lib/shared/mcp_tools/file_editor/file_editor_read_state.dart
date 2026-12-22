@@ -1,19 +1,6 @@
-// Session-scoped read-state registry for the `@aether/file-editor` tools —
-// the port of Claude Code's `readFileState`.
-//
-// Records, per (session, resolved path), the file metadata (mtime + size) and
-// the requested range of the last successful `read_file`. Two consumers:
-//
-// - `read_file` 去重：同会话、同路径、同范围且文件未变化（mtime + size 均相同）
-//   的重复读取返回一个轻量「文件未变化」存根，不重发全文，省上下文 token；
-// - `edit`/`write` 陈旧检测：本会话读过的文件若在读取后被外部修改
-//   （mtime 变化），拒绝基于过期认知的改动，要求先重读。
-//
-// 会话键取聊天话题 / 智能体任务 ID；未知来源用空串共享一个兜底会话。
-// mtime 在部分后端（如 SAF）精度有限，所以去重同时要求 size 相同，
-// mtime 为 0（后端不提供）时两种机制都直接跳过。
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_io_queue.dart';
 
 /// What a session knows about a file from its last `read_file`.
 class FileReadRecord {
@@ -25,24 +12,68 @@ class FileReadRecord {
     this.withLineNumbers = true,
     this.dedupEligible = true,
     this.contentHash,
+    this.totalLines,
+    this.coverage = const [],
+    this.rangeHash,
+    this.guardEndLine,
   });
 
   final int mtime;
   final int size;
 
-  /// The requested range of the recorded read (null = whole file).
+  /// 实际交付的行范围。整文件写入后仅保存新版本，供后续 edit 校验。
   final int? startLine;
   final int? endLine;
   final bool withLineNumbers;
 
-  /// sha256 of the full content this session last saw for the file（整文件
-  /// 读取或本会话写入时记录；范围读取为 null）。陈旧检测在 mtime 变化时用它
-  /// 做内容比对兜底——云同步/杀软等只动 mtime 不动内容的场景不误拦。
   final String? contentHash;
+  final int? totalLines;
+  final List<({int start, int end})> coverage;
+  final String? rangeHash;
+  final int? guardEndLine;
 
-  /// Whether this record represents only a partial view of the file
-  /// (a range read rather than the whole content).
-  bool get isPartialView => startLine != null || endLine != null;
+  bool get isPartialView {
+    if (totalLines == null) return startLine != null || endLine != null;
+    if (contentHash == null) return true;
+    if (totalLines == 0) return false;
+    return coverage.length != 1 ||
+        coverage.single.start != 1 ||
+        coverage.single.end != totalLines;
+  }
+
+  // 只有完整内容摘要相同，才可以把不同批次、不同顺序的行范围合并。
+  FileReadRecord merge(FileReadRecord? previous) {
+    if (previous == null ||
+        contentHash == null ||
+        contentHash != previous.contentHash ||
+        totalLines == null ||
+        totalLines != previous.totalLines ||
+        previous.coverage.isEmpty) {
+      return this;
+    }
+    final sorted = [...previous.coverage, ...coverage]
+      ..sort((a, b) => a.start.compareTo(b.start));
+    final merged = <({int start, int end})>[];
+    for (final part in sorted) {
+      if (merged.isEmpty || merged.last.end + 1 < part.start) {
+        merged.add(part);
+      } else if (part.end > merged.last.end) {
+        merged.last = (start: merged.last.start, end: part.end);
+      }
+    }
+    return FileReadRecord(
+      mtime: mtime,
+      size: size,
+      startLine: startLine,
+      endLine: endLine,
+      withLineNumbers: withLineNumbers,
+      contentHash: contentHash,
+      totalLines: totalLines,
+      coverage: merged,
+      dedupEligible: dedupEligible,
+      rangeHash: rangeHash,
+    );
+  }
 
   /// False after this session itself wrote the file: the mtime is fresh (so
   /// the staleness guard stays quiet) but the previously-returned content is
@@ -74,25 +105,44 @@ bool isDuplicateRead(
 /// session last read it (an external edit — user, formatter, another agent).
 /// Files never read this session are not blocked here — the read-first
 /// guard in the write handlers covers that case with a clearer error.
-///
-/// [currentContentHash]（当前磁盘内容的 sha256，可选）提供内容比对兜底：
-/// mtime 变了但内容 hash 与记录一致时不算陈旧（云同步/杀软只碰 mtime）。
 bool isStaleForEdit(
   FileReadRecord? record, {
   required int mtime,
   String? currentContentHash,
-}) =>
-    record != null &&
-    record.mtime != 0 &&
-    mtime != 0 &&
-    record.mtime != mtime &&
-    (record.contentHash == null ||
-        currentContentHash == null ||
-        record.contentHash != currentContentHash);
+  int? currentSize,
+}) {
+  if (record == null) return false;
+  if (record.contentHash != null && currentContentHash != null) {
+    return record.contentHash != currentContentHash;
+  }
+  return (currentSize != null && currentSize != record.size) ||
+      (record.mtime != 0 && mtime != 0 && record.mtime != mtime);
+}
 
 /// In-memory, app-lifetime store of [FileReadRecord]s, LRU-capped per session
 /// and across sessions so long-running apps can't grow it unboundedly.
 class FileReadStateStore {
+  final reads = FileIoQueue(4);
+  // 同一后端的改名、删除目录与子文件编辑可能重叠，按后端串行，
+  // 避免远端阻塞其他主机或本地文件。
+  final _mutations = Expando<FileIoQueue>();
+  FileIoQueue mutationsFor(Object backend) =>
+      _mutations[backend] ??= FileIoQueue(1);
+
+  // 不同 SSH 主机可能使用同一个绝对路径，不能共用读取凭证。
+  final _backendIds = Expando<int>();
+  int _nextBackendId = 0;
+  String keyFor(Object backend, String path) =>
+      '${_backendIds[backend] ??= _nextBackendId++}:$path';
+
+  void forget(String session, String key) => _sessions[session]?.remove(key);
+
+  void invalidate(String key) {
+    for (final files in _sessions.values) {
+      files.removeWhere((path, _) => path == key || path.startsWith('$key/'));
+    }
+  }
+
   static const int kMaxPathsPerSession = 500;
   static const int kMaxSessions = 64;
 
@@ -129,14 +179,17 @@ class FileReadStateStore {
     String? contentHash,
   }) {
     final existing = lookup(session, path);
+    invalidate(path);
     record(
       session,
       path,
       FileReadRecord(
         mtime: mtime,
         size: size,
-        startLine: existing?.startLine,
-        endLine: existing?.endLine,
+        startLine: existing?.isPartialView == true
+            ? existing!.startLine ?? 1
+            : null,
+        endLine: existing?.isPartialView == true ? existing!.endLine : null,
         withLineNumbers: existing?.withLineNumbers ?? true,
         dedupEligible: false,
         contentHash: contentHash ?? existing?.contentHash,
@@ -147,5 +200,6 @@ class FileReadStateStore {
 
 /// App-lifetime singleton store (state must survive provider rebuilds within
 /// a chat turn, so this is intentionally not auto-disposed).
-final fileReadStateProvider =
-    Provider<FileReadStateStore>((_) => FileReadStateStore());
+final fileReadStateProvider = Provider<FileReadStateStore>(
+  (_) => FileReadStateStore(),
+);

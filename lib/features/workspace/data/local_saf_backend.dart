@@ -137,6 +137,7 @@ class LocalSafBackend extends WorkspaceBackend {
       startLine: r.startLine,
       endLine: r.endLine,
       rangeHash: r.rangeHash,
+      contentHash: r.contentHash,
     );
   }
 

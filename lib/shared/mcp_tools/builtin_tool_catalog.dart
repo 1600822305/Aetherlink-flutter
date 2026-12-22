@@ -971,7 +971,7 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
       name: 'list_files',
       description:
           '列出目录内容。两种寻址方式二选一：传 workspace（可配 sub_path）从工作区入口列出；'
-          '或传 path（已知目录的不透明句柄，来自之前的列表结果）。支持浅层或递归。',
+          '或传 path。output_mode=tree 返回目录树，默认递归。按 nextOffset 续查。',
       inputSchema: {
         'type': 'object',
         'properties': {
@@ -990,7 +990,7 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
           },
           'recursive': {
             'type': 'boolean',
-            'description': '是否递归列出所有子目录，默认 false',
+            'description': '是否递归，list 默认 false，tree 默认 true',
           },
           'max_depth': {
             'type': 'number',
@@ -1001,6 +1001,27 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
             'description':
                 '文件名 glob 过滤（可选，支持 * 和 ?），如 "*.dart"。'
                 '设置后只返回名称匹配的文件（目录不进结果，递归时仍会下探）',
+          },
+          'output_mode': {
+            'type': 'string',
+            'enum': ['list', 'tree'],
+            'description': '默认 list 返回文件条目，tree 返回精简目录树',
+          },
+          'ignore_dirs': {
+            'type': 'array',
+            'items': {'type': 'string'},
+            'description': '额外忽略的目录名（精确名称，任意层级）',
+          },
+          'offset': {
+            'type': 'integer',
+            'minimum': 0,
+            'description': '接上次 nextOffset 继续',
+          },
+          'max_results': {
+            'type': 'integer',
+            'minimum': 1,
+            'maximum': 1000,
+            'description': '每页条目数，默认 200',
           },
           'sort': {
             'type': 'string',
@@ -1015,13 +1036,10 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
     McpToolDefinition(
       name: 'read_file',
       description:
-          '读取文件内容。支持单文件(path)或批量(files 数组)读取。大文件建议指定行范围（1-based，含端点）：'
-          'start_line/end_line 可单独使用——只给 start_line 表示读到文件末尾，只给 end_line 表示从第 1 行开始。'
-          '超长行会被截断、超大文件会拒绝整读并提示改用行范围分段读取；'
-          '同一文件同一范围的重复读取，若文件未变化会返回 unchanged=true 存根（内容以早前结果为准）；'
-          '批量读取有总量上限，超出后剩余文件会被标记 skipped，需分批调用。'
-          '返回内容默认每行带「N | 」行号前缀（仅供定位，不是文件内容）；'
-          '需要原始文本时传 line_numbers=false。',
+          '读取单文件 path，或用 files 数组并发读取 1–20 个文件（结果按输入顺序）。'
+          '每项可传 start_line/end_line（从 1 开始，含端点）。单页最多 500 行、'
+          '2 万字符，批量共享 6 万字符。按实际返回的行号续读，超长行截断会标记。'
+          '行号前缀不属于原文，需要原文传 line_numbers=false。遇到 unchanged 可强制刷新。',
       inputSchema: {
         'type': 'object',
         'properties': {
@@ -1029,21 +1047,30 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
             'type': 'string',
             'description': '单个文件路径（与 files 二选一）；相对路径按工作区根目录解析',
           },
+          'force_refresh': {
+            'type': 'boolean',
+            'description': '强制返回当前内容，跳过读取去重',
+          },
           'files': {
             'type': 'array',
+            'minItems': 1,
+            'maxItems': 20,
             'items': {
               'type': 'object',
+              'required': ['path'],
               'properties': {
                 'path': {
                   'type': 'string',
                   'description': '文件路径（相对路径按工作区根目录解析）',
                 },
                 'start_line': {
-                  'type': 'number',
+                  'type': 'integer',
+                  'minimum': 1,
                   'description': '起始行号 (1-based)',
                 },
                 'end_line': {
-                  'type': 'number',
+                  'type': 'integer',
+                  'minimum': 1,
                   'description': '结束行号 (1-based, 包含)',
                 },
               },
@@ -1051,12 +1078,14 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
             'description': '批量读取的文件列表（与 path 二选一）',
           },
           'start_line': {
-            'type': 'number',
+            'type': 'integer',
+            'minimum': 1,
             'description': '起始行号 (1-based)，可选。省略则从第 1 行开始',
           },
           'end_line': {
-            'type': 'number',
-            'description': '结束行号 (1-based, 包含)，可选。省略则读到文件末尾。给出任一端点即按范围读取',
+            'type': 'integer',
+            'minimum': 1,
+            'description': '结束行号 (1-based, 包含)，可选。省略则按页读取',
           },
           'line_numbers': {
             'type': 'boolean',
@@ -1069,12 +1098,12 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
       name: 'search_files',
       description:
           '在目录中搜索文件。支持按文件名或内容搜索，可选正则、glob 路径过滤、大小写开关。'
-          '结果按修改时间降序（最近改过的在前）。'
+          '候选分批扫描，批内最近修改在前；incomplete 表示有未扫描或不可读项，请缩小搜索范围。'
           '内容搜索（content/both）默认返回每个命中文件的 matches：命中行的行号与内容'
           '（每文件默认最多 5 条，可用 max_matches_per_file 调大，命中被截断时带'
           ' matchesTruncated=true；可带上下文行），可直接定位而无需再读整个文件；'
           'output_mode 可切换为仅文件列表或按文件计数。'
-          '结果超过 max_results 时返回 hasMore=true 与 nextOffset，用 offset 翻页。',
+          '达到文件数、命中行或输出预算时按 nextOffset 翻页。',
       inputSchema: {
         'type': 'object',
         'properties': {
@@ -1108,7 +1137,7 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
           },
           'case_sensitive': {
             'type': 'boolean',
-            'description': '内容匹配是否区分大小写，默认 false',
+            'description': '文件名与内容匹配是否区分大小写，默认 false',
           },
           'context_lines': {
             'type': 'number',
@@ -1145,7 +1174,7 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
       description:
           '写文件（create-or-overwrite）：传 path，文件存在则覆盖全部内容，'
           '不存在则自动创建（缺失的父目录也会自动创建）。会触发用户确认。'
-          '覆盖已有文件前必须先用 read_file 读过它的全文（未读过或只读过行范围会被拒绝），'
+          '覆盖前须用 read_file 在当前上下文中完整读过同一版本（分段可合并，截断或缺行则改用 edit），'
           '覆盖成功后返回本次修改的 diff。'
           '务必传入完整内容，不要用 "// rest unchanged" 之类的省略标记（会被拒绝）。'
           '覆盖写入时建议传 line_count 以校验内容是否被截断；已有文件的增量修改请优先用 edit。'
@@ -1176,7 +1205,8 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
           },
           'overwrite': {
             'type': 'boolean',
-            'description': '新建时同名文件已存在是否覆盖，默认 false',
+            'description':
+                '同名文件已存在是否覆盖。path 默认 true，parent_path + name 默认 false',
           },
         },
         'required': ['content'],
@@ -1201,7 +1231,7 @@ const Map<String, List<McpToolDefinition>> kBuiltinMcpTools = {
       name: 'move',
       description:
           '移动/重命名文件或目录：只传 new_name 为原地改名；传 destination_path 移动到目标父目录下，'
-          '可同时改名。会触发用户确认。',
+          '可同时改名。原地改名建议传工作区相对路径，跨后端移动不支持。会触发用户确认。',
       inputSchema: {
         'type': 'object',
         'properties': {

@@ -10,9 +10,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_read_handlers.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_read_state.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_write_handlers.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/html_preview_handler.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/read/file_read_delivery.dart';
 
 /// The built-in MCP server name this router serves.
 const String kFileEditorServerName = '@aether/file-editor';
@@ -52,17 +54,31 @@ Future<McpToolResult> runFileEditorTool(
   String toolName,
   Map<String, Object?> args, {
   String sessionKey = '',
+  FileReadDelivery? delivery,
+  bool Function()? isCanceled,
 }) async {
-  try {
+  Future<McpToolResult> execute() async {
+    if (isCanceled?.call() == true) throw const FileEditorError('操作已取消');
     switch (toolName) {
       case 'list_files':
-        return await listFiles(ref, args);
+        return await listFiles(ref, args, plainTree: delivery != null);
       case 'read_file':
-        return await readFile(ref, args, sessionKey: sessionKey);
+        return await readFile(
+          ref,
+          args,
+          sessionKey: sessionKey,
+          delivery: delivery,
+          isCanceled: isCanceled,
+        );
       case 'search_files':
-        return await searchFiles(ref, args);
+        return await searchFiles(ref, args, isCanceled: isCanceled);
       case 'write':
-        return await writeFile(ref, args, sessionKey: sessionKey);
+        return await writeFile(
+          ref,
+          args,
+          sessionKey: sessionKey,
+          requireVisibleRead: delivery != null,
+        );
       case 'create_directory':
         return await createDirectory(ref, args);
       case 'move':
@@ -75,6 +91,17 @@ Future<McpToolResult> runFileEditorTool(
         return await previewHtml(ref, args);
     }
     return fileEditorError('未知的工具: $toolName');
+  }
+
+  try {
+    if (fileEditorNeedsConfirmation(toolName)) {
+      final backend = await mutationBackend(ref, toolName, args);
+      return await ref
+          .read(fileReadStateProvider)
+          .mutationsFor(backend)
+          .run(execute);
+    }
+    return await execute();
   } on FileEditorError catch (e) {
     return fileEditorError(e.message);
   } catch (e) {

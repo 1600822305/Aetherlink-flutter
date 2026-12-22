@@ -128,6 +128,7 @@ class WorkspaceFileRange {
     required this.startLine,
     required this.endLine,
     required this.rangeHash,
+    this.contentHash,
   });
 
   final String content;
@@ -135,6 +136,9 @@ class WorkspaceFileRange {
   final int startLine;
   final int endLine;
   final String rangeHash;
+
+  /// 与本次切片来自同一份文本，用于检测时间戳未变化的并发写入。
+  final String? contentHash;
 }
 
 /// Outcome of [WorkspaceBackend.applyDiff] (backend-neutral mirror of the
