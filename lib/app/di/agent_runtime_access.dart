@@ -245,11 +245,7 @@ Future<AgentContextBreakdown> agentContextBreakdown(
     task: task,
     profile: profile,
     events: events,
-    environmentContext: await client._environmentContext(
-      ref,
-      task,
-      definitions,
-    ),
+    environmentContext: await client._environmentContext(ref, task),
     projectInstructions: await client._projectInstructions(ref, task),
   );
   return computeContextBreakdown(
@@ -567,10 +563,9 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
 
   /// system prompt 前缀缓存友好：环境上下文（含工作区摘要/repo map，
   /// 每轮重算会随文件改动抵消供应商 prompt cache）与项目指令按运行
-  /// 缓存，仅模式或工具清单变化（延迟组激活/模式切换）时重算；
+  /// 缓存，仅模式切换时重算。已激活的工具随请求定义发送。
   /// 文件变动本身模型在事件流里看得到，不依赖摘要实时性。
   AgentSessionMode? _envCacheMode;
-  int _envCacheToolCount = -1;
   String? _envContextCache;
   String? _projectInstructionsCache;
   bool _projectInstructionsLoaded = false;
@@ -614,16 +609,9 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
       await _activatedDeferredKeys(ref, catalog, context.events),
     );
 
-    if (_envContextCache == null ||
-        _envCacheMode != context.task.mode ||
-        _envCacheToolCount != definitions.length) {
-      _envContextCache = await _environmentContext(
-        ref,
-        context.task,
-        definitions,
-      );
+    if (_envContextCache == null || _envCacheMode != context.task.mode) {
+      _envContextCache = await _environmentContext(ref, context.task);
       _envCacheMode = context.task.mode;
-      _envCacheToolCount = definitions.length;
     }
     if (!_projectInstructionsLoaded) {
       _projectInstructionsCache = await _projectInstructions(ref, context.task);
@@ -655,32 +643,18 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
     // 不进 system prompt，前缀缓存友好）。
     final planReminder = _planReminderMessage(context);
     if (planReminder != null) messages.add(planReminder);
-    // 结束协议每轮置尾提醒（对标 Roo 反复强调 attempt_completion）：
-    // 只进本轮上下文不落事件流，防长任务/弱模型忘了用完成工具收尾。
+    // 长对话中保留收尾和只读边界提醒，不写入事件流。
+    final planReminderText = context.task.mode == AgentSessionMode.plan
+        ? '计划模式只读。若有 exit_plan_mode，用它提交方案审批。'
+        : '';
     messages.add(
-      const LlmMessage(
+      LlmMessage(
         role: MessageRole.user,
         content:
-            '<system-reminder>每条回复都必须调用工具。任务完成时调用 '
-            'attempt_completion，把最终答复写进 result（不要先在正文写一遍）；'
-            '需要用户回答时调用 ask_user。本提醒由系统注入，与用户消息无关，'
-            '不要回应它。</system-reminder>',
+            '<system-reminder>每轮调用工具。需要用户答复用 ask_user，'
+            '完成时只用 attempt_completion 的 result 答复。$planReminderText</system-reminder>',
       ),
     );
-    // Plan 模式每轮置尾提醒（对标 CC plan_mode attachment）：只进本轮
-    // 上下文不落事件流，长任务中防模型"忘了"自己在计划模式。
-    if (context.task.mode == AgentSessionMode.plan) {
-      messages.add(
-        const LlmMessage(
-          role: MessageRole.user,
-          content:
-              '<system-reminder>当前仍处于计划模式：只做只读探索与方案设计，'
-              '不要修改任何文件或执行写类操作；方案完整后用 exit_plan_mode 提交'
-              '全文请求批准。本提醒由系统注入，与用户消息无关，不要回应它。'
-              '</system-reminder>',
-        ),
-      );
-    }
     final request = LlmChatRequest(
       model: model,
       messages: messages,
@@ -867,15 +841,11 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
     return extractCompactionSummary(buffer.toString());
   }
 
-  /// [2 环境上下文]：平台 + 工作区摘要 + 本轮可用工具清单
+  /// 环境上下文只列按需加载入口，常驻工具已随请求发送。
   /// （+ spawn_subagent 可用时的自定义子代理档案清单）。
   /// 工作区摘要锚定任务绑定的工作区，且不列其他工作区（绑定即
   /// 隔离，双作用域设计稿 §3.1）；找不到绑定工作区时退回当前工作区。
-  Future<String> _environmentContext(
-    Ref ref,
-    AgentTask task,
-    List<McpToolDefinition> definitions,
-  ) async {
+  Future<String> _environmentContext(Ref ref, AgentTask task) async {
     String? workspace;
     var onSharedStorage = false;
     try {
@@ -895,7 +865,6 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
     } catch (_) {
       workspace = null;
     }
-    final toolNames = [for (final d in definitions) d.name].join('、');
     return [
       '平台：${Platform.operatingSystem}',
       if (workspace != null) workspace,
@@ -903,7 +872,8 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
         '注意：工作区位于 Android 共享存储，文件系统不支持符号链接——'
             'npm/pnpm 已通过环境变量默认禁用 bin 链接，无需再传 --no-bin-links；'
             '其它需要 symlink 的操作（如 ln -s）会失败，请改用复制等替代方案。',
-      '可用工具：$toolNames',
+      if (_catalog.current.hasTool(kToolSpawnSubagent))
+        '大量中间输出可交给 spawn_subagent。首次派发前用 read_skill 读取「子代理派发」，等结果返回后将关键结论纳入答复。',
       ..._deferredMcpSection(),
       ...await _skillsSection(
         ref,
@@ -958,10 +928,10 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
     } catch (_) {}
     if (enabled.isEmpty && project.isEmpty) return const [];
     return [
-      '可用技能（read_skill 按名称读取正文）：',
+      '可用技能，匹配时先用 read_skill 按名称读取并遵循指引。',
       for (final s in enabled)
         '- ${s.name}${s.description.isNotEmpty ? '：${_truncate(s.description)}' : ''}'
-            '${_catalog.current.deferred.containsKey(s.id) ? '（读取本技能后，对应工具将在下一轮可用）' : ''}',
+            '${_catalog.current.deferred.containsKey(s.id) ? '（读取后下轮启用工具）' : ''}',
       for (final s in project)
         '- ${s.name}（项目技能${s.packageDir != null ? '·含资源包' : ''}）'
             '${s.description.isNotEmpty ? '：${_truncate(s.description)}' : ''}',
