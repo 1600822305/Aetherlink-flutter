@@ -94,8 +94,14 @@ String relativePathOf(String directory, String path, String name) {
   String? strip(String dir, String p) {
     if (!p.startsWith(dir)) return null;
     var rest = p.substring(dir.length);
+    final isUri = dir.contains('://');
+    if (!dir.endsWith('/') &&
+        !rest.startsWith('/') &&
+        !(isUri && (rest.startsWith('%2F') || rest.startsWith('%2f')))) {
+      return null;
+    }
     // SAF URI 的子路径以 %2F 编码分隔，先解码再去掉开头的分隔符。
-    if (rest.contains('%')) {
+    if (isUri && rest.contains('%')) {
       try {
         rest = Uri.decodeComponent(rest);
       } on ArgumentError {
@@ -108,8 +114,16 @@ String relativePathOf(String directory, String path, String name) {
     return rest.isEmpty ? null : rest;
   }
 
+  if (directory.startsWith('content://') && path.contains('/document/')) {
+    final root = Uri.tryParse(directory)?.pathSegments.lastOrNull;
+    final document = Uri.tryParse(path)?.pathSegments.lastOrNull;
+    if (root != null && document != null && document.startsWith('$root/')) {
+      return document.substring(root.length + 1);
+    }
+  }
   final direct = strip(directory, path);
   if (direct != null) return direct;
+  if (!directory.contains('://')) return name;
   try {
     final decoded = strip(
       Uri.decodeComponent(directory),

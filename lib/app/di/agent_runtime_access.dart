@@ -65,8 +65,10 @@ import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_read_state.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_tools.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/read/file_read_delivery.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/workspace_context.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/knowledge/knowledge_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
@@ -147,14 +149,15 @@ class AgentRuntime {
           return c;
         });
     final catalog = AgentRunCatalog(await catalogForMode(mode), catalogForMode);
+    final executor = _McpAgentToolExecutor(
+      _refOf,
+      catalog,
+      boundWorkspaceId: boundWorkspaceId,
+      browserScope: taskId,
+    );
     final hooked = HookedAgentToolExecutor(
       _refOf,
-      _McpAgentToolExecutor(
-        _refOf,
-        catalog,
-        boundWorkspaceId: boundWorkspaceId,
-        browserScope: taskId,
-      ),
+      executor,
       catalog,
       boundWorkspaceId: boundWorkspaceId,
     );
@@ -164,6 +167,7 @@ class AgentRuntime {
         profile,
         catalog,
         modelOverride: modelOverride,
+        fileReads: executor.fileReads,
       ),
       tools: hooked,
       approval: _PolicyApprovalGate(_refOf, catalog, hooks: hooked),
@@ -531,7 +535,11 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
     this._profile,
     this._catalog, {
     Model? modelOverride,
-  }) : _lockedModel = modelOverride;
+    FileReadDelivery? fileReads,
+  }) : _lockedModel = modelOverride,
+       _fileReads = fileReads;
+
+  final FileReadDelivery? _fileReads;
 
   final Ref Function() _refOf;
   final AgentProfile _profile;
@@ -626,6 +634,11 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
       contextTokens: context.task.contextTokens,
       contextLimitTokens: context.contextLimitTokens,
     );
+    _fileReads?.synchronize([
+      for (final message in messages)
+        if (message.toolName == 'read_file' && message.toolCallId != null)
+          message.content,
+    ]);
     // 计划提醒（对标 CC todo_reminder）：久未更新计划时才把当前计划
     // 快照以置尾 system-reminder 注入（只进本轮上下文不落事件流，
     // 不进 system prompt，前缀缓存友好）。
@@ -1355,12 +1368,15 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
       assistantId: () => '',
       // 每次 forProfile 组装一个执行器 ≈ 一次智能体运行；用实例级会话键
       // 隔离 file-editor 的读取去重 / 陈旧检测状态。
-      sessionId: () => 'agent-run-$_runSequence',
+      sessionId: () => fileReads.session,
     );
   }
 
   static int _nextRunSequence = 0;
-  final int _runSequence = _nextRunSequence++;
+  late final fileReads = FileReadDelivery(
+    _refOf().read(fileReadStateProvider),
+    'agent-run-${_nextRunSequence++}',
+  );
 
   final AgentRunCatalog _catalog;
 
@@ -1514,6 +1530,7 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
               call.name,
               args,
               cancelSignal: interrupted.future,
+              fileReads: fileReads,
               isCanceled: () => interrupted.isCompleted,
               invocation: call.invocation,
               onOutput: route is TerminalToolRoute
@@ -1541,7 +1558,18 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
           detail: '用户中断了该工具调用，执行结果已丢弃。',
         );
       }
-      final spilled = await _spillLargeOutput(call.name, result.text);
+      // 文件工具按完整行、目录条目和命中项分页，不能再从中间切断。
+      final paged =
+          route is FileEditorToolRoute &&
+          !result.isError &&
+          const {
+            'read_file',
+            'list_files',
+            'search_files',
+          }.contains(route.toolName);
+      final ({String detail, String? path}) spilled = paged
+          ? (detail: result.text, path: null)
+          : await _spillLargeOutput(call.name, result.text);
       return AgentToolResult(
         ok: !result.isError,
         summary: _resultSummary(result),

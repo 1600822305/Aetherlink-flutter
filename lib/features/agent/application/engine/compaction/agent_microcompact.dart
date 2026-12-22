@@ -134,7 +134,7 @@ const int kToolResultExcerptHeadChars = 800;
 const int kToolResultExcerptTailChars = 800;
 
 /// 全部工具结果（resultDetail）在上下文视图里的总字符预算。
-/// 单条已有 8000 字符截断落盘，但并发读取后一轮可产出十条以上，
+/// 文件按页返回，其余大输出截断落盘；并发读取后一轮可产出十条以上，
 /// 总量仍可能塞爆上下文；本预算在 microcompact 之后作为硬上限兜底。
 const int kToolResultBudgetChars = 60000;
 
@@ -237,16 +237,47 @@ List<AgentEvent> buildContextView(
   final cleared = manuallyClearedToolIds(events);
   if (cleared.isNotEmpty) base = applyManualClears(base, cleared);
   final deduped = dedupeRepeatedReads(base);
-  if (!microCompactEnabled) return applyToolResultBudget(deduped);
+  if (!microCompactEnabled) return _budgetContext(deduped);
   final trigger = effectiveMicroCompactTriggerChars(
     contextTokens: contextTokens,
     contextLimitTokens: contextLimitTokens,
     estimatedChars: totalContextChars(deduped),
     fallbackTriggerChars: microCompactTriggerChars,
   );
-  return applyToolResultBudget(
-    microCompactEntries(deduped, triggerChars: trigger),
-  );
+  return _budgetContext(microCompactEntries(deduped, triggerChars: trigger));
+}
+
+// 大文件页可能单独占满近期保护窗口。优先保留最新一页和不可重取的结果，
+// 其余文件按整页退出视图，避免再给模型一段看似完整的残缺源码。
+List<AgentEvent> _budgetContext(List<AgentEvent> entries) {
+  final view = applyToolResultBudget(entries);
+  var excess = -kToolResultBudgetChars;
+  var latest = -1;
+  for (final (i, event) in view.indexed) {
+    if (event is ToolCallEvent) {
+      excess += event.resultDetail?.length ?? 0;
+      latest = i;
+    }
+  }
+  if (excess <= 0) return view;
+  List<AgentEvent>? result;
+  for (var i = 0; i < latest && excess > 0; i++) {
+    final event = view[i];
+    if (event is! ToolCallEvent ||
+        !const {
+          'read_file',
+          'list_files',
+          'search_files',
+        }.contains(event.toolName)) {
+      continue;
+    }
+    final chars = event.resultDetail?.length ?? 0;
+    if (chars <= kToolResultBudgetStub.length) continue;
+    result ??= List.of(view);
+    result[i] = _withClearedResult(event, placeholder: kToolResultBudgetStub);
+    excess -= chars - kToolResultBudgetStub.length;
+  }
+  return result ?? view;
 }
 
 // ── 用户手动清理（工作台「上下文」tab）──

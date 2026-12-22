@@ -126,17 +126,27 @@ WorkspaceFileRange readFileRange(String content, int startLine, int endLine) {
   if (startLine < 1 || startLine > endLine) {
     throw ArgumentError('invalid range: startLine=$startLine endLine=$endLine');
   }
-  final lines = _splitKeepingEol(content);
-  final total = lines.length;
-  final from = (startLine - 1).clamp(0, total);
-  final to = endLine.clamp(0, total);
-  final slice = from >= to ? '' : lines.sublist(from, to).join();
+  // 分段读取时只记录边界，避免四路并发各为全文的每一行分配字符串。
+  var offset = 0;
+  var total = 0;
+  var from = content.length;
+  var to = content.length;
+  while (offset < content.length) {
+    total++;
+    if (total == startLine) from = offset;
+    final lf = content.indexOf('\n', offset);
+    offset = lf < 0 ? content.length : lf + 1;
+    if (total == endLine) to = offset;
+  }
+  final slice = content.substring(from, to);
+  final digest = fileHash(content);
   return WorkspaceFileRange(
     content: slice,
     totalLines: total,
     startLine: startLine,
     endLine: endLine,
-    rangeHash: sha256.convert(utf8.encode(slice)).toString(),
+    rangeHash: slice.length == content.length ? digest : fileHash(slice),
+    contentHash: digest,
   );
 }
 
