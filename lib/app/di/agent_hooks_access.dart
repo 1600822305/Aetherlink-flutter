@@ -14,6 +14,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import 'package:aetherlink_flutter/shared/domain/file_patch.dart';
 import 'package:aetherlink_flutter/app/di/dynamic_tool_catalog.dart';
 import 'package:aetherlink_flutter/app/di/model_access.dart';
 import 'package:aetherlink_flutter/app/di/network_proxy_access.dart';
@@ -88,6 +89,9 @@ List<String> patternsOfToolCall(
     final command = terminalCommandText(toolName, args);
     if (command != null) return terminalPermissionPatterns(command);
     return const ['*'];
+  }
+  if (route is FileEditorToolRoute && toolName == 'apply_patch') {
+    return FilePatch.tryParse(args)?.paths ?? const ['*'];
   }
   if (route is FileEditorToolRoute) return fileEditorPermissionPatterns(args);
   return const ['*'];
@@ -641,6 +645,14 @@ class HookedAgentToolExecutor extends AgentToolExecutor {
     // 改用新入参执行；改写事实落时间线告知用户。
     var effectiveCall = call;
     if (preVerdict != null && preVerdict.updatedArgsJson.isNotEmpty) {
+      if (route is FileEditorToolRoute &&
+          call.name == 'apply_patch' &&
+          preVerdict.updatedArgsJson != call.argsJson) {
+        return const AgentToolResult(
+          ok: false,
+          summary: '补丁已审批或已建立检查点，不允许 hook 改写。请重新提交。',
+        );
+      }
       effectiveCall = call.copyWith(argsJson: preVerdict.updatedArgsJson);
       final sink = timeline;
       if (sink != null) {
@@ -1138,8 +1150,9 @@ Future<AgentHookResult> _execAgentVerifierHook(
             final command = args['command'];
             if (command is String && command.trim().isNotEmpty) {
               final remaining = budget - clock.elapsed;
-              if (remaining <= Duration.zero)
+              if (remaining <= Duration.zero) {
                 throw TimeoutException('agent hook 超时');
+              }
               final result = await runTerminalHook(
                 ref,
                 command: command,

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:xterm3/flutter.dart';
 
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/patch_preview_button.dart';
 import 'package:aetherlink_flutter/app/di/agent_terminal_access.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_task_runner.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_terminal_focus.dart';
@@ -1319,6 +1320,9 @@ class _FocusActionDock extends ConsumerWidget {
             ? pending.call.name
             : '${waiting.toolName} ${waiting.argSummary}',
         patterns: pending.alwaysPatterns,
+        patchArgs: pending.call.name == 'apply_patch'
+            ? pending.call.argsJson
+            : null,
       );
     }
     if (task.status == AgentTaskStatus.waitingInput) {
@@ -1371,11 +1375,13 @@ class _ApprovalDock extends ConsumerWidget {
     required this.taskId,
     required this.title,
     required this.patterns,
+    this.patchArgs,
   });
 
   final String taskId;
   final String title;
   final List<String> patterns;
+  final String? patchArgs;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1412,6 +1418,7 @@ class _ApprovalDock extends ConsumerWidget {
               ),
             ],
           ),
+          if (patchArgs != null) PatchPreviewButton(args: patchArgs!),
           const SizedBox(height: 8),
           Row(
             children: [

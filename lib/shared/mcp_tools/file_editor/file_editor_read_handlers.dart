@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -13,7 +14,9 @@ import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_sear
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_io_queue.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/read/file_read_delivery.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/outline/source_outline.dart';
 
+part 'read/file_outline.dart';
 part 'read/directory_listing.dart';
 part 'read/file_search.dart';
 part 'read/file_page.dart';

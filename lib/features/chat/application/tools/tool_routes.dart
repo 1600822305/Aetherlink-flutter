@@ -160,6 +160,7 @@ ToolRoute externalToolRoute(McpServer server, String toolName) =>
 const Set<String> _kReadOnlyFileEditorTools = {
   'list_files',
   'read_file',
+  'read_file_outline',
   'search_files',
 };
 

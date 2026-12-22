@@ -29,6 +29,7 @@ enum FileEditorRisk { medium, high }
 /// rest of the mutating ops are [FileEditorRisk.medium].
 FileEditorRisk? fileEditorRiskLevel(String toolName) {
   switch (toolName) {
+    case 'apply_patch':
     case 'write':
     case 'delete_file':
       return FileEditorRisk.high;
@@ -60,6 +61,8 @@ Future<McpToolResult> runFileEditorTool(
   Future<McpToolResult> execute() async {
     if (isCanceled?.call() == true) throw const FileEditorError('操作已取消');
     switch (toolName) {
+      case 'read_file_outline':
+        return await readFileOutline(ref, args);
       case 'list_files':
         return await listFiles(ref, args, plainTree: delivery != null);
       case 'read_file':
@@ -94,6 +97,27 @@ Future<McpToolResult> runFileEditorTool(
   }
 
   try {
+    if (toolName == 'apply_patch') {
+      if (delivery == null || optionalString(args, 'workspace') == null) {
+        throw const FileEditorError('应用补丁需要绑定智能体工作区。');
+      }
+      final workspace = await resolveWorkspace(ref, args);
+      if (workspace.workspace.id != args['workspace']) {
+        throw const FileEditorError('绑定工作区已变化，请重新绑定。');
+      }
+      return await ref
+          .read(fileReadStateProvider)
+          .mutationsFor(workspace.backend)
+          .run(
+            () => applyFilePatch(
+              ref,
+              args,
+              workspace,
+              session: sessionKey,
+              isCanceled: isCanceled,
+            ),
+          );
+    }
     if (fileEditorNeedsConfirmation(toolName)) {
       final backend = await mutationBackend(ref, toolName, args);
       return await ref

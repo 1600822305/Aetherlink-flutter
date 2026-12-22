@@ -203,6 +203,10 @@ class ProotLocalBackend extends WorkspaceBackend {
   }
 
   @override
+  Future<bool> isSymbolicLink(String path) async =>
+      FileSystemEntity.isLink(await _hostPath(path));
+
+  @override
   Future<String> readFile(String path) async {
     final file = File(await _hostPath(path));
     final size = await file.length();
@@ -351,10 +355,14 @@ class ProotLocalBackend extends WorkspaceBackend {
   }) async {
     final guest = _joinGuest(_normalizeGuest(parentPath), name);
     final file = File(await _hostPath(guest));
-    if (await file.exists()) {
+    try {
+      await file.create(exclusive: true);
+    } on PathExistsException {
       throw ProotBackendException('文件已存在：$guest');
     }
-    await file.writeAsString(content ?? '');
+    if (content != null && content.isNotEmpty) {
+      await file.writeAsString(content);
+    }
     _emit(
       WorkspaceChangeKind.created,
       guest,

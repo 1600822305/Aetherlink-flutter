@@ -257,6 +257,8 @@ const List<String> kHookMatcherSuggestions = [
   'write',
   'edit',
   'read_file',
+  'read_file_outline',
+  'apply_patch',
   'search_files',
   'delete_file',
   'web_search',

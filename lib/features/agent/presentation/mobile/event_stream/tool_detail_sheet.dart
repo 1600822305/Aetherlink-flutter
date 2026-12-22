@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/patch_preview_button.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_terminal_focus.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_tool_detail.dart';
@@ -297,10 +298,16 @@ class _ToolDetailSheetState extends ConsumerState<_ToolDetailSheet> {
                                 ],
                               ),
                             ),
+                            if (event.toolName == 'apply_patch')
+                              PatchPreviewButton(args: argsText),
                             if (changedFiles.isNotEmpty) ...[
                               const SizedBox(height: 14),
                               Text(
-                                '变更的文件',
+                                event.toolName == 'apply_patch' &&
+                                        event.state !=
+                                            AgentToolCallState.success
+                                    ? '补丁涉及的文件'
+                                    : '变更的文件',
                                 style: theme.textTheme.labelSmall?.copyWith(
                                   fontWeight: FontWeight.w700,
                                   color: muted,

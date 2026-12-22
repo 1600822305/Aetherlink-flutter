@@ -6,6 +6,7 @@ library;
 import 'dart:convert';
 
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
+import 'package:aetherlink_flutter/shared/domain/file_patch.dart';
 
 /// 文件条目状态。
 enum AgentFileState { creating, done, failed }
@@ -46,7 +47,7 @@ class AgentFileEntry {
 }
 
 bool _isWriteTool(String toolName) =>
-    toolName == 'write' || toolName == 'edit';
+    toolName == 'write' || toolName == 'edit' || toolName == 'apply_patch';
 
 /// 从（可能不完整的）工具参数 JSON 里提取 `path` 字段。
 String? filePathOfArgs(String? argsText) {
@@ -150,6 +151,26 @@ class AgentFilesFold {
   static bool _foldEvent(Map<String, AgentFileEntry> byPath, AgentEvent event) {
     if (event is! ToolCallEvent) return false;
     if (!_isWriteTool(event.toolName)) return false;
+    if (event.toolName == 'apply_patch') {
+      if (event.state != AgentToolCallState.success) return false;
+      final patch = FilePatch.fromArguments(event.argsDetail);
+      if (patch == null || patch.dryRun) return false;
+      for (final file in patch.files) {
+        if (file.action == PatchAction.delete ||
+            file.action == PatchAction.move) {
+          byPath.remove(file.path);
+        }
+        if (file.action == PatchAction.delete) continue;
+        final path = file.destination ?? file.path;
+        byPath[path] = AgentFileEntry(
+          path: path,
+          state: AgentFileState.done,
+          at: event.at,
+          seq: event.seq,
+        );
+      }
+      return true;
+    }
     final args = event.argsDetail;
     final path = filePathOfArgs(args) ?? _pathOfSummary(event.argSummary);
     if (path == null) return false;

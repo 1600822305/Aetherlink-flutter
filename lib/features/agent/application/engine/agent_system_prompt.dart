@@ -99,6 +99,13 @@ String buildAgentSystemPrompt({
     _modeGuide(task.mode),
     if (environmentContext != null && environmentContext.trim().isNotEmpty)
       '[环境上下文]\n${environmentContext.trim()}',
+    if (profile.tools.contains(AgentToolGroup.fileEditor))
+      '长源码先 read_file_outline 定位符号，再 read_file 核对具体范围。结构扫描不等同读取原文。',
+    if (profile.tools.contains(AgentToolGroup.fileEditor) &&
+        (task.mode == AgentSessionMode.code ||
+            task.mode == AgentSessionMode.auto))
+      '相互关联的跨文件修改可一次 apply_patch，复杂变更先 dry_run 预检。'
+          '修改和移动前读过源文件，删除前须读全。失败先检查恢复结果，不要盲目重试。',
     if (profile.systemPrompt.trim().isNotEmpty)
       '[专长设定]\n${profile.systemPrompt.trim()}',
     if (userInstructions != null && userInstructions.trim().isNotEmpty)
