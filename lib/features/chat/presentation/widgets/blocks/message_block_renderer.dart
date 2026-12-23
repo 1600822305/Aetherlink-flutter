@@ -112,7 +112,10 @@ class MessageBlockRenderer extends ConsumerWidget {
 
   /// Whether [item] is a top-level (not thinking-inlined) file-editor write
   /// tool block, eligible to be merged into a changeset card.
-  static bool _isChangesetEligible(_RenderItem item, Set<String> consumedToolIds) {
+  static bool _isChangesetEligible(
+    _RenderItem item,
+    Set<String> consumedToolIds,
+  ) {
     if (item is! _SingleBlock) return false;
     final block = item.block;
     return block is ToolBlock &&
@@ -234,9 +237,12 @@ class CodeBlockViewBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isComplete = kTerminalBlockStatuses.contains(block.status);
     return CodeBlockView(
       language: block.language ?? 'text',
       code: block.content,
+      isStreaming: !isComplete,
+      isComplete: isComplete,
     );
   }
 }

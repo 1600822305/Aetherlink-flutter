@@ -1,8 +1,11 @@
-import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
+import 'package:aetherlink_flutter/shared/widgets/deferred_content.dart';
+
+import '../streaming_text_line_view.dart';
 import 'code_diff_view.dart';
 import 'code_highlight_utils.dart';
 
@@ -18,6 +21,7 @@ class CodeBlockBody extends StatelessWidget {
     required this.lineNumberStyle,
     required this.gutterBorderColor,
     required this.isStreaming,
+    this.canDeferRows = false,
     this.searchQuery,
     this.currentMatchIndex,
     this.gutterStartLine = 1,
@@ -33,6 +37,7 @@ class CodeBlockBody extends StatelessWidget {
   final TextStyle lineNumberStyle;
   final Color gutterBorderColor;
   final bool isStreaming;
+  final bool canDeferRows;
   final String? searchQuery;
   final int? currentMatchIndex;
 
@@ -70,6 +75,7 @@ class CodeBlockBody extends StatelessWidget {
           lineNumberStyle: lineNumberStyle,
           gutterBorderColor: gutterBorderColor,
           isStreaming: isStreaming,
+          canDeferRows: canDeferRows,
           searchQuery: searchQuery,
           currentMatchIndex: currentMatchIndex,
           gutterStartLine: gutterStartLine,
@@ -90,6 +96,8 @@ class CodeBlockBody extends StatelessWidget {
           style: codeStyle,
           maxLines: lines.length,
           isStreaming: isStreaming,
+          searchQuery: searchQuery,
+          currentMatchIndex: currentMatchIndex,
         ),
       ),
     );
@@ -183,6 +191,8 @@ class PerLineCodeView extends StatefulWidget {
     required this.lineNumberStyle,
     required this.gutterBorderColor,
     this.isStreaming = false,
+    this.wrappable = true,
+    this.canDeferRows = false,
     this.searchQuery,
     this.currentMatchIndex,
     this.gutterStartLine = 1,
@@ -197,6 +207,8 @@ class PerLineCodeView extends StatefulWidget {
   final TextStyle lineNumberStyle;
   final Color gutterBorderColor;
   final bool isStreaming;
+  final bool wrappable;
+  final bool canDeferRows;
   final String? searchQuery;
   final int? currentMatchIndex;
   final int gutterStartLine;
@@ -206,139 +218,209 @@ class PerLineCodeView extends StatefulWidget {
 }
 
 class _PerLineCodeViewState extends State<PerLineCodeView> {
-  late List<List<TextSpan>> _lineSpans;
-  Timer? _debounce;
-
-  /// Cached joined code string for cheap equality checks. Lists are recreated
-  /// on each parent rebuild but the joined content usually matches.
-  late String _cachedCode;
+  static const _kGroupSize = 24;
+  final _groups = <Widget>[];
+  final _rows = <Widget>[];
+  List<List<TextSpan>>? _finishedSpans;
+  late LineHighlightCursor _cursor;
+  int get _committed => _groups.length * _kGroupSize + _rows.length;
 
   @override
   void initState() {
     super.initState();
-    _cachedCode = widget.lines.join('\n');
-    _lineSpans = _highlightAllLines();
+    _reset();
   }
 
-  @override
-  void dispose() {
-    _debounce?.cancel();
-    super.dispose();
+  void _reset() {
+    _finishedSpans = null;
+    _cursor = LineHighlightCursor(
+      widget.highlightLanguage,
+      widget.highlightTheme,
+    );
+    _groups.clear();
+    _rows.clear();
   }
+
+  double _gutterWidth(PerLineCodeView view) =>
+      view.showLineNumbers && view.wrappable
+      ? gutterWidthFor(
+          view.gutterStartLine + view.lines.length - 1,
+          view.lineNumberStyle,
+        )
+      : 0;
 
   @override
   void didUpdateWidget(covariant PerLineCodeView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final themeChanged =
-        !identical(oldWidget.highlightTheme, widget.highlightTheme);
-    final langChanged = oldWidget.highlightLanguage != widget.highlightLanguage;
-    final newCode = widget.lines.join('\n');
-    final codeChanged = newCode != _cachedCode;
-
-    if (themeChanged || langChanged) {
-      _debounce?.cancel();
-      _cachedCode = newCode;
-      _lineSpans = _highlightAllLines();
-    } else if (codeChanged) {
-      _cachedCode = newCode;
-      if (widget.isStreaming) {
-        _debounce?.cancel();
-        _debounce = Timer(const Duration(milliseconds: 50), () {
-          if (!mounted) return;
-          setState(() {
-            _lineSpans = _highlightAllLines();
-          });
-        });
-      } else {
-        _debounce?.cancel();
-        _lineSpans = _highlightAllLines();
+    if (oldWidget.isStreaming != widget.isStreaming ||
+        oldWidget.highlightLanguage != widget.highlightLanguage ||
+        !identical(oldWidget.highlightTheme, widget.highlightTheme)) {
+      _reset();
+      return;
+    }
+    if (!widget.isStreaming) {
+      if (!listEquals(widget.lines, oldWidget.lines)) {
+        _finishedSpans = null;
+      }
+      return;
+    }
+    if (oldWidget.wrappable != widget.wrappable ||
+        oldWidget.canDeferRows != widget.canDeferRows ||
+        oldWidget.codeStyle != widget.codeStyle ||
+        oldWidget.lineNumberStyle != widget.lineNumberStyle ||
+        oldWidget.gutterBorderColor != widget.gutterBorderColor ||
+        oldWidget.gutterStartLine != widget.gutterStartLine ||
+        _gutterWidth(oldWidget) != _gutterWidth(widget) ||
+        oldWidget.searchQuery != widget.searchQuery ||
+        oldWidget.currentMatchIndex != widget.currentMatchIndex ||
+        widget.lines.length <= _committed) {
+      _reset();
+      return;
+    }
+    // 正则替换、重试都可能改写前文，即使行数还在增加。
+    for (var i = 0; i < _committed; i++) {
+      if (oldWidget.lines[i] != widget.lines[i]) {
+        _reset();
+        break;
       }
     }
   }
 
-  List<List<TextSpan>> _highlightAllLines() {
-    final fullCode = widget.lines.join('\n');
-    final spans = parseToSpans(
-      fullCode,
-      widget.highlightLanguage,
-      widget.highlightTheme,
-    );
-    return splitSpansByLine(spans, widget.lines.length);
-  }
-
   @override
   Widget build(BuildContext context) {
-    final lastLine = widget.gutterStartLine + widget.lines.length - 1;
-    final gutterWidth = widget.showLineNumbers
-        ? gutterWidthFor(lastLine, widget.lineNumberStyle)
-        : 0.0;
+    final lines = widget.lines;
+    final gutterWidth = _gutterWidth(widget);
+    final query = widget.searchQuery ?? '';
+    final offsets = query.isEmpty
+        ? const <int>[]
+        : _precomputeMatchOffsets(lines, query);
 
-    // During streaming debounce, reuse the last highlighted spans (they'll be
-    // slightly stale but avoid a flash of un-highlighted text).
-    final effectiveSpans = _lineSpans;
-
-    // Precompute per-line global match offsets once (avoids O(N²) in build).
-    final hasSearch = widget.searchQuery != null &&
-        widget.searchQuery!.isNotEmpty;
-    final matchOffsets = hasSearch
-        ? _precomputeMatchOffsets(widget.lines, widget.searchQuery!)
-        : const <int>[];
-
-    return SelectionArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: List.generate(widget.lines.length, (i) {
-          final lineSpans =
-              effectiveSpans.length > i ? effectiveSpans[i] : <TextSpan>[];
-          final decorated = hasSearch
-              ? applySearchHighlight(
-                  lineSpans,
-                  widget.searchQuery!,
+    Widget row(int i, List<TextSpan>? spans) {
+      Widget content;
+      if (spans == null) {
+        content = StreamingTextLineView(
+          text: lines[i],
+          style: widget.codeStyle,
+          wrap: widget.wrappable,
+        );
+      } else {
+        final decorated = query.isEmpty
+            ? spans
+            : applySearchHighlight(
+                spans,
+                query,
+                widget.codeStyle,
+                widget.currentMatchIndex,
+                offsets[i],
+              );
+        content = Text.rich(
+          TextSpan(style: widget.codeStyle, children: decorated),
+          strutStyle: widget.wrappable
+              ? null
+              : StrutStyle.fromTextStyle(
                   widget.codeStyle,
-                  widget.currentMatchIndex,
-                  matchOffsets.length > i ? matchOffsets[i] : 0,
-                )
-              : lineSpans;
-
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (widget.showLineNumbers) ...[
-                Container(
-                  width: gutterWidth,
-                  padding: const EdgeInsets.only(right: 10),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      right: BorderSide(color: widget.gutterBorderColor),
-                    ),
-                  ),
-                  child: Text(
-                    '${widget.gutterStartLine + i}',
-                    textAlign: TextAlign.right,
-                    style: widget.lineNumberStyle,
-                  ),
+                  forceStrutHeight: true,
                 ),
-                const SizedBox(width: 12),
-              ],
-              Expanded(
-                child: Text.rich(
-                  TextSpan(
-                    style: widget.codeStyle,
-                    children: decorated,
-                  ),
+          softWrap: widget.wrappable,
+        );
+      }
+      if (!widget.wrappable) return content;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.showLineNumbers) ...[
+            Container(
+              width: gutterWidth,
+              padding: const EdgeInsets.only(right: 10),
+              decoration: BoxDecoration(
+                border: Border(
+                  right: BorderSide(color: widget.gutterBorderColor),
                 ),
               ),
-            ],
-          );
-        }),
-      ),
+              child: Text(
+                '${widget.gutterStartLine + i}',
+                textAlign: TextAlign.right,
+                style: widget.lineNumberStyle,
+              ),
+            ),
+            const SizedBox(width: 12),
+          ],
+          Expanded(child: content),
+        ],
+      );
+    }
+
+    if (!widget.isStreaming) {
+      final spans = _finishedSpans ??= splitSpansByLine(
+        parseToSpans(
+          lines.join('\n'),
+          widget.highlightLanguage,
+          widget.highlightTheme,
+        ),
+        lines.length,
+      );
+      return SelectionArea(
+        child: _column([
+          for (var i = 0; i < lines.length; i += _kGroupSize)
+            _group([
+              for (var j = i; j < math.min(lines.length, i + _kGroupSize); j++)
+                row(j, spans[j]),
+            ], defer: i + _kGroupSize * 2 < lines.length),
+        ]),
+      );
+    }
+
+    // 合并不可变行，限制尾行更新时 Column 要遍历和重绘的子树数量。
+    final firstNewLine = _committed;
+    for (var i = firstNewLine; i < lines.length - 1; i++) {
+      _rows.add(row(i, _cursor.highlightLine(lines[i])));
+      if (_rows.length == _kGroupSize) {
+        _groups.add(
+          _group(
+            List.of(_rows),
+            defer:
+                i + 1 - _kGroupSize >= firstNewLine &&
+                i + _kGroupSize < lines.length - 1,
+          ),
+        );
+        _rows.clear();
+      }
+    }
+    return SelectionArea(
+      child: _column([
+        ..._groups,
+        RepaintBoundary(
+          child: _column([
+            ..._rows,
+            row(
+              lines.length - 1,
+              lines.last.length > kStreamingLineLimit && query.isEmpty
+                  ? null
+                  : _cursor.highlightLine(lines.last, commit: false),
+            ),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  Widget _column(List<Widget> children) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.start, children: children);
+
+  // 整批到达时先显示末尾一屏。正常逐行追加的分组已在屏上，不能换回占位符。
+  Widget _group(List<Widget> rows, {required bool defer}) {
+    final group = RepaintBoundary(child: _column(rows));
+    if (!defer || !widget.canDeferRows) return group;
+    return DeferredContent(
+      cost: rows.length * 250,
+      estimatedHeight: rows.length * (widget.codeStyle.fontSize ?? 13) * 1.5,
+      builder: (_) => group,
     );
   }
 
   /// Precompute cumulative match counts per line so each line knows its global
   /// offset in O(N) total instead of O(N²).
-  static List<int> _precomputeMatchOffsets(
-      List<String> lines, String query) {
+  static List<int> _precomputeMatchOffsets(List<String> lines, String query) {
     final lowerQuery = query.toLowerCase();
     final offsets = List<int>.filled(lines.length, 0);
     var cumulative = 0;
@@ -357,8 +439,7 @@ class _PerLineCodeViewState extends State<PerLineCodeView> {
   }
 }
 
-/// Highlight view with streaming debounce support.
-class SelectableHighlightView extends StatefulWidget {
+class SelectableHighlightView extends StatelessWidget {
   const SelectableHighlightView(
     this.source, {
     required this.language,
@@ -366,6 +447,8 @@ class SelectableHighlightView extends StatefulWidget {
     required this.style,
     this.maxLines,
     this.isStreaming = false,
+    this.searchQuery,
+    this.currentMatchIndex,
     super.key,
   });
 
@@ -376,66 +459,35 @@ class SelectableHighlightView extends StatefulWidget {
   final int? maxLines;
   final bool isStreaming;
 
-  @override
-  State<SelectableHighlightView> createState() =>
-      _SelectableHighlightViewState();
-}
-
-class _SelectableHighlightViewState extends State<SelectableHighlightView> {
-  late List<TextSpan> _spans;
-  Timer? _debounce;
-
-  @override
-  void initState() {
-    super.initState();
-    _spans = parseToSpans(widget.source, widget.language, widget.theme);
-  }
-
-  @override
-  void dispose() {
-    _debounce?.cancel();
-    super.dispose();
-  }
-
-  @override
-  void didUpdateWidget(covariant SelectableHighlightView oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final themeChanged = !identical(oldWidget.theme, widget.theme);
-    final langChanged = oldWidget.language != widget.language;
-    final codeChanged = oldWidget.source != widget.source;
-
-    if (themeChanged || langChanged) {
-      _debounce?.cancel();
-      _spans = parseToSpans(widget.source, widget.language, widget.theme);
-    } else if (codeChanged) {
-      if (widget.isStreaming) {
-        _debounce?.cancel();
-        _debounce = Timer(const Duration(milliseconds: 50), () {
-          if (!mounted) return;
-          setState(() {
-            _spans =
-                parseToSpans(widget.source, widget.language, widget.theme);
-          });
-        });
-      } else {
-        _debounce?.cancel();
-        _spans = parseToSpans(widget.source, widget.language, widget.theme);
-      }
-    }
-  }
+  final String? searchQuery;
+  final int? currentMatchIndex;
 
   @override
   Widget build(BuildContext context) {
+    if (isStreaming) {
+      return PerLineCodeView(
+        lines: source.split('\n'),
+        highlightLanguage: language,
+        highlightTheme: theme,
+        showLineNumbers: false,
+        codeStyle: style,
+        lineNumberStyle: style,
+        gutterBorderColor: Colors.transparent,
+        isStreaming: true,
+        wrappable: false,
+        searchQuery: searchQuery,
+        currentMatchIndex: currentMatchIndex,
+      );
+    }
+
+    final spans = parseToSpans(source, language, theme);
     return SelectableText.rich(
       TextSpan(
-        style: widget.style,
-        children:
-            _spans.isEmpty ? <TextSpan>[TextSpan(text: widget.source)] : _spans,
+        style: style,
+        children: spans.isEmpty ? [TextSpan(text: source)] : spans,
       ),
-      maxLines: widget.maxLines,
-      // Locks every line to the same height so rows stay vertically aligned
-      // with the line-number gutter even when CJK/fallback glyphs appear.
-      strutStyle: StrutStyle.fromTextStyle(widget.style, forceStrutHeight: true),
+      maxLines: maxLines,
+      strutStyle: StrutStyle.fromTextStyle(style, forceStrutHeight: true),
     );
   }
 }
@@ -460,6 +512,13 @@ class LineNumberGutter extends StatelessWidget {
   Widget build(BuildContext context) {
     final lastLine = startAt + lineCount - 1;
     final width = gutterWidthFor(lastLine, style);
+    final numbers = _gutterTextCache.putIfAbsent(
+      '$startAt:$lineCount',
+      () => List.generate(lineCount, (i) => '${startAt + i}').join('\n'),
+    );
+    if (_gutterTextCache.length > 32) {
+      _gutterTextCache.remove(_gutterTextCache.keys.first);
+    }
     return Container(
       width: width,
       padding: const EdgeInsets.only(right: 10),
@@ -467,10 +526,7 @@ class LineNumberGutter extends StatelessWidget {
         border: Border(right: BorderSide(color: borderColor)),
       ),
       child: Text(
-        _gutterTextCache.putIfAbsent(
-          '$startAt:$lineCount',
-          () => List.generate(lineCount, (i) => '${startAt + i}').join('\n'),
-        ),
+        numbers,
         textAlign: TextAlign.right,
         style: style,
         strutStyle: StrutStyle.fromTextStyle(style, forceStrutHeight: true),
@@ -540,24 +596,29 @@ List<TextSpan> applySearchHighlight(
           matchListIdx++;
         } else {
           if (matchStart > spanStart) {
-            result.add(TextSpan(
-              text: text.substring(pos, matchStart - charOffset),
-              style: span.style,
-            ));
+            result.add(
+              TextSpan(
+                text: text.substring(pos, matchStart - charOffset),
+                style: span.style,
+              ),
+            );
             pos = matchStart - charOffset;
           }
           final hlStart = pos;
           final hlEnd = math.min(text.length, matchEnd - charOffset);
           final isCurrentMatch =
               currentMatchIndex == (globalOffset + matchListIdx);
-          result.add(TextSpan(
-            text: text.substring(hlStart, hlEnd),
-            style: (span.style ?? baseStyle).copyWith(
-              backgroundColor:
-                  isCurrentMatch ? const Color(0xFFFF9800) : const Color(0xFFFFEB3B),
-              color: Colors.black,
+          result.add(
+            TextSpan(
+              text: text.substring(hlStart, hlEnd),
+              style: (span.style ?? baseStyle).copyWith(
+                backgroundColor: isCurrentMatch
+                    ? const Color(0xFFFF9800)
+                    : const Color(0xFFFFEB3B),
+                color: Colors.black,
+              ),
             ),
-          ));
+          );
           pos = hlEnd;
           if (charOffset + pos >= matchEnd) {
             matchListIdx++;

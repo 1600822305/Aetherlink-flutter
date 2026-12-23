@@ -276,7 +276,10 @@ class AgentCheckpointService {
     int generation,
   ) async {
     if (generation != _generationOf(task.id)) return;
-    final events = await _store().getEvents(task.id);
+    final events = await _store().getCheckpointContext(
+      task.id,
+      activeAnchorId: _activeTurnAnchors[task.id]?.id,
+    );
     if (generation != _generationOf(task.id)) return;
 
     final anchor = await _findOrCreateTurnAnchor(task, events);

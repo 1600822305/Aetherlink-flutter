@@ -5,6 +5,7 @@ library;
 
 import 'dart:convert';
 
+import 'package:aetherlink_flutter/features/agent/application/agent_tool_detail.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/shared/domain/file_patch.dart';
 
@@ -44,10 +45,16 @@ class AgentFileEntry {
   }
 
   bool get isMarkdown => ext == 'md' || ext == 'markdown';
+  bool get isHtml => ext == 'html' || ext == 'htm' || ext == 'xhtml';
 }
 
-bool _isWriteTool(String toolName) =>
-    toolName == 'write' || toolName == 'edit' || toolName == 'apply_patch';
+bool _isWriteTool(String toolName) => const {
+  'write',
+  'edit',
+  'apply_patch',
+  'move',
+  'delete_file',
+}.contains(toolName);
 
 /// 从（可能不完整的）工具参数 JSON 里提取 `path` 字段。
 String? filePathOfArgs(String? argsText) {
@@ -151,6 +158,35 @@ class AgentFilesFold {
   static bool _foldEvent(Map<String, AgentFileEntry> byPath, AgentEvent event) {
     if (event is! ToolCallEvent) return false;
     if (!_isWriteTool(event.toolName)) return false;
+    if (event.toolName == 'move' || event.toolName == 'delete_file') {
+      if (event.state != AgentToolCallState.success) return false;
+      // 与写入事件一样采用参数路径，避免工具返回的绝对路径和相对路径混用。
+      final paths = toolChangedFilePaths(
+        event.toolName,
+        event.argsDetail ?? '',
+      );
+      if (paths.isEmpty || (event.toolName == 'move' && paths.length != 2)) {
+        return false;
+      }
+      final source = paths.first;
+      // 目录移动也要更新其下已交付的文件，不能凭目录名猜测文件类型。
+      final affected = byPath.keys
+          .where((path) => path == source || path.startsWith('$source/'))
+          .toList();
+      for (final path in affected) {
+        byPath.remove(path);
+        if (event.toolName == 'move') {
+          final moved = paths.last + path.substring(source.length);
+          byPath[moved] = AgentFileEntry(
+            path: moved,
+            state: AgentFileState.done,
+            at: event.at,
+            seq: event.seq,
+          );
+        }
+      }
+      return affected.isNotEmpty;
+    }
     if (event.toolName == 'apply_patch') {
       if (event.state != AgentToolCallState.success) return false;
       final patch = FilePatch.fromArguments(event.argsDetail);
@@ -176,8 +212,7 @@ class AgentFilesFold {
     if (path == null) return false;
     final state = switch (event.state) {
       AgentToolCallState.running ||
-      AgentToolCallState.waitingApproval =>
-        AgentFileState.creating,
+      AgentToolCallState.waitingApproval => AgentFileState.creating,
       AgentToolCallState.success => AgentFileState.done,
       _ => AgentFileState.failed,
     };
@@ -190,8 +225,8 @@ class AgentFilesFold {
       seq: event.seq,
       streamingContent:
           state == AgentFileState.creating && event.toolName == 'write'
-              ? fileContentOfArgs(args)
-              : null,
+          ? fileContentOfArgs(args)
+          : null,
     );
     return true;
   }

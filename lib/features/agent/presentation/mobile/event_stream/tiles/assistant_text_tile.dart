@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'package:aetherlink_flutter/app/di/markdown_access.dart';
-import 'package:aetherlink_flutter/app/di/message_selection_access.dart';
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/agent_response_markdown.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/event_rail.dart';
 import 'package:aetherlink_flutter/shared/widgets/deferred_content.dart';
@@ -40,15 +39,18 @@ class AssistantTextTile extends StatelessWidget {
                   event.text,
                   streaming: true,
                 );
-                return StreamingMarkdownBody(content: '$text▍', style: style);
+                return AgentResponseMarkdown(
+                  content: text,
+                  style: style,
+                  isStreaming: true,
+                );
               },
             )
           : DeferredContent(
               cost: event.text.length,
               estimatedHeight: event.text.length / 22 * lineHeight,
-              builder: (_) => SettingAwareMessageSelectionArea(
-                child: AppMarkdown(content: event.text, style: style),
-              ),
+              builder: (_) =>
+                  AgentResponseMarkdown(content: event.text, style: style),
             ),
     );
   }

@@ -8,6 +8,12 @@ import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 abstract class AgentEventStore {
   Future<List<AgentEvent>> getEvents(String taskId);
 
+  /// 仅在本轮锚点缺失、需要重新定位时返回用户消息边界。
+  Future<List<AgentEvent>> getCheckpointContext(
+    String taskId, {
+    String? activeAnchorId,
+  });
+
   Future<UserMessageEvent> appendUserMessage(
     String taskId,
     String text, {
@@ -177,6 +183,21 @@ class DriftAgentEventStore implements AgentEventStore {
 
   @override
   Future<List<AgentEvent>> getEvents(String taskId) => _dao.getEvents(taskId);
+
+  @override
+  Future<List<AgentEvent>> getCheckpointContext(
+    String taskId, {
+    String? activeAnchorId,
+  }) async {
+    // 图片附件以内联 base64 存在用户事件里，每次派发命令都解码会拖慢长任务。
+    if (activeAnchorId != null) {
+      final checkpoints = await _dao.getEventsOfKind(taskId, 'checkpoint');
+      if (checkpoints.any((event) => event.id == activeAnchorId)) {
+        return checkpoints;
+      }
+    }
+    return _dao.getEvents(taskId, kinds: const {'checkpoint', 'user_message'});
+  }
 
   @override
   Future<UserMessageEvent> appendUserMessage(

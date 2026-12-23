@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:aetherlink_flutter/features/agent/application/workbench_file_providers.dart';
 import 'package:aetherlink_flutter/features/agent/application/workbench_files.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 
@@ -11,18 +12,66 @@ ToolCallEvent tool({
   required AgentToolCallState state,
   String? argsDetail,
   String argSummary = '',
-}) =>
-    ToolCallEvent(
-      id: 'e$seq',
-      seq: seq,
-      at: DateTime(2026, 1, 1).add(Duration(seconds: seq)),
-      toolName: name,
-      argSummary: argSummary,
-      state: state,
-      argsDetail: argsDetail,
-    );
+}) => ToolCallEvent(
+  id: 'e$seq',
+  seq: seq,
+  at: DateTime(2026, 1, 1).add(Duration(seconds: seq)),
+  toolName: name,
+  argSummary: argSummary,
+  state: state,
+  argsDetail: argsDetail,
+);
 
 void main() {
+  ToolCallEvent success(int seq, String name, [Map<String, String>? args]) =>
+      tool(
+        seq: seq,
+        name: name,
+        state: AgentToolCallState.success,
+        argsDetail: args == null ? null : jsonEncode(args),
+      );
+
+  test('HTML 预览跟随目录改名，删除后不再展示，保留同名前缀目录', () {
+    final events = [
+      success(1, 'write', {'path': 'web/index.HTML'}),
+      success(2, 'write', {'path': 'web2/page.htm'}),
+      success(3, 'move', {'path': 'web', 'new_name': 'site'}),
+    ];
+    final fold = AgentFilesFold();
+    final files = fold.fold(events);
+    expect(files.first.path, 'site/index.HTML');
+    expect(files.first.seq, 3);
+    expect(files.every((file) => file.isHtml), isTrue);
+    expect(
+      fold
+          .fold([
+            ...events,
+            success(4, 'delete_file', {'path': 'site'}),
+          ])
+          .single
+          .path,
+      'web2/page.htm',
+    );
+  });
+
+  test('完成卡片只关联本轮最新 HTML，跳过中断轮次，保留追加指令前的文件', () {
+    final now = DateTime(2026);
+    final events = <AgentEvent>[
+      success(1, 'write', {'path': 'page.html'}),
+      success(2, 'attempt_completion'),
+      success(3, 'write', {'path': 'interrupted.html'}),
+      CheckpointEvent(id: 'cp', seq: 4, at: now, commits: const {}),
+      UserMessageEvent(id: 'u', seq: 5, at: now, text: '继续'),
+      success(6, 'edit', {'path': 'page.html'}),
+      UserMessageEvent(id: 'extra', seq: 7, at: now, text: '再加一个页面'),
+      success(8, 'write', {'path': 'extra.html'}),
+      success(9, 'attempt_completion'),
+    ];
+    final groups = groupCompletedHtmlFiles(events, deriveAgentFiles(events));
+    expect(groups.keys, ['e9']);
+    expect(groups['e9']!.map((f) => f.path), ['extra.html', 'page.html']);
+  });
+
   test('write 成功的文件进入列表（不限 md），非写工具忽略', () {
     final files = deriveAgentFiles([
       tool(

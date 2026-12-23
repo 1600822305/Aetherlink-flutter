@@ -3,28 +3,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import 'package:aetherlink_flutter/app/di/agent_workspace_access.dart';
 import 'package:aetherlink_flutter/app/di/markdown_access.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/agent/application/workbench_files.dart';
-import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
+import 'package:aetherlink_flutter/features/agent/application/workbench_file_providers.dart';
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/agent_html_preview_button.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
-
-/// 文件列表推导：每个任务一个增量折叠器，事件 delta 只重扫尾部未完结
-/// 段；列表无变化时返回同一实例，依赖方不会被无关 delta 重建。
-final _agentFilesFoldProvider = Provider.autoDispose
-    .family<AgentFilesFold, String>((ref, taskId) => AgentFilesFold());
-
-final _agentFilesProvider = Provider.autoDispose
-    .family<List<AgentFileEntry>, String>((ref, taskId) {
-      final fold = ref.watch(_agentFilesFoldProvider(taskId));
-      final events =
-          ref.watch(agentTaskEventsProvider(taskId)).value ??
-          const <AgentEvent>[];
-      return fold.fold(events);
-    });
 
 /// 工作台「文件」tab：列出智能体本次任务写入的文件（不限 Markdown）。
 /// 写入进行中带「创建中」实况徽标、点开实时渲染已流出的正文；完成后
@@ -34,22 +20,18 @@ class WorkbenchFilesTab extends ConsumerWidget {
 
   final AgentTask task;
 
-  String? _workspaceId(WidgetRef ref) => ref
-      .read(agentProfilesProvider)
-      .where((p) => p.id == task.profileId)
-      .firstOrNull
-      ?.workspaceId;
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final isLoading = ref.watch(
-      agentTaskEventsProvider(task.id).select((a) => a.isLoading && !a.hasValue),
+      agentTaskEventsProvider(
+        task.id,
+      ).select((a) => a.isLoading && !a.hasValue),
     );
     if (isLoading) {
       return const Center(child: CircularProgressIndicator());
     }
-    final files = ref.watch(_agentFilesProvider(task.id));
+    final files = ref.watch(agentFilesProvider(task.id));
     if (files.isEmpty) {
       final muted = theme.colorScheme.onSurface.withValues(alpha: 0.35);
       return Center(
@@ -72,15 +54,12 @@ class WorkbenchFilesTab extends ConsumerWidget {
         bottom: MediaQuery.paddingOf(context).bottom + 8,
       ),
       itemCount: files.length,
-      itemBuilder: (context, i) => _FileRow(
-        file: files[i],
-        onTap: () => _openFile(context, ref, files[i]),
-      ),
+      itemBuilder: (context, i) =>
+          _FileRow(file: files[i], onTap: () => _openFile(context, files[i])),
     );
   }
 
-  void _openFile(BuildContext context, WidgetRef ref, AgentFileEntry file) {
-    final workspaceId = _workspaceId(ref);
+  void _openFile(BuildContext context, AgentFileEntry file) {
     // 零时长路由：与项目其它全屏子页一致（MaterialPageRoute 自带
     // 300ms transitionDuration，进入/返回都会卡一拍）。
     Navigator.of(context).push(
@@ -89,7 +68,7 @@ class WorkbenchFilesTab extends ConsumerWidget {
         reverseTransitionDuration: Duration.zero,
         pageBuilder: (_, __, ___) => _FileViewerPage(
           taskId: task.id,
-          workspaceId: workspaceId,
+          workspaceId: task.workspaceId,
           path: file.path,
         ),
       ),
@@ -98,6 +77,7 @@ class WorkbenchFilesTab extends ConsumerWidget {
 }
 
 IconData _iconForExt(String ext) => switch (ext) {
+  'html' || 'htm' || 'xhtml' => LucideIcons.globe,
   'md' || 'markdown' => LucideIcons.fileText,
   'json' => LucideIcons.braces,
   'dart' ||
@@ -195,13 +175,6 @@ class _FileRow extends StatelessWidget {
   }
 }
 
-/// 文件内容（成品）读取：seq 变化（同一文件再次写入）自动失效重读。
-final _fileContentProvider = FutureProvider.autoDispose
-    .family<String, (String?, String, int)>((ref, args) {
-      final (workspaceId, path, _) = args;
-      return readAgentWorkspaceDoc(ref, workspaceId, path);
-    });
-
 /// 全屏文件查看器：创建中实时渲染流式正文（跟随事件流刷新），完成后
 /// 读文件全文。Markdown 可在「渲染 / 原文」间切换，其余按纯文本显示。
 /// 页面链路复用设置页的 chrome（ModelSettingsAppBar + ModelSettingsCard），
@@ -229,7 +202,7 @@ class _FileViewerPageState extends ConsumerState<_FileViewerPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final file = ref.watch(
-      _agentFilesProvider(widget.taskId).select(
+      agentFilesProvider(widget.taskId).select(
         (files) => files.where((f) => f.path == widget.path).firstOrNull,
       ),
     );
@@ -255,6 +228,14 @@ class _FileViewerPageState extends ConsumerState<_FileViewerPage> {
               ),
             )
           else ...[
+            if (file != null &&
+                file.isHtml &&
+                file.state == AgentFileState.done)
+              AgentHtmlPreviewButton(
+                taskId: widget.taskId,
+                file: file,
+                iconOnly: true,
+              ),
             if (isMd)
               IconButton(
                 tooltip: _rendered ? '查看原文' : '渲染显示',
@@ -296,7 +277,7 @@ class _FileViewerPageState extends ConsumerState<_FileViewerPage> {
   Future<void> _copy(AgentFileEntry? file) async {
     try {
       final content = await ref.read(
-        _fileContentProvider((
+        agentFileContentProvider((
           widget.workspaceId,
           widget.path,
           file?.seq ?? 0,
@@ -334,7 +315,11 @@ class _FileViewerPageState extends ConsumerState<_FileViewerPage> {
 
   Widget _fileBody(AgentFileEntry? file, bool isMd) {
     final async = ref.watch(
-      _fileContentProvider((widget.workspaceId, widget.path, file?.seq ?? 0)),
+      agentFileContentProvider((
+        widget.workspaceId,
+        widget.path,
+        file?.seq ?? 0,
+      )),
     );
     final theme = Theme.of(context);
     return async.when(

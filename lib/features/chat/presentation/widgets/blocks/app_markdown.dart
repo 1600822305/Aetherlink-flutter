@@ -132,6 +132,7 @@ class AppMarkdown extends ConsumerWidget {
         codeBuilder: (context, name, code, closed) => CodeBlockView(
           language: name,
           code: code,
+          isStreaming: isStreaming && !closed,
           isComplete: closed || !isStreaming,
         ),
         highlightBuilder: (context, text, st) =>

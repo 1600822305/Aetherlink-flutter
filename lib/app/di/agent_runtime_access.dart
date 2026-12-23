@@ -643,16 +643,18 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
     // 不进 system prompt，前缀缓存友好）。
     final planReminder = _planReminderMessage(context);
     if (planReminder != null) messages.add(planReminder);
-    // 长对话中保留收尾和只读边界提醒，不写入事件流。
-    final planReminderText = context.task.mode == AgentSessionMode.plan
+    // 长对话里只提醒当前模式可用的操作，不写入事件流。
+    final toolReminder = context.task.mode == AgentSessionMode.plan
         ? '计划模式只读。若有 exit_plan_mode，用它提交方案审批。'
+        : catalog.hasTool('terminal_execute') && catalog.hasTool('edit')
+        ? '改文件用专用文件工具，禁止用终端代写。'
         : '';
     messages.add(
       LlmMessage(
         role: MessageRole.user,
         content:
             '<system-reminder>每轮调用工具。需要用户答复用 ask_user，'
-            '完成时只用 attempt_completion 的 result 答复。$planReminderText</system-reminder>',
+            '完成时只用 attempt_completion 的 result 答复。$toolReminder</system-reminder>',
       ),
     );
     final request = LlmChatRequest(

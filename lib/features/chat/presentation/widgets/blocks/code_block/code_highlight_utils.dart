@@ -76,23 +76,32 @@ class LineHighlighter {
   final Map<String, TextStyle> theme;
 
   final List<List<TextSpan>?> _cache;
-  Mode? _state;
+  late final _cursor = LineHighlightCursor(language, theme);
   int _parsedUpTo = 0;
-  bool _plain = false;
 
   /// Spans for [index], parsing forward from the last parsed line if needed.
   List<TextSpan> spansFor(int index) {
     if (index < 0 || index >= lines.length) return const <TextSpan>[];
-    if (language == null || _plain) {
-      return <TextSpan>[TextSpan(text: lines[index])];
-    }
-    _ensureParsedThrough(index);
-    return _cache[index] ?? <TextSpan>[TextSpan(text: lines[index])];
-  }
-
-  void _ensureParsedThrough(int index) {
+    if (language == null) return [TextSpan(text: lines[index])];
     while (_parsedUpTo <= index) {
-      final line = lines[_parsedUpTo];
+      _cache[_parsedUpTo] = _cursor.highlightLine(lines[_parsedUpTo]);
+      _parsedUpTo++;
+    }
+    return _cache[index]!;
+  }
+}
+
+/// 尾行可能继续增长，只有换行后才能提交跨行注释、字符串等解析状态。
+class LineHighlightCursor {
+  LineHighlightCursor(this.language, this.theme);
+
+  final String? language;
+  final Map<String, TextStyle> theme;
+  Mode? _state;
+  bool _isPlain = false;
+
+  List<TextSpan> highlightLine(String line, {bool commit = true}) {
+    if (language != null && !_isPlain) {
       try {
         // ignore: invalid_use_of_internal_member
         final result = highlight.highlight(
@@ -101,14 +110,16 @@ class LineHighlighter {
           true,
           continuation: _state,
         );
-        _cache[_parsedUpTo] = _convertNodes(result.nodes ?? const [], theme);
-        _state = result.top;
+        if (result.top != null) {
+          final spans = _convertNodes(result.nodes ?? const [], theme);
+          if (commit) _state = result.top;
+          return spans;
+        }
       } catch (_) {
-        _plain = true;
-        return;
+        if (commit) _isPlain = true;
       }
-      _parsedUpTo++;
     }
+    return [TextSpan(text: line)];
   }
 }
 
@@ -154,7 +165,8 @@ Map<String, TextStyle> resolveTheme(String themeName, bool isDark) {
   if (themeName == 'auto') {
     base = isDark ? kCodeThemeDarkDefault : kCodeThemeLightDefault;
   } else {
-    base = kCodeHighlightThemes[themeName] ??
+    base =
+        kCodeHighlightThemes[themeName] ??
         (isDark ? kCodeThemeDarkDefault : kCodeThemeLightDefault);
   }
   final result = _transparentBg(base);
@@ -204,6 +216,12 @@ String? normalizeHighlightLanguage(String language) {
 
 /// Normalize line endings and trim trailing newlines.
 String displayCode(String code) {
-  final normalized = code.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-  return normalized.replaceAll(RegExp(r'\n+$'), '');
+  final normalized = code.contains('\r')
+      ? code.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
+      : code;
+  var end = normalized.length;
+  while (end > 0 && normalized.codeUnitAt(end - 1) == 0x0A) {
+    end--;
+  }
+  return normalized.substring(0, end);
 }

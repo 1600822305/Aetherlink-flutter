@@ -190,6 +190,8 @@ class OpenAiCompatibleAdapter implements LlmGateway {
           totalTokens: (u['total_tokens'] as num?)?.toInt() ?? 0,
           cachedTokens: _cachedPromptTokens(u),
         );
+        // finish_reason 后还可能单独回 usage。两者到齐后不必再等中转关闭连接。
+        if (finishReason == 'tool_calls' && toolCalls.isNotEmpty) break;
       }
     }
 
@@ -364,6 +366,7 @@ class OpenAiCompatibleAdapter implements LlmGateway {
 
       // Some gateways attach usage at the top level of any event.
       usage = _responsesUsage(json['usage']) ?? usage;
+      if (json['type'] == 'response.completed') break;
     }
 
     for (final key in toolCalls.keys.toList()..sort()) {

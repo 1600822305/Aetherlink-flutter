@@ -4,6 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/app/di/agent_terminal_access.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_task_selectors.dart';
+import 'package:aetherlink_flutter/features/agent/application/agent_task_providers.dart';
+import 'package:aetherlink_flutter/features/agent/application/checkpoint_stats_provider.dart';
+import 'package:aetherlink_flutter/features/agent/application/engine/agent_tool_stream.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 
 /// 仅监听会话集合与执行状态，命令输出由视图单独订阅。
@@ -93,6 +96,32 @@ final agentTerminalTargetProvider = Provider.autoDispose
         taskId: key.taskId,
         event: key.event,
       );
+    });
+
+/// 工具事件会在首个参数片段到达时创建，此时命令可能尚未交给 PTY。
+final agentTerminalStageProvider = Provider.autoDispose
+    .family<String, ({String taskId, ToolCallEvent event})>((ref, key) {
+      final submitted = ref.watch(
+        agentTerminalTargetProvider(key).select(
+          (target) =>
+              target?.eventId == key.event.id && target?.executionId != null,
+        ),
+      );
+      if (submitted) return '运行中';
+      final receiving = ref.watch(
+        agentToolStreamProvider.select(
+          (calls) => calls.containsKey(key.event.id),
+        ),
+      );
+      if (receiving) return '接收命令中';
+      final snapshots = ref.watch(agentSnapshottingCheckpointsProvider);
+      if (snapshots.isNotEmpty) {
+        final events = ref.watch(agentTaskEventsProvider(key.taskId)).value;
+        if (events != null && events.any((e) => snapshots.contains(e.id))) {
+          return '正在保存写前快照';
+        }
+      }
+      return '等待终端执行';
     });
 
 AgentTerminalTarget? resolveTerminalTarget(

@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import 'package:aetherlink_flutter/app/di/markdown_access.dart';
-import 'package:aetherlink_flutter/app/di/message_selection_access.dart';
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/agent_response_markdown.dart';
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/agent_html_preview_button.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/loop/finish_result_streamer.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/event_rail.dart';
@@ -17,9 +17,10 @@ import 'package:aetherlink_flutter/features/agent/application/engine/agent_tool_
 /// 被拒（缺 result / stop hook 拦下）时退化成一行弱化提示（仍挂在时间线上）。
 /// 正常完成/提交中的卡片是最终交付物，不挂时间线左轨，占满整行宽度。
 class CompletionCard extends ConsumerWidget {
-  const CompletionCard({required this.event, super.key});
+  const CompletionCard({required this.event, required this.taskId, super.key});
 
   final ToolCallEvent event;
+  final String taskId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -91,29 +92,30 @@ class CompletionCard extends ConsumerWidget {
             LongPressCopy(
               entries: () => [CopyEntry('结果', result)],
               child: Row(
-              children: [
-                Icon(LucideIcons.circleCheck, size: 14, color: accent),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    title,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: accent,
-                      fontWeight: FontWeight.w600,
+                children: [
+                  Icon(LucideIcons.circleCheck, size: 14, color: accent),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      title,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: accent,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
             ),
             if (result.isNotEmpty || generating) ...[
               const SizedBox(height: 6),
-              generating
-                  ? StreamingMarkdownBody(content: '$result▍', style: style)
-                  : SettingAwareMessageSelectionArea(
-                      child: AppMarkdown(content: result, style: style),
-                    ),
+              AgentResponseMarkdown(
+                content: result,
+                style: style,
+                isStreaming: generating,
+              ),
             ],
+            if (ok) CompletedHtmlPreviews(taskId: taskId, eventId: event.id),
           ],
         ),
       ),

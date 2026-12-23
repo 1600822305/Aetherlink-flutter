@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_settings.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/code_block/code_block_view.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/markdown_body.dart';
 
 void main() {
   const sampleCode = 'final answer = 42;\nprint(answer);';
@@ -34,6 +35,45 @@ void main() {
 
   Finder codeText() =>
       find.textContaining('final answer = 42;', findRichText: true);
+
+  testWidgets('流式代码保留行内反引号，改写前文后刷新缓存，闭合后才允许预览', (tester) async {
+    final content = ValueNotifier('');
+    addTearDown(content.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sidebarSettingsControllerProvider.overrideWithValue(
+            const SidebarSettings(),
+          ),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ValueListenableBuilder(
+                valueListenable: content,
+                builder: (_, text, _) => StreamingMarkdownBody(content: text),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    CodeBlockView block() =>
+        tester.widget<CodeBlockView>(find.byType(CodeBlockView));
+    final rows = List.filled(60, '<div>```</div>').join('\n');
+    content.value = '```html\n<p>旧内容</p>\n$rows';
+    await tester.pumpAndSettle();
+    expect(block().isComplete, isFalse);
+    expect(block().code, contains(rows));
+    expect(find.textContaining('旧内容', findRichText: true), findsOneWidget);
+
+    content.value = '```html\n<p>新内容</p>\n$rows\n```\n后续正文';
+    await tester.pumpAndSettle();
+    expect(block().isComplete, isTrue);
+    expect(block().code, '<p>新内容</p>\n$rows\n');
+    expect(find.textContaining('旧内容', findRichText: true), findsNothing);
+    expect(find.textContaining('新内容', findRichText: true), findsOneWidget);
+  });
 
   testWidgets(
     'renders language label, line numbers and copy action by default',
