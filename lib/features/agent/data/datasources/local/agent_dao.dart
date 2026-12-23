@@ -151,12 +151,15 @@ class AgentDao extends DatabaseAccessor<AppDatabase> with _$AgentDaoMixin {
   }
 
   /// 某话题事件流的一次性读取（按 seq 升序，引擎组上下文用）。
-  Future<List<AgentEvent>> getEvents(String taskId) async {
-    final rows =
-        await (select(agentEventRows)
-              ..where((e) => e.taskId.equals(taskId))
-              ..orderBy([(e) => OrderingTerm(expression: e.seq)]))
-            .get();
+  Future<List<AgentEvent>> getEvents(
+    String taskId, {
+    Set<String>? kinds,
+  }) async {
+    final query = select(agentEventRows)
+      ..where((e) => e.taskId.equals(taskId))
+      ..orderBy([(e) => OrderingTerm(expression: e.seq)]);
+    if (kinds != null) query.where((e) => e.kind.isIn(kinds));
+    final rows = await query.get();
     return [
       for (final row in rows)
         decodeAgentEvent(
@@ -171,23 +174,8 @@ class AgentDao extends DatabaseAccessor<AppDatabase> with _$AgentDaoMixin {
 
   /// 某话题指定 kind 事件的一次性读取（按 seq 升序）：安全点消费排队
   /// 消息等定向场景用，避免全表读取+解码。
-  Future<List<AgentEvent>> getEventsOfKind(String taskId, String kind) async {
-    final rows =
-        await (select(agentEventRows)
-              ..where((e) => e.taskId.equals(taskId) & e.kind.equals(kind))
-              ..orderBy([(e) => OrderingTerm(expression: e.seq)]))
-            .get();
-    return [
-      for (final row in rows)
-        decodeAgentEvent(
-          id: row.id,
-          seq: row.seq,
-          at: DateTime.fromMillisecondsSinceEpoch(row.createdAt),
-          kind: row.kind,
-          payloadJson: row.payloadJson,
-        ),
-    ];
-  }
+  Future<List<AgentEvent>> getEventsOfKind(String taskId, String kind) =>
+      getEvents(taskId, kinds: {kind});
 
   Future<AgentEvent?> getEventById(String taskId, String id) async {
     final row =

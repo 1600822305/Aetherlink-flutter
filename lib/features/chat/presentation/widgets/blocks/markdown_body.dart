@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/app_markdown.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/code_block/code_block_view.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/streaming_text_line_view.dart';
 
 /// Returns the markdown body widget for a *finished* block, memoized by
 /// (content, style) in an LRU cache. Finished bodies are pure functions of
@@ -51,63 +53,136 @@ class StreamingMarkdownBody extends StatefulWidget {
 }
 
 class _StreamingMarkdownBodyState extends State<StreamingMarkdownBody> {
-  final List<String> _chunkTexts = [];
-  final List<Widget> _chunkWidgets = [];
-  TextStyle? _cachedStyle;
+  final _stable = <Widget>[];
+  int _tailStart = 0;
+
+  @override
+  void didUpdateWidget(covariant StreamingMarkdownBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_tailStart == 0) return;
+    if (widget.style != oldWidget.style ||
+        (!widget.content.startsWith(oldWidget.content) &&
+            !widget.content.startsWith(
+              oldWidget.content.substring(0, _tailStart),
+            ))) {
+      _stable.clear();
+      _tailStart = 0;
+    }
+  }
+
+  Widget _markdown(String text) {
+    if (text.length > kStreamingLineLimit &&
+        !text.contains('\n') &&
+        !_markup.hasMatch(text)) {
+      return StreamingTextLineView(text: text, style: widget.style);
+    }
+    // 普通围栏闭合时保留已高亮的行，避免在同一条回复里反复销毁、重建代码块。
+    final opening = _codeOpening.firstMatch(text);
+    if (opening != null) {
+      // 分块已隔离第一个完整围栏。源码字符串中的反引号不能触发闭合或被剥掉。
+      final end = text.trimRight();
+      final lineStart = end.endsWith('```') ? end.lastIndexOf('\n') + 1 : -1;
+      final isClosed =
+          lineStart >= opening.end &&
+          _codeClosing.hasMatch(end.substring(lineStart));
+      return CodeBlockView(
+        language: opening[1]!,
+        code: text.substring(opening.end, isClosed ? lineStart : text.length),
+        isStreaming: true,
+        isComplete: isClosed,
+      );
+    }
+    return AppMarkdown(content: text, style: widget.style, isStreaming: true);
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (widget.style != _cachedStyle) {
-      // Theme/style change invalidates every cached chunk.
-      _cachedStyle = widget.style;
-      _chunkTexts.clear();
-      _chunkWidgets.clear();
-    }
-    final chunks = splitMarkdownChunks(
-      widget.content,
-      chunkSize: _kStreamingChunkSize,
-    );
-    if (chunks.length == 1) {
-      _chunkTexts.clear();
-      _chunkWidgets.clear();
-      return _StreamTailFade(
-        child: AppMarkdown(
-          content: chunks.first,
-          style: widget.style,
-          isStreaming: true,
-        ),
+    final text = widget.content;
+    while (true) {
+      final end = _nextStreamingBoundary(text, _tailStart);
+      if (end == null) break;
+      _stable.add(
+        RepaintBoundary(child: _markdown(text.substring(_tailStart, end))),
       );
+      _tailStart = end;
     }
-    if (_chunkTexts.length > chunks.length) {
-      // Content was reset/shrunk (e.g. 重试) — drop stale cache entries.
-      _chunkTexts.removeRange(chunks.length, _chunkTexts.length);
-      _chunkWidgets.removeRange(chunks.length, _chunkWidgets.length);
-    }
-    for (var i = 0; i < chunks.length; i++) {
-      final cached = i < _chunkTexts.length;
-      if (cached && _chunkTexts[i] == chunks[i]) continue;
-      final built = AppMarkdown(
-        content: chunks[i],
-        style: widget.style,
-        isStreaming: true,
-      );
-      if (cached) {
-        _chunkTexts[i] = chunks[i];
-        _chunkWidgets[i] = built;
-      } else {
-        _chunkTexts.add(chunks[i]);
-        _chunkWidgets.add(built);
-      }
-    }
+    final tail = text.substring(_tailStart);
+    // ShaderMask 会为整个子树分配离屏图层，不能覆盖不断增高的代码块。
+    final fade =
+        tail.length <= _kStreamingChunkSize * 2 && !_fenceStart.hasMatch(tail);
     return Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        for (var i = 0; i < _chunkWidgets.length - 1; i++) _chunkWidgets[i],
-        _StreamTailFade(child: _chunkWidgets.last),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ..._stable,
+        if (tail.isNotEmpty)
+          RepaintBoundary(
+            child: fade
+                ? _StreamTailFade(child: _markdown(tail))
+                : _markdown(tail),
+          ),
       ],
     );
   }
+}
+
+final _fenceStart = RegExp(r'^[ \t]*(`{3,}|~{3,})', multiLine: true);
+final _fenceEnd = RegExp(r'^[ \t]*(`{3,}|~{3,})[ \t\r]*\n', multiLine: true);
+final _codeOpening = RegExp(r'^```([^`\r\n]*)\r?\n');
+final _codeClosing = RegExp(r'^[ \t]*`{3,}$');
+final _mathDelimiter = RegExp(r'(?<!\\)(?:\$\$|\\\[|\\\])');
+final _markup = RegExp(r'^(?:\s|#{1,6} |[-+] |\d+\. )|[`*_$\[\]<>|~\\]');
+
+/// 只扫描尚未定稿的尾段。换行已经到达才固定边界，避免后续字符
+/// 把最后一行变成表格、代码围栏或公式的一部分。
+int? _nextStreamingBoundary(String text, int start) {
+  if (text.length - start <= _kStreamingChunkSize &&
+      _fenceStart.allMatches(text, start).isEmpty) {
+    return null;
+  }
+  var inMath = false;
+  for (var pos = start; pos < text.length;) {
+    final newline = text.indexOf('\n', pos);
+    final end = newline < 0 ? text.length : newline;
+    final fence = _fenceStart.matchAsPrefix(text, pos);
+    if (!inMath && fence != null) {
+      if (pos > start) return pos;
+      if (newline < 0) return null;
+      final marker = fence[1]!;
+      if (!text.contains(marker, end + 1)) return null;
+      for (final close in _fenceEnd.allMatches(text, end + 1)) {
+        if (close[1]!.startsWith(marker)) {
+          return close.end < text.length ? close.end : null;
+        }
+      }
+      return null;
+    }
+
+    if (!inMath &&
+        pos > start &&
+        end - pos > kStreamingLineLimit &&
+        !_markup.hasMatch(text.substring(pos, end))) {
+      return pos;
+    }
+
+    if (newline < 0 || newline + 1 >= text.length) return null;
+    final line = text.substring(pos, end);
+    for (final match in _mathDelimiter.allMatches(line)) {
+      inMath = switch (match[0]) {
+        r'\[' => true,
+        r'\]' => false,
+        _ => !inMath,
+      };
+    }
+    pos = newline + 1;
+    if (!inMath &&
+        pos - start >= _kStreamingChunkSize &&
+        !line.trimLeft().startsWith('|') &&
+        !line.trimLeft().startsWith('>')) {
+      return pos;
+    }
+  }
+  return null;
 }
 
 /// Fades the bottom edge of the active streaming tail so freshly arrived

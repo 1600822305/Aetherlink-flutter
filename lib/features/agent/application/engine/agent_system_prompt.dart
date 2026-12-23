@@ -28,10 +28,16 @@ String _modeGuide(AgentSessionMode mode) => switch (mode) {
 };
 
 const _kFileReadGuide =
-    'list_files 看目录，search_files 搜索，read_file_outline 定位长源码符号。'
-    '用 read_file 按行核对原文，多文件用 files，续读用返回的 start_line。';
+    '文件操作优先调用专用工具。list_files 看目录，search_files 搜索，read_file_outline 定位长源码符号。'
+    '用 read_file 按行核对原文，多文件用 files，续读用返回的 start_line。HTML 页面可用 preview_html 自检。';
 
-const _kFileWriteGuide = '单文件用 edit，多处用 edits。新建或覆盖用 write，覆盖和删除前须读全当前版本。';
+const _kFileWriteGuide =
+    '修改已有文件用 edit，同一文件多处修改用 edit 的 edits 数组。新建或整篇重写用 write，'
+    '建目录用 create_directory，移动或重命名用 move，删除用 delete_file。覆盖和删除前须读全当前版本。';
+
+const _kTerminalGuide =
+    '终端用于构建、测试、运行程序和 Git 等命令。专用工具能完成的文件操作必须用它们，'
+    '禁止用重定向、heredoc、sed -i 或脚本代写文件。编辑冲突先重读并修正参数，不能用终端绕过读取、审批或路径限制。';
 
 const _kPatchGuide =
     '多文件关联修改用 apply_patch，路径相对工作区。'
@@ -59,6 +65,8 @@ String buildAgentSystemPrompt({
       _kFileReadGuide,
       if (canWrite) _kFileWriteGuide,
       if (canWrite && task.workspaceId.isNotEmpty) _kPatchGuide,
+      if (canWrite && profile.tools.contains(AgentToolGroup.terminal))
+        _kTerminalGuide,
     ],
     if (environmentContext != null && environmentContext.trim().isNotEmpty)
       '[环境上下文]\n${environmentContext.trim()}',

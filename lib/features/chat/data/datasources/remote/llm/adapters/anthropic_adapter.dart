@@ -159,6 +159,7 @@ class AnthropicAdapter implements LlmGateway {
 
     await for (final event in decodeSse(byteStream)) {
       if (event.data.isEmpty) continue;
+      if (event.data == '[DONE]') break;
       final json = _tryDecodeFrame(event.data);
       if (json == null) {
         // 非 JSON 帧（代理 keep-alive、连接重置后的截断帧）跳过即可，但
@@ -169,6 +170,8 @@ class AnthropicAdapter implements LlmGateway {
         continue;
       }
 
+      // message_stop 之后代理仍可能保持 HTTP 连接，不能用断开连接作为工具派发信号。
+      if (json['type'] == 'message_stop') break;
       switch (json['type'] as String?) {
         case 'error':
           // 流中途出错（overloaded_error 等）：服务端随后正常关流，若不在

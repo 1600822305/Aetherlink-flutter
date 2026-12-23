@@ -18,14 +18,14 @@ import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/ag
 /// 工具行（方案 C）：命令类工具用深色终端小块显示完整命令（最多 2 行）
 /// + 元信息行；其余工具一行「中文动词 · 对象（文件名/关键词）· 右侧结果」。
 /// 未识别的工具（MCP 等）动词显示原工具名。点击 → 底部抽屉看完整参数/输出。
-class ToolRow extends StatelessWidget {
+class ToolRow extends ConsumerWidget {
   const ToolRow({required this.event, required this.taskId, super.key});
 
   final ToolCallEvent event;
   final String taskId;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final muted = cs.onSurface.withValues(alpha: 0.55);
@@ -42,7 +42,9 @@ class ToolRow extends StatelessWidget {
       ),
     };
     final (args, command) = _parsedOf(event);
-    final meta = _meta(event);
+    final meta = running && event.toolName == 'terminal_execute'
+        ? ref.watch(agentTerminalStageProvider((taskId: taskId, event: event)))
+        : _meta(event);
     final metaColor = failed ? cs.error : (running ? cs.primary : muted);
     final mono = theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace');
 
@@ -244,6 +246,7 @@ Map<String, dynamic> _args(String? raw) {
 /// 内置工具 → 中文动词；未识别的返回原工具名。
 String _verbOf(String tool) => switch (tool) {
   'read_file_outline' => '查看结构',
+  'preview_html' => '预览 HTML',
   'apply_patch' => '应用补丁',
   'read_file' || 'kb_read' || 'pptx_read' || 'pptx_outline' => '读取',
   'write' || 'pptx_draft' => '写入',

@@ -871,7 +871,12 @@ class _ToolFocus extends ConsumerWidget {
           active: active,
         );
       } else if (event.state == AgentToolCallState.running) {
-        body = _MonoPane(text: '\$ $cmd\n（等待工具结果…）', dark: true);
+        if (event.toolName == 'terminal_execute') {
+          label = ref.watch(
+            agentTerminalStageProvider((taskId: taskId, event: event)),
+          );
+        }
+        body = _MonoPane(text: '\$ $cmd\n（$label）', dark: true);
       } else {
         final out = _tailLines(
           event.resultDetail == null

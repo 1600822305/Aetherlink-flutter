@@ -190,6 +190,7 @@ const Set<String> _kNonWorkspaceTools = {
   'read_file',
   'read_file_outline',
   'search_files',
+  'preview_html',
   'pptx_check',
   'pptx_read',
   'pptx_outline',

@@ -88,6 +88,23 @@ void main() {
     }
   });
 
+  test('同时开放文件和终端时明确文件操作边界，区分 edit 的批量参数', () {
+    String prompt(AgentSessionMode mode) => buildAgentSystemPrompt(
+      task: task(mode),
+      profile: profile.copyWith(
+        tools: {AgentToolGroup.fileEditor, AgentToolGroup.terminal},
+      ),
+      events: const [],
+    );
+    for (final mode in [AgentSessionMode.code, AgentSessionMode.auto]) {
+      expect(prompt(mode), contains('edit 的 edits 数组'));
+      expect(prompt(mode), contains('禁止用重定向'));
+      expect(prompt(mode), contains('preview_html'));
+    }
+    expect(prompt(AgentSessionMode.plan), isNot(contains('终端用于')));
+    expect(filePrompt(AgentSessionMode.code), isNot(contains('终端用于')));
+  });
+
   test('已批准方案置尾注入系统提示（非 Plan 模式）', () {
     final prompt = buildAgentSystemPrompt(
       task: task(AgentSessionMode.code),

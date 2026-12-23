@@ -49,6 +49,22 @@ class InMemoryAgentEventStore implements AgentEventStore {
       List.of(eventsOf(taskId))..sort((a, b) => a.seq.compareTo(b.seq));
 
   @override
+  Future<List<AgentEvent>> getCheckpointContext(
+    String taskId, {
+    String? activeAnchorId,
+  }) async {
+    final events = await getEvents(taskId);
+    final hasAnchor = events.whereType<CheckpointEvent>().any(
+      (e) => e.id == activeAnchorId,
+    );
+    return events
+        .where(
+          (e) => e is CheckpointEvent || (!hasAnchor && e is UserMessageEvent),
+        )
+        .toList();
+  }
+
+  @override
   Future<UserMessageEvent> appendUserMessage(
     String taskId,
     String text, {
