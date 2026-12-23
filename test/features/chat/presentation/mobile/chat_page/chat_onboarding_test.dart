@@ -7,7 +7,6 @@ import 'package:aetherlink_flutter/app/di/model_access.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/message_list_states.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/model_setup_banner.dart';
-import 'package:aetherlink_flutter/features/chat/presentation/widgets/chat_input_bar/chat_input_bar.dart';
 import 'package:aetherlink_flutter/features/models/domain/current_model.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/model_provider.dart';
@@ -81,29 +80,20 @@ void main() {
     });
   });
 
-  group('ChatEmptyState starter prompts', () {
-    testWidgets('keeps the notice and lists the prompts', (tester) async {
+  group('ChatEmptyState', () {
+    testWidgets('shows only the empty conversation notice', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(home: Scaffold(body: ChatEmptyState())),
       );
 
       expect(find.text('对话开始了，请输入您的问题'), findsOneWidget);
-      expect(find.textContaining('MCP'), findsOneWidget);
-    });
-
-    testWidgets('tapping a prompt hands its text to the composer, unsent', (
-      tester,
-    ) async {
-      final inserted = <String>[];
-      ChatInputBar.registerInsertTextHook(inserted.add);
-      addTearDown(() => ChatInputBar.unregisterInsertTextHook(inserted.add));
-      await tester.pumpWidget(
-        const MaterialApp(home: Scaffold(body: ChatEmptyState())),
+      expect(
+        find.descendant(
+          of: find.byType(ChatEmptyState),
+          matching: find.byType(Text),
+        ),
+        findsOneWidget,
       );
-
-      await tester.tap(find.textContaining('MCP'));
-
-      expect(inserted, ['用三句话解释什么是 MCP，并举一个生活里的例子。']);
     });
 
     testWidgets('is not hidden behind the composer on a short screen', (
@@ -119,7 +109,8 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
-      expect(find.textContaining('MCP'), findsOneWidget);
+      final notice = find.text('对话开始了，请输入您的问题');
+      expect(tester.getBottomLeft(notice).dy, lessThanOrEqualTo(420 - 120));
     });
   });
 }

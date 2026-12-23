@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/chat_starter_prompts.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/system_prompt_bubble.dart';
 
 /// Static UI strings. The original ran these through i18n; they are ported
@@ -22,8 +21,7 @@ class ChatEmptyState extends StatelessWidget {
   /// the "新的对话开始了" notice.
   final bool showSystemPromptBubble;
 
-  /// Room kept clear at the bottom for the composer floating over the list, so
-  /// the starter prompts are never hidden behind it.
+  /// Room kept clear for the floating composer.
   final double bottomReserve;
 
   @override
@@ -42,10 +40,7 @@ class ChatEmptyState extends StatelessWidget {
     final content = Center(
       child: SingleChildScrollView(
         padding: EdgeInsets.only(bottom: bottomReserve),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [notice, const ChatStarterPrompts()],
-        ),
+        child: notice,
       ),
     );
     if (!showSystemPromptBubble) return content;
