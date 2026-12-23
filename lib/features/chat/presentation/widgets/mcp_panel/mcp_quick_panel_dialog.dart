@@ -634,13 +634,22 @@ class _McpQuickPanelViewState extends ConsumerState<_McpQuickPanelView>
                   t.textSecondary,
                 ),
               };
-              return Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _TypeChip(label: cfg.label, color: cfg.color),
-                  const SizedBox(width: 6),
-                  Text(label, style: TextStyle(fontSize: 11, color: color)),
-                ],
+              final canStart = server.isActive && st.canStart;
+              return InkWell(
+                onTap: canStart ? () => manager.ensureStarted(server.id) : null,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _TypeChip(label: cfg.label, color: cfg.color),
+                    const SizedBox(width: 6),
+                    Text(
+                      canStart
+                          ? '$label，点击${st.error == null ? '启动' : '重试'}'
+                          : label,
+                      style: TextStyle(fontSize: 11, color: color),
+                    ),
+                  ],
+                ),
               );
             },
           ),

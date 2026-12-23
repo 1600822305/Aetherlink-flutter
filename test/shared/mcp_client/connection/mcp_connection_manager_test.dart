@@ -448,7 +448,10 @@ void main() {
       final after = await manager.listTools(config.copyWith(name: 'renamed'));
 
       expect(connector.transports.single.listRequests, 2);
-      expect(after.single.definition.name, isNot(before.single.definition.name));
+      expect(
+        after.single.definition.name,
+        isNot(before.single.definition.name),
+      );
     });
 
     test('服务端通知工具变更后缓存失效', () async {
@@ -479,7 +482,11 @@ void main() {
       );
       addTearDown(mixed.dispose);
       final other = config.copyWith(id: 'stdio-2');
-      const broken = McpServer(id: 'http-1', name: 'x', type: McpServerType.sse);
+      const broken = McpServer(
+        id: 'http-1',
+        name: 'x',
+        type: McpServerType.sse,
+      );
 
       final found = await mixed.discoverTools([config, broken, other]);
 
@@ -602,6 +609,43 @@ void main() {
       expect(manager.stateOf(config.id).status, McpServerStatus.stopped);
     });
 
+    test('全局已启用时接入档案会补启动，并发接入和重复点击复用同一进程', () async {
+      await manager.reconcile([config]);
+      await Future.wait([
+        manager.ensureStarted(config.id),
+        manager.ensureStarted(config.id),
+      ]);
+      await manager.ensureStarted(config.id);
+      expect(connector.transports, hasLength(1));
+      expect(connector.transports.single.isClosed, isFalse);
+      expect(manager.stateOf(config.id).status, McpServerStatus.running);
+
+      await manager.closeServer(config);
+      await manager.ensureStarted(config.id);
+      expect(connector.transports, hasLength(2));
+      expect(manager.stateOf(config.id).status, McpServerStatus.running);
+    });
+
+    test('迟到的启动请求不拉起已停用或已删除的服务器', () async {
+      await manager.reconcile([config]);
+      await manager.reconcile([disabled]);
+      await manager.ensureStarted(config.id);
+      await manager.reconcile(const []);
+      await manager.ensureStarted(config.id);
+      expect(connector.transports, isEmpty);
+    });
+
+    test('用户主动重试跳过自动重连冷却并保留错误原因', () async {
+      final failed = _FailingConnector();
+      final pool = McpConnectionManager(connectors: [failed]);
+      addTearDown(pool.dispose);
+      await pool.reconcile([config]);
+      await pool.ensureStarted(config.id);
+      await pool.ensureStarted(config.id);
+      expect(failed.attempts, 2);
+      expect(pool.stateOf(config.id).error, 'cannot start');
+    });
+
     test('启用即拉起，停用即关闭', () async {
       await manager.reconcile([disabled]);
 
@@ -669,6 +713,7 @@ void main() {
       await lazyManager.reconcile([disabled]);
 
       await lazyManager.reconcile([config]);
+      await lazyManager.ensureStarted(config.id);
       expect(lazy.transports, isEmpty);
 
       await lazyManager.listTools(config);
@@ -678,7 +723,8 @@ void main() {
   });
 
   test('McpServerKind 分类', () {
-    McpServer of(McpServerType type) => McpServer(id: 'x', name: 'x', type: type);
+    McpServer of(McpServerType type) =>
+        McpServer(id: 'x', name: 'x', type: type);
 
     expect(of(McpServerType.sse).isHttp, isTrue);
     expect(of(McpServerType.streamableHttp).isHttp, isTrue);

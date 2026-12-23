@@ -83,6 +83,7 @@ class McpConnectionManager {
     bool isUnchanged(McpServer old, McpServer current) =>
         _fingerprint(old) == _fingerprint(current);
 
+    final stops = <Future<void>>[];
     for (final old in previous.values) {
       final current = next[old.id];
       final isGone = current == null;
@@ -90,17 +91,39 @@ class McpConnectionManager {
           current != null &&
           old.isActive &&
           (!current.isActive || !isUnchanged(old, current));
-      if (isGone || isStale) await closeServer(old);
+      if (isGone || isStale) stops.add(closeServer(old));
     }
+    if (stops.isNotEmpty) await Future.wait(stops);
 
     final starts = <Future<void>>[];
     for (final server in next.values) {
-      if (!server.isActive || !_connectorFor(server)!.connectsEagerly) continue;
+      if (!server.isActive) continue;
       final old = previous[server.id];
       if (old == null || old.isActive) continue;
-      starts.add(restartServer(server).then((_) {}, onError: (Object _) {}));
+      starts.add(ensureStarted(server.id));
     }
     await Future.wait(starts);
+  }
+
+  /// 接入档案不一定改变全局开关。显式启用时按最新配置补启动，
+  /// 复用正在启动或运行的进程，不影响其他档案，远程连接仍按需建立。
+  Future<void> ensureStarted(String id) async {
+    final server = _configured?[id];
+    if (_isDisposed ||
+        server == null ||
+        !server.isActive ||
+        _connectorFor(server)?.connectsEagerly != true) {
+      return;
+    }
+    if (!_live.containsKey(id) && !_pending.containsKey(id)) {
+      _failures.remove(id);
+      _logs.remove(id);
+    }
+    try {
+      await _clientFor(server);
+    } on Object {
+      // 连接失败由 _connect 写入状态，用户可查看日志或主动重试。
+    }
   }
 
   /// 状态变化通知（值为 server id），订阅后拉取 [stateOf]。
@@ -207,8 +230,9 @@ class McpConnectionManager {
   /// Closes [server]'s connection (stopping its process, for stdio) and drops
   /// it from the cache. The next call reconnects.
   Future<void> closeServer(McpServer server) async {
-    await _drop(server.id);
+    // 旧进程退出可能慢于下一次启动，不能在等待结束后覆盖新连接的状态。
     _setStatus(server.id, McpServerStatus.stopped);
+    await _drop(server.id);
   }
 
   /// 停掉再重新拉起（设置页「重启」按钮 / stdio 启用开关）。
@@ -250,7 +274,8 @@ class McpConnectionManager {
       } on McpTransportException catch (error) {
         await _evict(server.id, client, error);
         final canRetry =
-            !hasRetried && (isIdempotent || error is McpSessionExpiredException);
+            !hasRetried &&
+            (isIdempotent || error is McpSessionExpiredException);
         if (!canRetry) rethrow;
         hasRetried = true;
       }
@@ -274,7 +299,8 @@ class McpConnectionManager {
     // 每轮都为一个坏掉的服务器重新等一遍超时（或再拉一次进程）。
     final failure = _failures[id];
     if (failure != null) {
-      if (failure.fingerprint == fingerprint && _now().isBefore(failure.until)) {
+      if (failure.fingerprint == fingerprint &&
+          _now().isBefore(failure.until)) {
         throw McpTransportException('${failure.message}（稍后自动重试）');
       }
       _failures.remove(id);
