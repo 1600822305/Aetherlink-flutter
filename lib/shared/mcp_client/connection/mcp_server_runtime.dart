@@ -20,6 +20,8 @@ class McpServerRuntimeState {
   });
 
   final McpServerStatus status;
+  bool get canStart =>
+      status == McpServerStatus.stopped || status == McpServerStatus.error;
   final String? error;
   final List<String> logs;
 }
