@@ -88,12 +88,14 @@ class _ChatSidebarState extends ConsumerState<ChatSidebar>
     final showTranslate = tabController.index != settingsIndex;
     final scope = SidebarScope.watch(context);
     final isDocked = scope?.isDocked ?? false;
+    final isFloating =
+        !isDocked && scope?.displayMode == SidebarDisplayMode.floating;
     return SafeArea(
-      top: isDocked || scope?.displayMode == SidebarDisplayMode.floating,
+      top: isDocked || isFloating,
       right: !isDocked,
       child: Column(
         children: [
-          _CloseRow(isDocked: isDocked),
+          if (!isFloating) _CloseRow(isDocked: isDocked),
           _SidebarTabBar(controller: tabController, showNotes: showNotes),
           Expanded(
             // Uses the shared [InstantSwitchTabView] (IndexedStack under the
