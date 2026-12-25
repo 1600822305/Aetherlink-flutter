@@ -7,6 +7,7 @@ import 'package:aetherlink_flutter/features/chat/domain/repositories/chat_reposi
 
 export 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart'
     show
+        defaultFloatingSidebarWidth,
         isWideSidebarLayout,
         kSidebarMobileBreakpoint,
         kSidebarMobileMax,
@@ -14,7 +15,8 @@ export 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart'
         kSidebarWidthMax,
         kSidebarWidthMin,
         kSidebarWidthPresets,
-        safeMaxSidebarWidth;
+        safeMaxSidebarWidth,
+        sidebarWidthBounds;
 
 part 'sidebar_settings_controller.g.dart';
 
@@ -91,21 +93,25 @@ class SidebarSettingsController extends _$SidebarSettingsController
       persist(state.copyWith(selectableMessageText: value));
 
   // ── 侧边栏宽度 ──────────────────────────────────────────────────────────
-  /// Live-previews 侧边栏宽度 without persisting — the dialog drives this on every
-  /// drag so the drawer resizes in real time, then commits with [setSidebarWidth]
-  /// on 保存 or reverts to the original value on 取消 (mirrors `SidebarWidthDialog`).
+  /// 宽屏分栏拖动时预览宽度。
   void previewSidebarWidth(double value) =>
       state = state.copyWith(sidebarWidth: value);
 
-  /// Commits 侧边栏宽度; the value is clamped against the live screen width by the
-  /// dialog before it reaches here.
+  /// 松开分隔条后提交宽度。
   void setSidebarWidth(double value) =>
       persist(state.copyWith(sidebarWidth: value));
 
-  // ── 侧边栏显示方式 ──────────────────────────────────────────────────────
-  /// Sets 侧边栏显示方式 (wired: [SidebarHost] switches between overlay/push).
-  void setSidebarDisplayMode(SidebarDisplayMode value) =>
-      persist(state.copyWith(sidebarDisplayMode: value));
+  /// 只预览布局字段，其他设置仍以当前值为准。
+  void previewSidebarLayout(SidebarSettings layout) {
+    state = state.copyWith(
+      sidebarWidth: layout.sidebarWidth,
+      floatingSidebarWidth: layout.floatingSidebarWidth,
+      sidebarDisplayMode: layout.sidebarDisplayMode,
+      settingsLayoutMode: layout.settingsLayoutMode,
+    );
+  }
+
+  void saveSidebarLayout() => persist(state);
 
   /// Persists the wide-screen docked collapsed state (tablet/desktop).
   void setSidebarCollapsedOnWide(bool value) =>
@@ -164,10 +170,6 @@ class SidebarSettingsController extends _$SidebarSettingsController
 
   void setHtmlDetectBareDocuments(bool value) =>
       persist(state.copyWith(htmlDetectBareDocuments: value));
-
-  // ── 设置 tab 布局模式 ─────────────────────────────────────────────────────
-  void setSettingsLayoutMode(SettingsLayoutMode value) =>
-      persist(state.copyWith(settingsLayoutMode: value));
 
   // ── 侧边栏笔记入口 ────────────────────────────────────────────────────────
   /// Toggles the sidebar 笔记 Tab (wired: [ChatSidebar] adds/removes the tab).

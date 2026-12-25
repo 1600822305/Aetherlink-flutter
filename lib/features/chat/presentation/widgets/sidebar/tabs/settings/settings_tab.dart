@@ -555,23 +555,17 @@ class _SettingsEntryRow extends ConsumerWidget {
             color: theme.dividerColor,
             margin: const EdgeInsets.symmetric(horizontal: 4),
           ),
-          // 侧边栏布局 toggle → 打开布局对话框（显示方式 + 宽度）。
-          Material(
-            color: _panelButtonBg,
-            shape: const CircleBorder(),
-            child: InkWell(
-              onTap: () => showSidebarLayoutDialog(context, ref),
-              customBorder: const CircleBorder(),
-              child: const SizedBox(
-                width: 28,
-                height: 28,
-                child: Icon(
-                  LucideIcons.panelLeft,
-                  size: 18,
-                  color: kSidebarMutedIcon,
-                ),
-              ),
+          IconButton(
+            tooltip: '侧边栏布局',
+            onPressed: () => showSidebarLayoutDialog(context, ref),
+            iconSize: 18,
+            style: IconButton.styleFrom(
+              backgroundColor: _panelButtonBg,
+              foregroundColor: kSidebarMutedIcon,
+              minimumSize: const Size.square(32),
+              padding: EdgeInsets.zero,
             ),
+            icon: const Icon(LucideIcons.panelLeft),
           ),
         ],
       ),

@@ -10,7 +10,6 @@ import 'package:aetherlink_flutter/app/di/notes_sidebar_access.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar_controllers.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
-import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_settings.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar/tabs/assistant_tab.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar/tabs/settings/settings_tab.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar/tabs/topic_tab.dart';
@@ -34,7 +33,7 @@ class _ChatSidebarState extends ConsumerState<ChatSidebar>
   TabController? _tabController;
 
   /// (Re)creates the tab controller when the tab count changes (the 笔记 Tab is
-  /// added/removed by the [SidebarSettings.showNotesSidebarTab] toggle). The
+  /// added/removed by the `showNotesSidebarTab` toggle). The
   /// previous index is preserved (clamped) so toggling keeps the active tab.
   void _syncController(int length) {
     final existing = _tabController;
@@ -72,7 +71,6 @@ class _ChatSidebarState extends ConsumerState<ChatSidebar>
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final showNotes = ref.watch(
       sidebarSettingsControllerProvider.select((s) => s.showNotesSidebarTab),
     );
@@ -88,9 +86,10 @@ class _ChatSidebarState extends ConsumerState<ChatSidebar>
     });
     final settingsIndex = tabCount - 1;
     final showTranslate = tabController.index != settingsIndex;
-    final isDocked = SidebarScope.watch(context)?.isDocked ?? false;
-    final body = SafeArea(
-      top: isDocked,
+    final scope = SidebarScope.watch(context);
+    final isDocked = scope?.isDocked ?? false;
+    return SafeArea(
+      top: isDocked || scope?.displayMode == SidebarDisplayMode.floating,
       right: !isDocked,
       child: Column(
         children: [
@@ -116,39 +115,6 @@ class _ChatSidebarState extends ConsumerState<ChatSidebar>
           if (showTranslate) const _BottomActionRow(),
         ],
       ),
-    );
-
-    if (isDocked) {
-      return Material(color: theme.colorScheme.surface, child: body);
-    }
-
-    // 窄屏抽屉：设置 tab 的「侧边栏宽度」对话框驱动这里；按当前屏宽 clamp 到安全范围。
-    final rawWidth = ref.watch(
-      sidebarSettingsControllerProvider.select((s) => s.sidebarWidth),
-    );
-    final maxWidth = safeMaxSidebarWidth(MediaQuery.sizeOf(context).width);
-    final drawerWidth = rawWidth.clamp(kSidebarWidthMin, maxWidth);
-    // 推开模式下聊天页紧贴抽屉右边缘，圆角会露出深色遮罩（黑缺口），故改直角；
-    // 覆盖模式保留原版 `0 16px 16px 0` 圆角。
-    final pushed = ref.watch(
-      sidebarSettingsControllerProvider.select(
-        (s) => s.sidebarDisplayMode == SidebarDisplayMode.push,
-      ),
-    );
-
-    return Drawer(
-      width: drawerWidth,
-      backgroundColor: theme.colorScheme.surface,
-      // Original mobile drawer: `border-radius: 0 16px 16px 0` (覆盖模式)。
-      shape: pushed
-          ? const RoundedRectangleBorder()
-          : const RoundedRectangleBorder(
-              borderRadius: BorderRadius.only(
-                topRight: Radius.circular(16),
-                bottomRight: Radius.circular(16),
-              ),
-            ),
-      child: body,
     );
   }
 }

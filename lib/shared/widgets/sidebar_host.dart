@@ -1,9 +1,6 @@
 /// Responsive sidebar host shared by main shells (chat & agent).
 ///
-/// * Narrow viewports (`width < kSidebarMobileBreakpoint`): renders a mobile
-///   drawer that slides in from the left edge in either `overlay` (over a
-///   scrim) or `push` (translating the main page right) style, with left-edge
-///   open-drag, scrim tap/drag close, IME dismiss, and back-button handling.
+/// * Narrow viewports support overlay, push and floating drawers.
 /// * Wide viewports (`width >= kSidebarMobileBreakpoint`, tablets & desktops):
 ///   renders a docked side-by-side split layout with the sidebar visible by
 ///   default, collapsible via [SidebarController.toggleSidebar], and resizable
@@ -12,8 +9,15 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
+
+import 'package:aetherlink_flutter/shared/domain/sidebar_display_mode.dart';
+import 'package:aetherlink_flutter/shared/widgets/floating_sidebar_layout.dart';
+
+export 'package:aetherlink_flutter/shared/domain/sidebar_display_mode.dart';
 
 /// 侧边栏宽度下限 (px)。
 const double kSidebarWidthMin = 280;
@@ -50,6 +54,27 @@ double safeMaxSidebarWidth(double screenWidth) {
   return math.max(kSidebarWidthMin, math.min(kSidebarWidthMax, viewportLimit));
 }
 
+double defaultFloatingSidebarWidth(double screenWidth) =>
+    math.min(screenWidth * 0.8, 326.0);
+
+/// 预览与实际布局共享同一范围。小屏也要给收起手势留出空间。
+(double, double) sidebarWidthBounds(
+  double screenWidth,
+  SidebarDisplayMode mode,
+) {
+  final max = safeMaxSidebarWidth(screenWidth);
+  if (mode != SidebarDisplayMode.floating || isWideSidebarLayout(screenWidth)) {
+    return (kSidebarWidthMin, max);
+  }
+  // 居中缩放后，卡片左边缘还会额外右移半个缩放差。
+  final inset = screenWidth * FloatingSidebarLayout.kScaleDelta / 2;
+  final automatic = defaultFloatingSidebarWidth(screenWidth);
+  return (
+    math.min(kSidebarWidthMin, automatic),
+    math.max(automatic, math.min(max, screenWidth - inset - 48)),
+  );
+}
+
 /// The open/close surface a [SidebarHost] exposes to its descendants via
 /// [SidebarScope].
 abstract class SidebarController {
@@ -78,6 +103,7 @@ abstract class SidebarController {
 class SidebarScope extends InheritedWidget {
   const SidebarScope({
     required this.controller,
+    required this.displayMode,
     required this.isDocked,
     required this.isSidebarOpen,
     required super.child,
@@ -85,6 +111,7 @@ class SidebarScope extends InheritedWidget {
   });
 
   final SidebarController controller;
+  final SidebarDisplayMode displayMode;
   final bool isDocked;
   final bool isSidebarOpen;
 
@@ -107,6 +134,7 @@ class SidebarScope extends InheritedWidget {
   @override
   bool updateShouldNotify(SidebarScope oldWidget) =>
       controller != oldWidget.controller ||
+      displayMode != oldWidget.displayMode ||
       isDocked != oldWidget.isDocked ||
       isSidebarOpen != oldWidget.isSidebarOpen;
 }
@@ -117,7 +145,8 @@ class SidebarHost extends StatefulWidget {
     required this.child,
     required this.drawer,
     this.width = 350,
-    this.pushContent = false,
+    this.displayMode = SidebarDisplayMode.overlay,
+    this.floatingWidth,
     this.dockedCollapsed = false,
     this.onDockedCollapsedChanged,
     this.onWidthPreview,
@@ -136,9 +165,10 @@ class SidebarHost extends StatefulWidget {
   /// Desired sidebar width (px), clamped to `[kSidebarWidthMin, safeMax]`.
   final double width;
 
-  /// In narrow-screen drawer mode, translates [child] right by drawer width
-  /// instead of sliding over it with a scrim.
-  final bool pushContent;
+  final SidebarDisplayMode displayMode;
+
+  /// null 表示悬浮模式跟随窗口宽度。
+  final double? floatingWidth;
 
   /// Persisted collapsed preference in wide-screen docked mode (`false` =
   /// visible by default).
@@ -169,12 +199,30 @@ class _SidebarHostState extends State<SidebarHost>
     implements SidebarController {
   static const double _edgeDragWidth = 24;
   static const double _minFlingVelocity = 365;
+  static const double _floatingMinFlingVelocity = 326;
   static const double _flingVelocity = 1.5;
   static const double _maxScrimOpacity = 0.54;
   static const double _resizeHandleWidth = 8;
   static const Duration _dockedAnimDuration = Duration(milliseconds: 220);
 
+  static final _floatingSpring = SpringDescription.withDampingRatio(
+    mass: 1,
+    stiffness: 1400,
+    ratio: 0.9,
+  );
+  static final _releaseSpring = SpringDescription.withDampingRatio(
+    mass: 1,
+    stiffness: 700,
+    ratio: 0.9,
+  );
+  // 布局预览会更换两层的父节点，保留输入草稿、滚动位置和侧栏 tab。
+  final _contentKey = GlobalKey();
+  final _drawerKey = GlobalKey();
   late final AnimationController _ac;
+  bool _draggingDrawer = false;
+
+  bool get _isFloating =>
+      !_isDocked && widget.displayMode == SidebarDisplayMode.floating;
 
   bool _initialized = false;
   bool _isDocked = false;
@@ -199,16 +247,20 @@ class _SidebarHostState extends State<SidebarHost>
     _ac.addListener(_onProgress);
   }
 
+  void _resolveWidth(double screenWidth) {
+    final (min, max) = sidebarWidthBounds(screenWidth, widget.displayMode);
+    _maxWidth = max;
+    final desired = _isFloating
+        ? widget.floatingWidth ?? defaultFloatingSidebarWidth(screenWidth)
+        : _draggingWidth ?? widget.width;
+    _drawerWidth = desired.clamp(min, max).toDouble();
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final screenWidth = MediaQuery.sizeOf(context).width;
     final docked = isWideSidebarLayout(screenWidth);
-    _maxWidth = safeMaxSidebarWidth(screenWidth);
-    _drawerWidth = (_draggingWidth ?? widget.width)
-        .clamp(kSidebarWidthMin, _maxWidth)
-        .toDouble();
-
     if (!_initialized) {
       _initialized = true;
       _isDocked = docked;
@@ -222,6 +274,7 @@ class _SidebarHostState extends State<SidebarHost>
     if (_isDocked != docked) {
       _isDocked = docked;
       _draggingWidth = null;
+      _draggingDrawer = false;
       _hoveringDivider = false;
       _ac.stop();
       if (docked) {
@@ -238,8 +291,9 @@ class _SidebarHostState extends State<SidebarHost>
   @override
   void didUpdateWidget(covariant SidebarHost oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_draggingWidth == null) {
-      _drawerWidth = widget.width.clamp(kSidebarWidthMin, _maxWidth).toDouble();
+    if (oldWidget.displayMode != widget.displayMode && _draggingDrawer) {
+      _draggingDrawer = false;
+      _ac.value = _ac.value >= 0.5 ? 1 : 0;
     }
     if (oldWidget.dockedCollapsed != widget.dockedCollapsed && _isDocked) {
       final wantOpen = !widget.dockedCollapsed;
@@ -302,12 +356,37 @@ class _SidebarHostState extends State<SidebarHost>
     }
   }
 
+  void _settleDrawer(bool open, {double? releaseVelocity}) {
+    if (!_isFloating) {
+      _ac.fling(velocity: open ? _flingVelocity : -_flingVelocity);
+      return;
+    }
+    final target = open ? 1.0 : 0.0;
+    if (_ac.value == target || MediaQuery.disableAnimationsOf(context)) {
+      _ac.value = target;
+      return;
+    }
+    final simulation = SpringSimulation(
+      releaseVelocity == null ? _floatingSpring : _releaseSpring,
+      _ac.value,
+      target,
+      (releaseVelocity ?? 0) / math.max(_drawerWidth, 1.0),
+      tolerance: const Tolerance(distance: 0.001, velocity: 0.05),
+      snapToEnd: true,
+    );
+    if (open) {
+      _ac.animateWith(simulation);
+    } else {
+      _ac.animateBackWith(simulation);
+    }
+  }
+
   @override
   void openSidebar() {
     if (_isDocked) {
       _setDockedOpen(true);
     } else {
-      _ac.fling(velocity: _flingVelocity);
+      _settleDrawer(true);
     }
   }
 
@@ -316,7 +395,7 @@ class _SidebarHostState extends State<SidebarHost>
     if (_isDocked) {
       _setDockedOpen(false);
     } else {
-      _ac.fling(velocity: -_flingVelocity);
+      _settleDrawer(false);
     }
   }
 
@@ -329,9 +408,12 @@ class _SidebarHostState extends State<SidebarHost>
     }
   }
 
+  bool get _drawerVisible =>
+      !_isDocked && (_isFloating ? _ac.value > 0 : isSidebarOpen);
+
   @override
   void closeIfDrawer() {
-    if (!_isDocked && isSidebarOpen) {
+    if (_drawerVisible) {
       closeSidebar();
     }
   }
@@ -344,7 +426,7 @@ class _SidebarHostState extends State<SidebarHost>
 
   // ── Back-button handling ───────────────────────────────────────────────────
   void _handleBackButton() {
-    if (!_isDocked && isSidebarOpen) {
+    if (_drawerVisible) {
       closeSidebar();
       return;
     }
@@ -390,24 +472,38 @@ class _SidebarHostState extends State<SidebarHost>
 
   // ── Narrow drawer drag handling ────────────────────────────────────────────
   void _onDragUpdate(DragUpdateDetails details) {
-    if (_drawerWidth <= 0) return;
+    if (!_draggingDrawer || _drawerWidth <= 0) return;
     _ac.value = (_ac.value + details.primaryDelta! / _drawerWidth).clamp(
       0.0,
       1.0,
     );
   }
 
-  void _onDragStart(DragStartDetails details) => _ac.stop();
+  void _onDragStart(DragStartDetails details) {
+    _draggingDrawer = true;
+    _ac.stop();
+  }
+
+  void _onDragCancel() {
+    if (!_draggingDrawer) return;
+    _draggingDrawer = false;
+    _settleDrawer(_ac.value >= 0.5, releaseVelocity: 0);
+  }
 
   void _onDragEnd(DragEndDetails details) {
+    if (!_draggingDrawer) return;
+    _draggingDrawer = false;
     final velocity = details.primaryVelocity ?? 0.0;
     final bool open;
-    if (velocity.abs() >= _minFlingVelocity) {
+    final threshold = _isFloating
+        ? _floatingMinFlingVelocity
+        : _minFlingVelocity;
+    if (velocity.abs() >= threshold) {
       open = velocity > 0;
     } else {
       open = _ac.value >= 0.5;
     }
-    _ac.fling(velocity: open ? _flingVelocity : -_flingVelocity);
+    _settleDrawer(open, releaseVelocity: velocity);
   }
 
   // ── Wide docked divider resize handling ────────────────────────────────────
@@ -441,15 +537,22 @@ class _SidebarHostState extends State<SidebarHost>
   @override
   Widget build(BuildContext context) {
     final screenWidth = MediaQuery.sizeOf(context).width;
-    _maxWidth = safeMaxSidebarWidth(screenWidth);
-    _drawerWidth = (_draggingWidth ?? widget.width)
-        .clamp(kSidebarWidthMin, _maxWidth)
-        .toDouble();
-
-    final drawerBoundary = RepaintBoundary(child: widget.drawer);
-    final narrowChildBoundary = _isDocked
-        ? null
-        : RepaintBoundary(child: widget.child);
+    _resolveWidth(screenWidth);
+    final drawerBody = RepaintBoundary(key: _drawerKey, child: widget.drawer);
+    final surface = Theme.of(context).colorScheme.surface;
+    final drawerBoundary = _isDocked || _isFloating
+        ? Material(color: surface, child: drawerBody)
+        : Drawer(
+            width: _drawerWidth,
+            backgroundColor: surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: widget.displayMode == SidebarDisplayMode.overlay
+                  ? const BorderRadius.horizontal(right: Radius.circular(16))
+                  : BorderRadius.zero,
+            ),
+            child: drawerBody,
+          );
+    final content = RepaintBoundary(key: _contentKey, child: widget.child);
 
     return AnimatedBuilder(
       animation: _ac,
@@ -457,10 +560,11 @@ class _SidebarHostState extends State<SidebarHost>
         final t = _ac.value;
         final w = _drawerWidth;
         final openNow = isSidebarOpen;
-        final interceptBack = widget.handleBackExit || (!_isDocked && openNow);
+        final interceptBack = widget.handleBackExit || _drawerVisible;
 
         return SidebarScope(
           controller: this,
+          displayMode: widget.displayMode,
           isDocked: _isDocked,
           isSidebarOpen: openNow,
           child: PopScope(
@@ -469,13 +573,8 @@ class _SidebarHostState extends State<SidebarHost>
               if (!didPop) _handleBackButton();
             },
             child: _isDocked
-                ? _buildDockedLayout(context, w, t, drawerBoundary)
-                : _buildDrawerLayout(
-                    w,
-                    t,
-                    drawerBoundary,
-                    narrowChildBoundary!,
-                  ),
+                ? _buildDockedLayout(context, w, t, drawerBoundary, content)
+                : _buildDrawerLayout(w, t, drawerBoundary, content),
           ),
         );
       },
@@ -487,6 +586,7 @@ class _SidebarHostState extends State<SidebarHost>
     double w,
     double t,
     Widget drawer,
+    Widget content,
   ) {
     final theme = Theme.of(context);
     final visibleWidth = w * t;
@@ -528,7 +628,7 @@ class _SidebarHostState extends State<SidebarHost>
               child: MediaQuery.removePadding(
                 context: context,
                 removeLeft: showDivider,
-                child: widget.child,
+                child: content,
               ),
             ),
           ],
@@ -558,7 +658,24 @@ class _SidebarHostState extends State<SidebarHost>
   }
 
   Widget _buildDrawerLayout(double w, double t, Widget drawer, Widget content) {
-    final pushed = widget.pushContent;
+    if (_isFloating) {
+      return GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        dragStartBehavior: DragStartBehavior.down,
+        onHorizontalDragStart: _onDragStart,
+        onHorizontalDragUpdate: _onDragUpdate,
+        onHorizontalDragEnd: _onDragEnd,
+        onHorizontalDragCancel: _onDragCancel,
+        child: FloatingSidebarLayout(
+          width: w,
+          progress: t,
+          drawer: drawer,
+          content: content,
+          onDismiss: closeSidebar,
+        ),
+      );
+    }
+    final pushed = widget.displayMode == SidebarDisplayMode.push;
 
     return Stack(
       children: [
@@ -570,6 +687,7 @@ class _SidebarHostState extends State<SidebarHost>
                   onHorizontalDragStart: _onDragStart,
                   onHorizontalDragUpdate: _onDragUpdate,
                   onHorizontalDragEnd: _onDragEnd,
+                  onHorizontalDragCancel: _onDragCancel,
                   child: content,
                 )
               : content,
@@ -583,6 +701,7 @@ class _SidebarHostState extends State<SidebarHost>
               onHorizontalDragStart: _onDragStart,
               onHorizontalDragUpdate: _onDragUpdate,
               onHorizontalDragEnd: _onDragEnd,
+              onHorizontalDragCancel: _onDragCancel,
               child: ColoredBox(
                 color: Colors.black.withValues(alpha: _maxScrimOpacity * t),
               ),
@@ -599,6 +718,7 @@ class _SidebarHostState extends State<SidebarHost>
             onHorizontalDragStart: _onDragStart,
             onHorizontalDragUpdate: _onDragUpdate,
             onHorizontalDragEnd: _onDragEnd,
+            onHorizontalDragCancel: _onDragCancel,
             child: const SizedBox.expand(),
           ),
         ),
@@ -614,6 +734,7 @@ class _SidebarHostState extends State<SidebarHost>
               onHorizontalDragStart: _onDragStart,
               onHorizontalDragUpdate: _onDragUpdate,
               onHorizontalDragEnd: _onDragEnd,
+              onHorizontalDragCancel: _onDragCancel,
               child: drawer,
             ),
           ),
