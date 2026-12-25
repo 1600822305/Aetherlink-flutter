@@ -7,7 +7,6 @@ import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/di/app_main_mode.dart';
-import 'package:aetherlink_flutter/app/di/sidebar_layout_access.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/sidebar/tabs/agent_profile_tab.dart';
@@ -54,7 +53,6 @@ class _AgentSidebarState extends ConsumerState<AgentSidebar>
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     // 持久化的 tab 索引是异步 hydrate 的：冷启动后第一次开抽屉时存储值可能
     // 晚于控制器创建才到，监听到后补一次跳转。
     ref.listen(agentSidebarTabIndexProvider, (_, next) {
@@ -63,10 +61,11 @@ class _AgentSidebarState extends ConsumerState<AgentSidebar>
       }
     });
 
-    final isDocked = SidebarScope.watch(context)?.isDocked ?? false;
+    final scope = SidebarScope.watch(context);
+    final isDocked = scope?.isDocked ?? false;
 
-    final body = SafeArea(
-      top: isDocked,
+    return SafeArea(
+      top: isDocked || scope?.displayMode == SidebarDisplayMode.floating,
       right: !isDocked,
       child: Column(
         children: [
@@ -88,30 +87,6 @@ class _AgentSidebarState extends ConsumerState<AgentSidebar>
           const _BottomActionRow(),
         ],
       ),
-    );
-
-    if (isDocked) {
-      return Material(color: theme.colorScheme.surface, child: body);
-    }
-
-    final sidebarLayout = ref.watch(sidebarLayoutStateProvider);
-    final maxWidth = safeMaxSidebarWidth(MediaQuery.sizeOf(context).width);
-    final drawerWidth = sidebarLayout.width
-        .clamp(kSidebarWidthMin, maxWidth)
-        .toDouble();
-
-    return Drawer(
-      width: drawerWidth,
-      backgroundColor: theme.colorScheme.surface,
-      shape: sidebarLayout.pushContent
-          ? const RoundedRectangleBorder()
-          : const RoundedRectangleBorder(
-              borderRadius: BorderRadius.only(
-                topRight: Radius.circular(16),
-                bottomRight: Radius.circular(16),
-              ),
-            ),
-      child: body,
     );
   }
 }

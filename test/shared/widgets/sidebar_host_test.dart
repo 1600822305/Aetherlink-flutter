@@ -12,7 +12,7 @@ void main() {
 
   Widget buildHarness({
     double width = 350,
-    bool pushContent = false,
+    SidebarDisplayMode displayMode = SidebarDisplayMode.overlay,
     bool dockedCollapsed = false,
     ValueChanged<bool>? onDockedCollapsedChanged,
     ValueChanged<double>? onWidthPreview,
@@ -22,7 +22,7 @@ void main() {
     return MaterialApp(
       home: SidebarHost(
         width: width,
-        pushContent: pushContent,
+        displayMode: displayMode,
         dockedCollapsed: dockedCollapsed,
         onDockedCollapsedChanged: onDockedCollapsedChanged,
         onWidthPreview: onWidthPreview,

@@ -230,7 +230,8 @@ class AgentHomePage extends ConsumerWidget {
     final sidebarLayout = ref.watch(sidebarLayoutStateProvider);
     return SidebarHost(
       width: sidebarLayout.width,
-      pushContent: sidebarLayout.pushContent,
+      floatingWidth: sidebarLayout.floatingWidth,
+      displayMode: sidebarLayout.displayMode,
       dockedCollapsed: sidebarLayout.collapsedOnWide,
       onDockedCollapsedChanged: (v) => setAppSidebarCollapsedOnWide(ref, v),
       onWidthCommit: (w) => commitAppSidebarWidth(ref, w),

@@ -1,42 +1,47 @@
 /// App-level composition seam：跨主界面（聊天 / 智能体）共享侧边栏布局偏好
-/// （宽度、窄屏推开模式、宽屏折叠状态），避免 feature 之间直接互相依赖
+/// （宽度、窄屏显示模式、宽屏折叠状态），避免 feature 之间直接互相依赖
 /// （见 test/architecture/import_boundaries_test.dart）。
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
-import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_settings.dart';
+import 'package:aetherlink_flutter/shared/domain/sidebar_display_mode.dart';
 
 /// 侧边栏布局状态只读快照（与具体 feature 实体解耦）。
 class SidebarLayoutState {
   const SidebarLayoutState({
     required this.width,
-    required this.pushContent,
+    required this.displayMode,
+    required this.floatingWidth,
     required this.collapsedOnWide,
   });
 
   final double width;
-  final bool pushContent;
+  final SidebarDisplayMode displayMode;
+  final double? floatingWidth;
   final bool collapsedOnWide;
 
   @override
   bool operator ==(Object other) =>
       other is SidebarLayoutState &&
       other.width == width &&
-      other.pushContent == pushContent &&
+      other.floatingWidth == floatingWidth &&
+      other.displayMode == displayMode &&
       other.collapsedOnWide == collapsedOnWide;
 
   @override
-  int get hashCode => Object.hash(width, pushContent, collapsedOnWide);
+  int get hashCode =>
+      Object.hash(width, floatingWidth, displayMode, collapsedOnWide);
 }
 
-/// 跨主界面监听当前侧边栏布局设置（宽度、窄屏推开方式、宽屏折叠状态）。
+/// 跨主界面监听当前侧边栏布局设置（宽度、窄屏显示方式、宽屏折叠状态）。
 final sidebarLayoutStateProvider = Provider<SidebarLayoutState>((ref) {
   final settings = ref.watch(sidebarSettingsControllerProvider);
   return SidebarLayoutState(
     width: settings.sidebarWidth,
-    pushContent: settings.sidebarDisplayMode == SidebarDisplayMode.push,
+    displayMode: settings.sidebarDisplayMode,
+    floatingWidth: settings.floatingSidebarWidth,
     collapsedOnWide: settings.sidebarCollapsedOnWide,
   );
 });
