@@ -85,18 +85,20 @@ Future<Message?> _syncedMessage(
   );
 }
 
-/// 崩溃恢复：把 [topicId] 里上次运行遗留在 streaming 状态的消息落定（对齐
+/// 崩溃恢复：把 [messages] 里上次运行遗留在 streaming 状态的消息落定（对齐
 /// Cherry Studio 启动时的 `reconcileStalePendingMessages`）。检查点持久化让
 /// 闪退前的正文/思考/工具块都已在库里：有内容就按 success 保留（对话不丢），
 /// 一点内容都没有才标记 error；块级的 streaming/processing 状态一并落定，
 /// 其中未完成的工具块标记为 error（结果已随进程一起丢失），避免重启后出现
 /// 永远转圈的气泡。仅在该话题没有活跃流时调用。
-Future<void> settleInterruptedMessages(
+///
+/// 返回是否改动了数据库；为 true 时调用方手里的 [messages] 已过期，需要重读。
+Future<bool> settleInterruptedMessages(
   ChatRepository repo,
-  String topicId,
+  List<Message> messages,
 ) async {
+  var changed = false;
   try {
-    final messages = await repo.getMessagesByTopicId(topicId);
     for (final message in messages) {
       if (message.status != MessageStatus.streaming) continue;
       final blocks = await repo.getMessageBlocksByMessageId(message.id);
@@ -165,10 +167,12 @@ Future<void> settleInterruptedMessages(
             ),
         ],
       );
+      changed = true;
     }
   } on Object catch (_) {
     // Recovery is best-effort; never block loading the conversation.
   }
+  return changed;
 }
 
 /// Replaces a still-`processing` media placeholder ([ImageBlock]/[VideoBlock]

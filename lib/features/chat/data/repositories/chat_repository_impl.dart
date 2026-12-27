@@ -70,16 +70,22 @@ class ChatRepositoryImpl implements ChatRepository {
       _db.messageDao.getByTopicId(topicId);
 
   @override
-  Future<List<Message>> getBranchMessages(String topicId) async {
+  Future<List<Message>> getBranchMessages(String topicId) async =>
+      (await getTopicMessages(topicId)).displayed;
+
+  @override
+  Future<({List<Message> displayed, List<Message> all})> getTopicMessages(
+    String topicId,
+  ) async {
     final tree = await _db.messageDao.ensureTopicMessageTree(topicId);
-    if (tree.isUnresolved) {
-      return tree.messages..sort(compareMessagesChronologically);
-    }
-    return orderBranchMessages(
-      tree.messages,
-      rootId: tree.root?.id,
-      activeNodeId: tree.topic?.activeNodeId,
-    );
+    final displayed = tree.isUnresolved
+        ? (List.of(tree.messages)..sort(compareMessagesChronologically))
+        : orderBranchMessages(
+            tree.messages,
+            rootId: tree.root?.id,
+            activeNodeId: tree.topic?.activeNodeId,
+          );
+    return (displayed: displayed, all: tree.messages);
   }
 
   @override
@@ -275,6 +281,11 @@ class ChatRepositoryImpl implements ChatRepository {
   @override
   Future<List<MessageBlock>> getMessageBlocksByMessageId(String messageId) =>
       _db.messageBlockDao.getByMessageId(messageId);
+
+  @override
+  Future<Map<String, List<MessageBlock>>> getMessageBlocksByMessageIds(
+    List<String> messageIds,
+  ) => _db.messageBlockDao.getByMessageIds(messageIds);
 
   @override
   Future<void> saveMessageBlock(MessageBlock block) =>

@@ -66,6 +66,25 @@ class MessageBlockDao extends DatabaseAccessor<AppDatabase>
     return rows.map((row) => row.data).toList();
   }
 
+  /// Blocks of every message in [messageIds], grouped by message. Queried in
+  /// batches because SQLite caps the number of bound variables per statement.
+  Future<Map<String, List<MessageBlock>>> getByMessageIds(
+    List<String> messageIds,
+  ) async {
+    const batchSize = 500;
+    final byMessage = <String, List<MessageBlock>>{};
+    for (var i = 0; i < messageIds.length; i += batchSize) {
+      final batch = messageIds.skip(i).take(batchSize);
+      final rows = await (select(
+        messageBlockRows,
+      )..where((t) => t.messageId.isIn(batch))).get();
+      for (final row in rows) {
+        (byMessage[row.messageId] ??= []).add(row.data);
+      }
+    }
+    return byMessage;
+  }
+
   /// The ids of every persisted block of [messageId] — the cheap projection
   /// used to prune blocks that are no longer referenced, without loading their
   /// (potentially large) payloads.

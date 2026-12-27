@@ -44,9 +44,16 @@ class MessageViewProjector {
   final ChatRepository Function() _repoOf;
   final String? Function(Map<String, dynamic>? metadata) _debatePhaseOf;
 
-  Future<ChatMessageView> viewOf(Message message) async {
-    final fetched = await _repoOf().getMessageBlocksByMessageId(message.id);
-    final blocks = orderMessageBlocks(message.blocks, fetched);
+  /// [prefetched] is [message]'s blocks when the caller already loaded them in
+  /// bulk; otherwise they are read here.
+  Future<ChatMessageView> viewOf(
+    Message message, {
+    List<MessageBlock>? prefetched,
+  }) async {
+    final blocks = orderMessageBlocks(
+      message.blocks,
+      prefetched ?? await _repoOf().getMessageBlocksByMessageId(message.id),
+    );
     final mainText = blocks
         .whereType<MainTextBlock>()
         // 停止提示由消息块展示，不把它作为模型回答送入下一轮。
