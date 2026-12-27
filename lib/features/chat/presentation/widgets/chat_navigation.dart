@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_settings.dart';
 import 'package:aetherlink_flutter/shared/utils/haptics.dart';
+import 'package:aetherlink_flutter/shared/widgets/paint_cache.dart';
 
 /// A navigation command executed by the message list state (which owns the
 /// scroll + observer controllers).
@@ -69,10 +70,16 @@ class _ChatNavigationOverlayState extends ConsumerState<ChatNavigationOverlay>
   bool _visible = false;
   Timer? _hideTimer;
 
-  late final AnimationController _pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 2),
-  );
+  /// 呼吸动画一步的间隔和一个来回的步数（共 4 秒）。透明度变化很慢，每秒 10 步
+  /// 看不出断续；逐帧更新会让整个页面每秒跟着重画 120 次。
+  static const Duration _kPulseStep = Duration(milliseconds: 100);
+  static const int _kPulseSteps = 40;
+
+  /// 由 [_stepPulse] 直接设值，不启动 ticker。
+  late final AnimationController _pulse = AnimationController(vsync: this);
+  Timer? _pulseTimer;
+  bool _pulsing = false;
+  int _pulseCount = 0;
 
   late final Animation<double> _pulseOpacity = Tween<double>(
     begin: 0.3,
@@ -98,8 +105,33 @@ class _ChatNavigationOverlayState extends ConsumerState<ChatNavigationOverlay>
   void dispose() {
     widget.isScrolling.removeListener(_onScrollActivity);
     _hideTimer?.cancel();
+    _pulseTimer?.cancel();
     _pulse.dispose();
     super.dispose();
+  }
+
+  void _setPulsing(bool value) {
+    if (value == _pulsing) return;
+    _pulsing = value;
+    _pulseTimer?.cancel();
+    if (value) _pulseTimer = Timer(_kPulseStep, _stepPulse);
+  }
+
+  void _stepPulse() {
+    if (PaintCache.isActive(context)) {
+      _pulseTimer = Timer(_kPulseStep, _stepPulse);
+      return;
+    }
+    _pulseCount = (_pulseCount + 1) % _kPulseSteps;
+    _pulse.value = 1 - (2 * _pulseCount / _kPulseSteps - 1).abs();
+    // 等这一帧画完再排下一步：应用退到后台不出帧，动画也就自己停下。
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (!mounted || !_pulsing) return;
+        _pulseTimer?.cancel();
+        _pulseTimer = Timer(_kPulseStep, _stepPulse);
+      })
+      ..ensureVisualUpdate();
   }
 
   /// 滚动时显示导航：panel shows while the list scrolls and hides 1s after it
@@ -156,7 +188,7 @@ class _ChatNavigationOverlayState extends ConsumerState<ChatNavigationOverlay>
       sidebarSettingsControllerProvider.select((s) => s.messageNavigation),
     );
     if (mode == MessageNavigation.none) {
-      _pulse.stop();
+      _setPulsing(false);
       return const SizedBox.shrink();
     }
     final showPanel = _visible;
@@ -164,12 +196,8 @@ class _ChatNavigationOverlayState extends ConsumerState<ChatNavigationOverlay>
       sidebarSettingsControllerProvider.select((s) => s.showNavigationOnScroll),
     );
 
-    // The pulse only needs to run while the indicator is on screen.
-    if (showPanel) {
-      _pulse.stop();
-    } else if (!_pulse.isAnimating) {
-      _pulse.repeat(reverse: true);
-    }
+    // 只在小竖条看得见时呼吸：面板没展开，也没被别的页面盖住。
+    _setPulsing(!showPanel && TickerMode.valuesOf(context).enabled);
 
     return Padding(
       padding: EdgeInsets.only(bottom: widget.bottomInset),

@@ -17,12 +17,31 @@ class PaintCache extends StatelessWidget {
   final ValueListenable<bool> active;
   final Widget child;
 
+  /// [context] 所在的内容此刻是不是用缓存图在显示。装饰性的动画应在这时
+  /// 暂停，否则每动一下整张图都要重画。
+  static bool isActive(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<_PaintCacheScope>()?.active.value ??
+      false;
+
   // 外层边界吸收位移：位移会改到离它最近的图层上，直接落在缓存层会被当成
   // 内容变化而逐帧重画。
   @override
   Widget build(BuildContext context) => RepaintBoundary(
-    child: _PaintCache(active: active, child: child),
+    child: _PaintCache(
+      active: active,
+      child: _PaintCacheScope(active: active, child: child),
+    ),
   );
+}
+
+class _PaintCacheScope extends InheritedWidget {
+  const _PaintCacheScope({required this.active, required super.child});
+
+  final ValueListenable<bool> active;
+
+  // 只在用到时查一次，不订阅。
+  @override
+  bool updateShouldNotify(_PaintCacheScope oldWidget) => false;
 }
 
 class _PaintCache extends SingleChildRenderObjectWidget {
