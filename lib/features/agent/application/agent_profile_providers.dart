@@ -38,12 +38,18 @@ class AgentProfiles extends _$AgentProfiles {
   /// 新增或按 id 覆盖一个档案（编辑页保存），等待落库完成。
   Future<void> upsert(AgentProfile profile) async {
     final index = state.indexWhere((p) => p.id == profile.id);
+    final previous = index < 0 ? null : state[index];
     state = [
       for (var i = 0; i < state.length; i++)
         if (i == index) profile else state[i],
       if (index < 0) profile,
     ];
     await ref.read(agentDaoProvider).upsertProfile(profile);
+    if (previous != null && previous.workspaceId != profile.workspaceId) {
+      await ref
+          .read(agentTasksProvider.notifier)
+          .followProfileWorkspace(previous, profile);
+    }
   }
 
   Future<void> remove(String profileId) async {

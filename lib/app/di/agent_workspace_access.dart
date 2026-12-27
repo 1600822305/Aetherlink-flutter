@@ -13,8 +13,8 @@ export 'package:aetherlink_flutter/features/workspace/application/workspace_git_
 /// 智能体工作台「改动 diff」tab 的组装 seam（agent 不得 import workspace
 /// 的 application/data，git status/diff 能力经 composition root 暴露）。
 ///
-/// 工作区解析与引擎的项目指令层同一套规则：档案绑定工作区 → 当前打开
-/// 的工作区 → 最近打开列表第一个。仅 canExec 后端（SSH/PRoot）可用——
+/// 工作区解析与引擎的项目指令层同一套规则：话题绑定工作区 → 档案绑定
+/// 工作区 → 当前打开的工作区 → 最近打开列表第一个。仅 canExec 后端（SSH/PRoot）可用——
 /// git 需要真实 POSIX 路径与可执行环境，SAF 无法支持。
 
 /// 一个改动文件（`git status --porcelain` 的一条记录）。

@@ -154,14 +154,17 @@ class _StatusDot extends StatefulWidget {
 
 class _StatusDotState extends State<_StatusDot>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1200),
-  );
+  // 在 initState 里建：没播过动画的圆点若拖到 dispose 才首次创建，会在已卸载
+  // 的 context 上查 TickerMode 而抛异常。
+  late final AnimationController _controller;
 
   @override
   void initState() {
     super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1200),
+    );
     if (widget.breathing) _controller.repeat(reverse: true);
   }
 

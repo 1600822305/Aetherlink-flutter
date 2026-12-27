@@ -49,11 +49,15 @@ class _WorkbenchDiffTabState extends ConsumerState<WorkbenchDiffTab> {
     }
   }
 
-  String? _workspaceId() => ref
-      .read(agentProfilesProvider)
-      .where((p) => p.id == widget.task.profileId)
-      .firstOrNull
-      ?.workspaceId;
+  /// 与引擎执行时同一条规则：话题自己的绑定优先，没有才用智能体的。话题
+  /// 可以单独换工作区，只看智能体的话，清单和「还原」都会落到别的目录。
+  String? _workspaceId() => widget.task.workspaceId.isNotEmpty
+      ? widget.task.workspaceId
+      : ref
+            .read(agentProfilesProvider)
+            .where((p) => p.id == widget.task.profileId)
+            .firstOrNull
+            ?.workspaceId;
 
   bool _isMutatingTool(String toolName) {
     final n = toolName.toLowerCase();
@@ -323,9 +327,15 @@ final _revertFileProvider = FutureProvider.autoDispose
     .family<void, (String?, AgentChangesSnapshot, AgentFileChange)>((
       ref,
       args,
-    ) {
+    ) async {
       final (workspaceId, snapshot, change) = args;
-      return revertAgentFileChange(ref, workspaceId, snapshot, change);
+      // 只被 read、没有监听者，不保活的话执行到一半就可能被回收。
+      final link = ref.keepAlive();
+      try {
+        await revertAgentFileChange(ref, workspaceId, snapshot, change);
+      } finally {
+        link.close();
+      }
     });
 
 final _fileDiffProvider = FutureProvider.autoDispose

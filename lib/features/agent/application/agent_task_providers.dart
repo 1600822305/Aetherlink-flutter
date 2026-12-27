@@ -11,6 +11,7 @@ import 'package:aetherlink_flutter/features/agent/application/agent_seed_provide
 import 'package:aetherlink_flutter/features/agent/application/agent_task_runner.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_approval_registry.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
+import 'package:aetherlink_flutter/features/agent/domain/agent_profile.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
 
 part 'agent_task_providers.g.dart';
@@ -23,6 +24,9 @@ Future<void> deleteAgentOverflowFile(String? path) async {
     if (await file.exists()) await file.delete();
   } catch (_) {}
 }
+
+/// 没绑定工作区的话题显示的工作区名。
+const String kUnboundWorkspaceName = '未绑定工作区';
 
 /// last-active 持久化键（架构稿 §三：agent 模式重启 → 恢复上次所在的
 /// 话题）。
@@ -182,9 +186,10 @@ class AgentTasks extends _$AgentTasks {
           ref.read(agentTaskRunnerProvider.notifier).isPreparing(taskId)) {
         throw const WorkspaceSessionException('任务进行中，先暂停或完成后再切换工作区');
       }
-      if (!ref
-          .read(recentWorkspacesViewProvider)
-          .any((w) => w.id == workspaceId)) {
+      if (workspaceId.isNotEmpty &&
+          !ref
+              .read(recentWorkspacesViewProvider)
+              .any((w) => w.id == workspaceId)) {
         throw const WorkspaceSessionException('目标工作区已移除，请重新选择');
       }
       return task;
@@ -234,6 +239,38 @@ class AgentTasks extends _$AgentTasks {
     } finally {
       _rebinding.remove(taskId);
       if (!_removed.contains(taskId)) manager.resumeTask(taskId, binding);
+    }
+  }
+
+  /// 智能体换绑工作区后，让还没开始的话题跟着换：工作区在建话题时就定下
+  /// 了，不跟着换的话，发第一条消息时用的还是旧工作区。
+  ///
+  /// 单独换过工作区的话题不动；终端里有命令或手动输入的也不动，不能替用户
+  /// 决定关掉它们。
+  Future<void> followProfileWorkspace(
+    AgentProfile previous,
+    AgentProfile profile,
+  ) async {
+    final from = previous.workspaceId ?? '';
+    final drafts = [
+      for (final t in state)
+        if (t.profileId == profile.id &&
+            t.status == AgentTaskStatus.draft &&
+            t.workspaceId == from)
+          t.id,
+    ];
+    for (final id in drafts) {
+      try {
+        await updateWorkspace(
+          id,
+          profile.workspaceId ?? '',
+          profile.workspaceName ?? kUnboundWorkspaceName,
+          expectedWorkspaceId: from,
+          confirmStop: (_) async => false,
+        );
+      } on WorkspaceSessionException {
+        // 话题正好在启动、删除或切换工作区，以那边的结果为准。
+      }
     }
   }
 

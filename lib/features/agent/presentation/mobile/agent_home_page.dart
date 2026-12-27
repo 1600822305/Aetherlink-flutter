@@ -54,9 +54,10 @@ class AgentHomePage extends ConsumerWidget {
         : null;
 
     // 顶栏 chrome 与主聊天同款：纸面 surface、无阴影、1px 底分隔线。
-    // 任务态时顶栏归聊天页所有（随 PageView 整屏横滑，工作台页有自己的
-    // 精简顶栏，不再叠两层）；草稿/空态仍用 Scaffold.appBar。
-    final showShell = taskId != null && status != AgentTaskStatus.draft;
+    // 顶栏归聊天页所有（随 PageView 整屏横滑，工作台页有自己的精简顶栏，
+    // 不再叠两层）；一个智能体都没有时才用 Scaffold.appBar。
+    final showShell = profile != null;
+    final isStarted = taskId != null && status != AgentTaskStatus.draft;
     final appBar = AppBar(
       backgroundColor: theme.colorScheme.surface,
       foregroundColor: theme.colorScheme.onSurface,
@@ -241,11 +242,15 @@ class AgentHomePage extends ConsumerWidget {
       child: Scaffold(
         appBar: showShell ? null : appBar,
         body: showShell
-            ? AgentTaskShell(taskId: taskId, topBar: appBar)
-            : profile != null
-            // 空白草稿话题与无话题选中同款空态；草稿把 task 传给输入栏，
-            // 第一条消息落在该话题上而不是另建新任务。
-            ? _DraftTopicView(profile: profile, taskId: taskId)
+            ? AgentTaskShell(
+                taskId: taskId,
+                topBar: appBar,
+                // 空白草稿话题与无话题选中同款空态；草稿把 task 传给输入栏，
+                // 第一条消息落在该话题上而不是另建新任务。
+                draft: isStarted
+                    ? null
+                    : _DraftTopicView(profile: profile, taskId: taskId),
+              )
             : Center(
                 child: Text(
                   '还没有智能体，去侧边栏新建一个',
@@ -325,7 +330,11 @@ class _DraftTopicView extends ConsumerWidget {
     final task = id == null ? null : ref.watch(agentTaskProvider(id));
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final bound = profile.workspaceName != null;
+    // 话题可以单独换过工作区，显示它实际用的那个。
+    final workspaceName = task != null && task.workspaceId.isNotEmpty
+        ? task.workspaceName
+        : profile.workspaceName;
+    final bound = workspaceName != null;
     return Column(
       children: [
         Expanded(
@@ -358,7 +367,7 @@ class _DraftTopicView extends ConsumerWidget {
                           ),
                           const SizedBox(width: 6),
                           Text(
-                            bound ? profile.workspaceName! : '未绑定工作区 · 点这里去绑定',
+                            workspaceName ?? '未绑定工作区 · 点这里去绑定',
                             style: theme.textTheme.labelSmall?.copyWith(
                               color: cs.onSurface.withValues(alpha: 0.7),
                             ),

@@ -15,9 +15,19 @@ import 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart';
 /// [topBar]（聊天顶栏）归事件流页所有，随整屏横滑；工作台页只有
 /// 自己的精简顶栏，不再叠两层顶栏浪费竖向空间。
 class AgentTaskShell extends ConsumerStatefulWidget {
-  const AgentTaskShell({required this.taskId, this.topBar, super.key});
+  const AgentTaskShell({
+    required this.taskId,
+    this.draft,
+    this.topBar,
+    super.key,
+  }) : assert(taskId != null || draft != null);
 
-  final String taskId;
+  /// null = 没有选中话题：只有左页，没有工作台可滑。
+  final String? taskId;
+
+  /// 话题还没开始时代替事件流显示在左页。没选中话题和草稿话题共用这个壳，
+  /// 发送途中从前者变成后者时，输入框才不会被卸载、丢掉正在写的内容。
+  final Widget? draft;
 
   /// 事件流页顶部的聊天顶栏（AppBar）；为 null 时不渲染。
   final PreferredSizeWidget? topBar;
@@ -72,9 +82,10 @@ class _AgentTaskShellState extends ConsumerState<AgentTaskShell> {
 
   @override
   Widget build(BuildContext context) {
+    final taskId = widget.taskId;
     // 事件流里点「终端」：翻到工作台页（工作台自己切到终端 tab）。
     ref.listen(agentTerminalFocusProvider, (_, next) {
-      if (next == null || next.taskId != widget.taskId) return;
+      if (next == null || next.taskId != taskId) return;
       if (!_controller.hasClients) return;
       _controller.animateToPage(
         1,
@@ -83,15 +94,17 @@ class _AgentTaskShellState extends ConsumerState<AgentTaskShell> {
       );
       _page.value = 1;
     });
-    ref.listen(agentTaskProvider(widget.taskId).select((t) => t?.status), (
-      prev,
-      next,
-    ) {
-      if (next == AgentTaskStatus.waitingInput &&
-          prev != AgentTaskStatus.waitingInput) {
-        _returnToEventStream();
-      }
-    });
+    if (taskId != null) {
+      ref.listen(agentTaskProvider(taskId).select((t) => t?.status), (
+        prev,
+        next,
+      ) {
+        if (next == AgentTaskStatus.waitingInput &&
+            prev != AgentTaskStatus.waitingInput) {
+          _returnToEventStream();
+        }
+      });
+    }
     final theme = Theme.of(context);
     return Column(
       children: [
@@ -104,7 +117,7 @@ class _AgentTaskShellState extends ConsumerState<AgentTaskShell> {
               builder: (context, _) {
                 return PageView(
                   controller: _controller,
-                  physics: _swipeLock.locked
+                  physics: _swipeLock.locked || taskId == null
                       ? const NeverScrollableScrollPhysics()
                       : null,
                   onPageChanged: (i) => _page.value = i,
@@ -121,31 +134,32 @@ class _AgentTaskShellState extends ConsumerState<AgentTaskShell> {
                           children: [
                             if (widget.topBar != null) widget.topBar!,
                             Expanded(
-                              child: EventStreamPage(taskId: widget.taskId),
+                              child:
+                                  widget.draft ??
+                                  EventStreamPage(taskId: taskId!),
                             ),
                           ],
                         ),
                       ),
                     ),
-                    KeepAlivePage(
-                      child: Consumer(
-                        builder: (context, ref, _) {
-                          final task = ref.watch(
-                            agentTaskProvider(widget.taskId),
-                          );
-                          if (task == null) return const SizedBox.shrink();
-                          return ValueListenableBuilder<int>(
-                            valueListenable: _page,
-                            builder: (context, page, _) => WorkbenchPage(
-                              key: ValueKey((task.id, task.workspaceId)),
-                              task: task,
-                              active: page == 1,
-                              onBackToChat: _backToChat,
-                            ),
-                          );
-                        },
+                    if (taskId != null)
+                      KeepAlivePage(
+                        child: Consumer(
+                          builder: (context, ref, _) {
+                            final task = ref.watch(agentTaskProvider(taskId));
+                            if (task == null) return const SizedBox.shrink();
+                            return ValueListenableBuilder<int>(
+                              valueListenable: _page,
+                              builder: (context, page, _) => WorkbenchPage(
+                                key: ValueKey((task.id, task.workspaceId)),
+                                task: task,
+                                active: page == 1,
+                                onBackToChat: _backToChat,
+                              ),
+                            );
+                          },
+                        ),
                       ),
-                    ),
                   ],
                 );
               },
@@ -153,29 +167,32 @@ class _AgentTaskShellState extends ConsumerState<AgentTaskShell> {
           ),
         ),
         // 页指示器（工作区页同款的两点样式）。
-        Padding(
-          padding: const EdgeInsets.only(bottom: 4),
-          child: ValueListenableBuilder<int>(
-            valueListenable: _page,
-            builder: (context, page, _) => Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                for (var i = 0; i < 2; i++)
-                  Container(
-                    width: 6,
-                    height: 6,
-                    margin: const EdgeInsets.symmetric(horizontal: 3),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: i == page
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.onSurface.withValues(alpha: 0.2),
+        if (taskId != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: ValueListenableBuilder<int>(
+              valueListenable: _page,
+              builder: (context, page, _) => Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  for (var i = 0; i < 2; i++)
+                    Container(
+                      width: 6,
+                      height: 6,
+                      margin: const EdgeInsets.symmetric(horizontal: 3),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: i == page
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurface.withValues(
+                                alpha: 0.2,
+                              ),
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
       ],
     );
   }
