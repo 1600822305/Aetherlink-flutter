@@ -86,6 +86,7 @@ class AgentTasks extends _$AgentTasks {
       //（引擎/用户已更新过的不覆盖）。
       if (_isRemoved(tasks[i])) continue;
       final row = await dao.getTask(tasks[i].id);
+      if (!ref.mounted) return;
       if (row == null ||
           _isRemoved(tasks[i]) ||
           row.updatedAt.isAfter(tasks[i].updatedAt)) {
@@ -93,6 +94,7 @@ class AgentTasks extends _$AgentTasks {
       }
       await dao.upsertTask(recovered[i]);
     }
+    if (!ref.mounted) return;
     // hydrate 窗口内用户已创建/更新的任务优先（按 updatedAt 新者胜），
     // 不被整表读回结果覆盖。
     final existing = state;
