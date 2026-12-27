@@ -25,11 +25,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:aetherlink_flutter/core/platform/platform_providers.dart';
 import 'package:aetherlink_flutter/core/platform/termux_api.dart';
+import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
 import 'package:aetherlink_flutter/features/workspace/application/ssh_connection_pool.dart';
 import 'package:aetherlink_flutter/features/workspace/application/ssh_connection_store.dart';
 import 'package:aetherlink_flutter/features/workspace/application/ssh_credential_store.dart';
@@ -39,6 +41,7 @@ import 'package:aetherlink_flutter/features/workspace/domain/ssh_keygen.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/termux_setup.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/file_ops/proot_folder_picker_sheet.dart';
+import 'package:aetherlink_flutter/features/workspace/presentation/mobile/file_ops/setup_page_widgets.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 
 /// F-Droid page for the supported Termux build (Play build is deprecated).
@@ -66,7 +69,9 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
   void initState() {
     super.initState();
     _keys = SshKeygen.generateEd25519();
-    _oneLiner = TermuxSetup.buildOneLiner(authorizedKey: _keys.authorizedKeyLine);
+    _oneLiner = TermuxSetup.buildOneLiner(
+      authorizedKey: _keys.authorizedKeyLine,
+    );
     _detect();
   }
 
@@ -102,18 +107,26 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
   Future<void> _autoRun() async {
     setState(() => _busy = true);
     try {
-      await ref.read(termuxApiProvider).runCommand(
+      await ref
+          .read(termuxApiProvider)
+          .runCommand(
             TermuxSetup.buildScript(authorizedKey: _keys.authorizedKeyLine),
           );
-      _snack('已发送到 Termux。切过去看执行过程，看到「完成」后回来点'
-          '「完成 / 测试连接」。');
+      _snack(
+        '已发送到 Termux。切过去看执行过程，看到「完成」后回来点'
+        '「完成 / 测试连接」。',
+      );
     } on TermuxRunCommandException catch (e) {
       if (e.permissionDenied) {
-        _snack('本机的「运行 Termux 命令」权限被拒绝。请重试并在弹窗里允许，'
-            '若不再弹窗，去系统设置→应用→权限里手动开启。');
+        _snack(
+          '本机的「运行 Termux 命令」权限被拒绝。请重试并在弹窗里允许，'
+          '若不再弹窗，去系统设置→应用→权限里手动开启。',
+        );
       } else if (e.externalAppsDisabled) {
-        _snack('Termux 未开启 allow-external-apps。请先用下方「复制开启命令」'
-            '在 Termux 里跑一次，再重试。');
+        _snack(
+          'Termux 未开启 allow-external-apps。请先用下方「复制开启命令」'
+          '在 Termux 里跑一次，再重试。',
+        );
       } else {
         _snack('发送失败 · $e');
       }
@@ -139,10 +152,9 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
       await file.writeAsString(
         TermuxSetup.buildScript(authorizedKey: _keys.authorizedKeyLine),
       );
-      await ref.read(shareApiProvider).shareFiles(
-        [file.path],
-        subject: TermuxSetup.scriptFileName,
-      );
+      await ref.read(shareApiProvider).shareFiles([
+        file.path,
+      ], subject: TermuxSetup.scriptFileName);
     } catch (e) {
       _snack('分享失败 · $e');
     }
@@ -228,11 +240,11 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
         failureHint: '请确认已在 Termux 里跑完命令并看到「完成」提示。',
       );
       if (connection == null) return;
-      final backend =
-          ref.read(sshBackendPoolProvider).backendFor(connection.id);
+      final backend = ref
+          .read(sshBackendPoolProvider)
+          .backendFor(connection.id);
       // 浏览器需要绝对路径才能逐级进出，先把 '.' 解析成 $HOME。
-      final home =
-          (await backend.exec(r'printf %s "$HOME"')).stdout.trim();
+      final home = (await backend.exec(r'printf %s "$HOME"')).stdout.trim();
       if (home.isEmpty || !home.startsWith('/')) {
         _snack('取不到 Termux 主目录，请重试');
         return;
@@ -245,8 +257,9 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
       );
       if (pick == null) return;
       final root = pick.path;
-      final name =
-          root == '/' ? '/' : root.substring(root.lastIndexOf('/') + 1);
+      final name = root == '/'
+          ? '/'
+          : root.substring(root.lastIndexOf('/') + 1);
       await openAndSwitchSshWorkspace(
         ref,
         connection,
@@ -268,76 +281,52 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Termux 一键接入')),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12, left: 4),
-              child: Text(
-                '在同机 Termux 里跑一条命令，App 即可像 SSH 一样浏览其文件并执行命令。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-            _buildDetectionBanner(theme),
-            const SizedBox(height: 12),
-            _buildSteps(theme),
-            const SizedBox(height: 12),
-            _buildCommandBox(theme),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _busy ? null : _copyCommand,
-                    icon: const Icon(Icons.copy, size: 18),
-                    label: const Text('复制命令'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _busy ? null : _shareScript,
-                    icon: const Icon(Icons.ios_share, size: 18),
-                    label: const Text('分享脚本'),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            _buildAutoRun(theme),
-            const SizedBox(height: 12),
-            _buildTips(theme),
-            const SizedBox(height: 20),
-            FilledButton(
-              onPressed: _busy ? null : () => _finish(),
-              child: _busy
-                  ? const SizedBox(
-                      height: 18,
-                      width: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Text('完成 / 测试连接'),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: _busy ? null : _finishProject,
-              icon: const Icon(Icons.folder_open_outlined, size: 18),
-              label: const Text('选择项目文件夹（IDE 式）'),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: _busy
-                  ? null
-                  : () => _finish(root: TermuxSetup.sharedStorageRoot),
-              icon: const Icon(Icons.sd_storage_outlined, size: 18),
-              label: const Text('浏览手机存储 (/sdcard)'),
-            ),
-          ],
+      appBar: const ModelSettingsAppBar(title: 'Termux 一键接入'),
+      body: ListView(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          16 + MediaQuery.paddingOf(context).bottom,
         ),
+        children: [
+          _buildDetectionBanner(theme),
+          const SizedBox(height: 16),
+          const SetupSectionHeader('手动接入'),
+          _buildManual(theme),
+          const SizedBox(height: 16),
+          const SetupSectionHeader('全自动接入（免粘贴）'),
+          _buildAutoRun(theme),
+          const SizedBox(height: 24),
+          SetupPrimaryButton(
+            label: '完成 / 测试连接',
+            busy: _busy,
+            onPressed: _finish,
+          ),
+          const SizedBox(height: 16),
+          const SetupSectionHeader('其他打开方式'),
+          SetupRowCard(
+            children: [
+              SetupRow(
+                icon: LucideIcons.folderOpen,
+                title: '选择项目文件夹（IDE 式）',
+                subtitle: '工作区锚定到 Termux 主目录下的某个项目',
+                onTap: _busy ? null : _finishProject,
+              ),
+              SetupRow(
+                icon: LucideIcons.hardDrive,
+                title: '浏览手机存储 (/sdcard)',
+                subtitle: '查看相册、下载等，需在 Termux 里授予存储权限',
+                onTap: _busy
+                    ? null
+                    : () => _finish(root: TermuxSetup.sharedStorageRoot),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const SetupSectionHeader('小贴士'),
+          _buildTips(theme),
+        ],
       ),
     );
   }
@@ -346,8 +335,8 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
     if (_detecting) {
       return _banner(
         theme,
-        color: theme.colorScheme.surfaceContainerHighest,
-        icon: Icons.hourglass_empty,
+        color: theme.colorScheme.onSurfaceVariant,
+        icon: LucideIcons.hourglass,
         text: '正在检测 Termux ...',
       );
     }
@@ -355,8 +344,8 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
     if (status == null || !status.installed) {
       return _banner(
         theme,
-        color: theme.colorScheme.errorContainer,
-        icon: Icons.error_outline,
+        color: theme.colorScheme.error,
+        icon: LucideIcons.circleAlert,
         text: '未检测到 Termux。请安装 F-Droid 或 GitHub 版（不要用已废弃的 Play 版）。',
         action: TextButton(
           onPressed: () => launchUrl(
@@ -374,9 +363,10 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
     if (status.isUnsupportedPlayBuild) {
       return _banner(
         theme,
-        color: theme.colorScheme.errorContainer,
-        icon: Icons.warning_amber_outlined,
-        text: '检测到 Play 商店版 Termux（已废弃），pkg/sshd 可能跑不通，'
+        color: theme.colorScheme.error,
+        icon: LucideIcons.triangleAlert,
+        text:
+            '检测到 Play 商店版 Termux（已废弃），pkg/sshd 可能跑不通，'
             '强烈建议改装 F-Droid/GitHub 版。',
         action: TextButton(onPressed: _detect, child: const Text('重新检测')),
       );
@@ -386,12 +376,12 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
         : '已检测到 Termux';
     return _banner(
       theme,
-      color: theme.colorScheme.primary.withValues(alpha: 0.12),
-      icon: Icons.check_circle_outline,
+      color: theme.colorScheme.primary,
+      icon: LucideIcons.circleCheck,
       text: label,
       action: TextButton.icon(
         onPressed: _openTermux,
-        icon: const Icon(Icons.open_in_new, size: 16),
+        icon: const Icon(LucideIcons.externalLink, size: 16),
         label: const Text('打开 Termux'),
       ),
     );
@@ -405,23 +395,16 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
     Widget? action,
     Widget? secondaryAction,
   }) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(12),
-      ),
+    return ModelSettingsCard(
+      padding: const EdgeInsets.all(14),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(icon, size: 18),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(text, style: theme.textTheme.bodyMedium),
-              ),
+              SetupIconTile(icon, color: color),
+              const SizedBox(width: 12),
+              Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
             ],
           ),
           if (action != null || secondaryAction != null)
@@ -437,79 +420,113 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
     );
   }
 
-  Widget _buildSteps(ThemeData theme) {
+  Widget _buildManual(ThemeData theme) {
     const steps = [
-      '1. 打开 Termux',
-      '2. 复制下面的命令并粘贴执行（首次需联网装 openssh）',
-      '3. 看到「完成」提示后，回到这里点「完成 / 测试连接」',
+      '打开 Termux',
+      '复制下面的命令并粘贴执行（首次需联网装 openssh）',
+      '看到「完成」提示后，回到这里点「完成 / 测试连接」',
     ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (final s in steps)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 4),
-            child: Text(s, style: theme.textTheme.bodyMedium),
+    final cs = theme.colorScheme;
+    return ModelSettingsCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '在同机 Termux 里跑一条命令，App 即可像 SSH 一样浏览其文件并执行命令。',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: cs.onSurfaceVariant,
+            ),
           ),
-      ],
-    );
-  }
-
-  Widget _buildCommandBox(ThemeData theme) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: SelectableText(
-        _oneLiner,
-        maxLines: 6,
-        style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+          const SizedBox(height: 12),
+          for (final (i, step) in steps.indexed)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CircleAvatar(
+                    radius: 10,
+                    backgroundColor: cs.primary.withValues(alpha: 0.1),
+                    child: Text(
+                      '${i + 1}',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: cs.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(step, style: theme.textTheme.bodyMedium),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: cs.onSurface.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: SelectableText(
+              _oneLiner,
+              maxLines: 6,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ModelTonalButton(
+                label: '复制命令',
+                icon: LucideIcons.copy,
+                onPressed: _busy ? null : _copyCommand,
+              ),
+              ModelTonalButton(
+                label: '分享脚本',
+                icon: LucideIcons.share2,
+                onPressed: _busy ? null : _shareScript,
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
 
   // Termux-B（方式 B）区块：免粘贴，前提是 Termux 已开 allow-external-apps。
   Widget _buildAutoRun(ThemeData theme) {
-    final muted = theme.textTheme.bodySmall?.copyWith(
-      color: theme.colorScheme.onSurfaceVariant,
-    );
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
-      ),
+    return ModelSettingsCard(
+      padding: const EdgeInsets.all(16),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('全自动接入（免粘贴）', style: theme.textTheme.titleSmall),
-          const SizedBox(height: 4),
           Text(
             '若 Termux 已开启 allow-external-apps，可直接让 App 代跑上面的脚本，'
             '无需手动复制粘贴。首次需先在 Termux 里跑一次开启命令，'
             '并在代跑时允许本机的「运行 Termux 命令」权限弹窗。',
-            style: muted,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
-          const SizedBox(height: 8),
-          Row(
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  onPressed: _busy ? null : _autoRun,
-                  icon: const Icon(Icons.play_arrow_outlined, size: 18),
-                  label: const Text('代跑脚本'),
-                ),
+              ModelTonalButton(
+                label: '代跑脚本',
+                icon: LucideIcons.play,
+                onPressed: _busy ? null : _autoRun,
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _busy ? null : _copyAllowExternalApps,
-                  icon: const Icon(Icons.copy, size: 18),
-                  label: const Text('复制开启命令'),
-                ),
+              ModelTonalButton(
+                label: '复制开启命令',
+                icon: LucideIcons.copy,
+                onPressed: _busy ? null : _copyAllowExternalApps,
               ),
             ],
           ),
@@ -519,21 +536,23 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
   }
 
   Widget _buildTips(ThemeData theme) {
+    const tips = [
+      '必须用 F-Droid / GitHub 版 Termux，Play 版已废弃跑不通。',
+      '请关闭 Termux 的电池优化，并装 Termux:Boot 以便开机自启保活。',
+      '首次 pkg install 需联网；国内慢可先执行 termux-change-repo 换源。',
+      '命令里已内置一次性公钥，私钥仅留在本机（不会导出/备份）。',
+      '脚本会执行 termux-setup-storage 申请存储权限，同意后才能用'
+          '「浏览手机存储」查看相册/下载等；拒绝只影响 /sdcard，不影响连接。',
+    ];
     final muted = theme.textTheme.bodySmall?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('小贴士', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 4),
-        Text('· 必须用 F-Droid / GitHub 版 Termux，Play 版已废弃跑不通。', style: muted),
-        Text('· 请关闭 Termux 的电池优化，并装 Termux:Boot 以便开机自启保活。', style: muted),
-        Text('· 首次 pkg install 需联网；国内慢可先执行 termux-change-repo 换源。', style: muted),
-        Text('· 命令里已内置一次性公钥，私钥仅留在本机（不会导出/备份）。', style: muted),
-        Text('· 脚本会执行 termux-setup-storage 申请存储权限，同意后才能用'
-            '「浏览手机存储」查看相册/下载等；拒绝只影响 /sdcard，不影响连接。', style: muted),
-      ],
+    return ModelSettingsCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [for (final tip in tips) Text('· $tip', style: muted)],
+      ),
     );
   }
 }

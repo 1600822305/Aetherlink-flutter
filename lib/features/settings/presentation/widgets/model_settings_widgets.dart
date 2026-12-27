@@ -139,7 +139,9 @@ class ModelFormField extends StatelessWidget {
     this.enabled = true,
     this.obscureText = false,
     this.suffixIcon,
+    this.minLines,
     this.maxLines = 1,
+    this.keyboardType,
     this.onChanged,
     this.onSubmitted,
   });
@@ -151,7 +153,9 @@ class ModelFormField extends StatelessWidget {
   final bool enabled;
   final bool obscureText;
   final Widget? suffixIcon;
+  final int? minLines;
   final int maxLines;
+  final TextInputType? keyboardType;
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
 
@@ -176,7 +180,9 @@ class ModelFormField extends StatelessWidget {
           controller: controller,
           enabled: enabled,
           obscureText: obscureText,
+          minLines: obscureText ? null : minLines,
           maxLines: obscureText ? 1 : maxLines,
+          keyboardType: keyboardType,
           onChanged: onChanged,
           onSubmitted: onSubmitted,
           style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
