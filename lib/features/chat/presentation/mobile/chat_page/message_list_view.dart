@@ -228,6 +228,11 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   bool _revealScheduled = false;
   ValueKey<String>? _historyAnchor;
 
+  /// 已建好的行，外观参数不变就复用同一个 widget 实例。看过的行都被
+  /// [KeepAliveItem] 留在树上，列表每次重建（键盘、输入框换行、翻页、新消息）
+  /// 都会逐行重新 build；实例相同时 Flutter 会跳过整棵子树。
+  final Map<String, (Object, Widget)> _rowCache = {};
+
   /// Frame-by-frame expansion of the entry window (see [_kFirstFrameRows]).
   bool _ramping = false;
   int _rampTargetHidden = 0;
@@ -288,6 +293,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     _count = count;
 
     if (topicSwitched) {
+      _rowCache.clear();
       _beginWindowRamp();
     } else {
       _hiddenRowCount = _hiddenRowCount.clamp(0, widget.rows.length);
@@ -689,6 +695,20 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
               }
               final rowIndex = index - headerCount - loaderCount;
               final row = rows[rowIndex];
+              // Plain style uses its own bottom border; bubble style uses a Divider
+              // when the setting is on.
+              final needsDivider =
+                  isPlain || (showDivider && rowIndex < rows.length - 1);
+              final signature = (
+                row.join(','),
+                isPlain,
+                isSelecting,
+                selectedIds.contains(row.first),
+                needsDivider ? Theme.of(context).brightness : null,
+              );
+              final cached = _rowCache[row.first];
+              if (cached != null && cached.$1 == signature) return cached.$2;
+
               // A multi-member row is a multi-model 对比 group; a single-member row is
               // an ordinary message.
               Widget item;
@@ -724,30 +744,29 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
               // Navigation landing flash (web scrollToMessage's 1.6s highlight).
               item = NavFlashHighlight(messageId: row.first, child: item);
 
-              // Plain style uses its own bottom border; bubble style uses a Divider
-              // when the setting is on.
-              final needsDivider =
-                  isPlain || (showDivider && rowIndex < rows.length - 1);
-              // The stable per-row key on the sliver's direct child is what
-              // `findChildIndexCallback` resolves, keeping elements (and their
-              // keep-alive / deferred state) across history reveals.
-              final rowKey = ValueKey<String>(row.first);
-              if (!needsDivider) return KeepAliveItem(key: rowKey, child: item);
-              final dividerColor =
-                  Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0x1AFFFFFF)
-                  : const Color(0x14000000);
-              return KeepAliveItem(
-                key: rowKey,
-                child: Column(
+              if (needsDivider) {
+                final dividerColor =
+                    Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0x1AFFFFFF)
+                    : const Color(0x14000000);
+                item = Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     item,
                     Divider(height: 1, thickness: 1, color: dividerColor),
                   ],
-                ),
+                );
+              }
+              // The stable per-row key on the sliver's direct child is what
+              // `findChildIndexCallback` resolves, keeping elements (and their
+              // keep-alive / deferred state) across history reveals.
+              final built = KeepAliveItem(
+                key: ValueKey<String>(row.first),
+                child: item,
               );
+              _rowCache[row.first] = (signature, built);
+              return built;
             },
           ),
         ),

@@ -334,9 +334,6 @@ class _ChatInputBarState extends ConsumerState<ChatInputBar> {
     );
 
     final CurrentModel? current = ref.watch(appCurrentModelProvider).value;
-    final hasApiKey =
-        (current?.model.apiKey?.isNotEmpty ?? false) ||
-        (current?.provider.apiKey?.isNotEmpty ?? false);
     // 媒体模式走独立槽位：聊天模型存在与否与能否发无关，反之亦然。
     final inputMode = ref.watch(inputModeControllerProvider);
     final CurrentModel? mediaModel = switch (inputMode) {
@@ -351,7 +348,7 @@ class _ChatInputBarState extends ConsumerState<ChatInputBar> {
             inputMode == InputMode.video ||
             inputMode == InputMode.audio
         ? mediaReady
-        : current != null && hasApiKey;
+        : current != null && hasUsableEndpoint(current);
     final isStreaming = ref.watch(
       chatControllerProvider.select((a) => a.value?.isStreaming ?? false),
     );

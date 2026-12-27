@@ -95,6 +95,35 @@ Model effectiveModelFor(CurrentModel current) {
   );
 }
 
+/// 能不能直接拿 [current] 发请求：模型或供应商填了 Key、启用中的多 Key 池里有
+/// Key，或者接口在本机 / 局域网（Ollama、LM Studio 等默认不校验 Key）。
+bool hasUsableEndpoint(CurrentModel current) {
+  final model = current.model;
+  final provider = current.provider;
+  bool filled(String? value) => value != null && value.trim().isNotEmpty;
+  if (filled(model.apiKey) || filled(provider.apiKey)) return true;
+  final pool = provider.apiKeys;
+  if ((provider.keyManagement?.enabled ?? true) &&
+      pool != null &&
+      pool.any((key) => key.isEnabled && filled(key.key))) {
+    return true;
+  }
+  return _isLocalEndpoint(_firstNonEmpty(model.baseUrl, provider.baseUrl));
+}
+
+final RegExp _localHost = RegExp(
+  r'^(?:localhost|::1|.+\.local|(?:127|10)(?:\.\d{1,3}){3}|'
+  r'192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})$',
+  caseSensitive: false,
+);
+
+bool _isLocalEndpoint(String? baseUrl) {
+  final url = baseUrl?.trim() ?? '';
+  if (url.isEmpty) return false;
+  final uri = Uri.tryParse(url.contains('://') ? url : 'http://$url');
+  return uri != null && _localHost.hasMatch(uri.host);
+}
+
 /// The provider-level key: a usable pool key under the configured strategy
 /// when a multi-key pool exists, else the provider's single [ModelProvider.apiKey].
 String? _providerApiKey(ModelProvider provider) {

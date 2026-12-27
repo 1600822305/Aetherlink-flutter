@@ -261,7 +261,7 @@ class _ChatBodyState extends State<ChatBody> with WidgetsBindingObserver {
                     bottom: 0,
                     child: MessageSelectionBottomBar(),
                   )
-                else ...[
+                else
                   // Opaque backing spanning from the screen bottom up to the
                   // composer's top, so any message scrolling past is covered
                   // with a clean hard edge instead of being faded out by a
@@ -275,22 +275,30 @@ class _ChatBodyState extends State<ChatBody> with WidgetsBindingObserver {
                       child: ColoredBox(color: theme.colorScheme.surface),
                     ),
                   ),
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: bottomOffset,
-                    child: SizeChangedLayoutNotifier(
-                      child: KeyedSubtree(
-                        key: _inputKey,
-                        child: const SafeArea(
-                          top: false,
-                          bottom: false,
-                          child: ChatInputBar(),
+                // 多选时只隐藏、不移除：没发出去的草稿存在输入框自己的 State
+                // 里，移除就丢了。ExcludeFocus 负责顺带收起键盘。
+                Positioned(
+                  key: const ValueKey('composer'),
+                  left: 0,
+                  right: 0,
+                  bottom: bottomOffset,
+                  child: Offstage(
+                    offstage: widget.isSelecting,
+                    child: ExcludeFocus(
+                      excluding: widget.isSelecting,
+                      child: SizeChangedLayoutNotifier(
+                        child: KeyedSubtree(
+                          key: _inputKey,
+                          child: const SafeArea(
+                            top: false,
+                            bottom: false,
+                            child: ChatInputBar(),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ],
+                ),
               ],
             ),
           ),
