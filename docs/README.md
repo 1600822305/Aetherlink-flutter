@@ -15,6 +15,7 @@
 | [CONTEXT.md](./CONTEXT.md) | 🧠 **统筹大脑总纲**：前因后果、核心决策、当前进度、下一步、文档地图（**最先读**） |
 | [PROJECT_STRUCTURE.md](./PROJECT_STRUCTURE.md) | **死规矩**：feature-first 目录、依赖边界、core/shared 准入门槛、决策树、大小护栏 |
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | 分层（presentation/application/domain/data）、技术选型、流式聊天数据流、平台抽象、双 UI |
+| [普通聊天模式-缺陷与性能分析](./普通聊天模式-缺陷与性能分析.md) | 普通聊天翻页跳读、流式更新计数、Token 估算和 Flutter Profile 对照 |
 | [MIGRATION.md](./MIGRATION.md) | 按行为重写、补丁三分类、对拍+回归测试、迁移顺序、老数据迁移 |
 | [DOMAIN_MODEL.md](./DOMAIN_MODEL.md) | 模型先行、TS→freezed 映射、MessageBlock 14 联合、丢弃清单 |
 | [ROADMAP.md](./ROADMAP.md) | M0 模型 → M5 桌面端里程碑 + 验收标准 |
