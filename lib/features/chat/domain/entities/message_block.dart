@@ -341,3 +341,15 @@ sealed class MessageBlock with _$MessageBlock {
   factory MessageBlock.fromJson(Map<String, dynamic> json) =>
       _$MessageBlockFromJson(json);
 }
+
+/// 原图存在 [ImageBlock.url] 里、但没随块一起读出来时的占位 url。
+const String kStoredImageUrl = 'data:';
+
+extension ImageBlockStorage on ImageBlock {
+  /// 这个块自己不带图片数据，要按 id 去库里取（见
+  /// `ChatRepository.getStoredImage`）。
+  bool get isStored =>
+      (base64Data?.isEmpty ?? true) &&
+      (file?.base64Data?.isEmpty ?? true) &&
+      (url.isEmpty || url == kStoredImageUrl);
+}

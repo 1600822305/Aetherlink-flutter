@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:aetherlink_flutter/app/di/model_access.dart';
+import 'package:aetherlink_flutter/features/chat/application/chat_providers.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_state.dart';
 import 'package:aetherlink_flutter/features/chat/application/mcp_tools_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/composer/ocr_service.dart';
@@ -137,7 +138,7 @@ class LlmHistoryBuilder {
         continue;
       }
       var content = requestContent(view, regexRules: regexRules);
-      var images = requestImages(view);
+      var images = await requestImages(view);
       if (ocr != null && images != null && images.isNotEmpty) {
         final ocrText = await _ref
             .read(ocrServiceProvider)
@@ -310,14 +311,28 @@ class LlmHistoryBuilder {
 
   /// The image parts on [view] (raw base64) for a multimodal request, decoded
   /// from its `IMAGE` blocks; `null` when it has none so plain-text turns are
-  /// serialised unchanged.
-  List<LlmContentImage>? requestImages(ChatMessageView view) {
-    final images = <LlmContentImage>[
-      for (final block in view.blocks)
-        if (block is ImageBlock)
-          if (imagePart(block) case final part?) part,
-    ];
+  /// serialised unchanged. Views loaded from the database carry large images
+  /// without their data, so those are read back here.
+  Future<List<LlmContentImage>?> requestImages(ChatMessageView view) async {
+    final images = <LlmContentImage>[];
+    for (final block in view.blocks) {
+      if (block is! ImageBlock) continue;
+      final part = imagePart(block) ?? await _storedImagePart(block);
+      if (part != null) images.add(part);
+    }
     return images.isEmpty ? null : images;
+  }
+
+  /// 数据存在 `url` 里的图（模型生成的）一直不随历史发送，见 [imagePart]，
+  /// 这里保持一致。
+  Future<LlmContentImage?> _storedImagePart(ImageBlock block) async {
+    if (!block.isStored || block.url == kStoredImageUrl) return null;
+    final data = await _ref
+        .read(chatRepositoryProvider)
+        .getStoredImage(block.id);
+    return data == null
+        ? null
+        : LlmContentImage(mimeType: block.mimeType, base64Data: data);
   }
 
   /// Resolves an [ImageBlock] to a request image part, preferring its raw

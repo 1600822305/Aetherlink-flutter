@@ -1,7 +1,11 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
 import 'package:drift/drift.dart';
 
 import 'package:aetherlink_flutter/core/database/app_database.dart';
 import 'package:aetherlink_flutter/features/chat/data/datasources/local/message_blocks_table.dart';
+import 'package:aetherlink_flutter/features/chat/data/datasources/local/model_converters.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 
 part 'message_block_dao.g.dart';
@@ -144,23 +148,110 @@ ORDER BY top.score DESC, top.created_at DESC
     return rows.map((row) => row.data).toList();
   }
 
-  /// Blocks of every message in [messageIds], grouped by message. Queried in
-  /// batches because SQLite caps the number of bound variables per statement.
-  Future<Map<String, List<MessageBlock>>> getByMessageIds(
+  /// 超过这个大小的块先只看头尾：带内嵌图片的块一条就有几 MB，整条读出来
+  /// 既卡界面又常驻内存。
+  static const int _kLargeBlockBytes = 64 * 1024;
+
+  /// Blocks of every message in [messageIds] for display, grouped by message:
+  /// large images come back as [ImageBlockStorage.isStored] blocks without
+  /// their data. Queried in batches because SQLite caps the number of bound
+  /// variables per statement.
+  Future<Map<String, List<MessageBlock>>> getDisplayByMessageIds(
     List<String> messageIds,
   ) async {
     const batchSize = 500;
-    final byMessage = <String, List<MessageBlock>>{};
+    const isLarge = 'octet_length(data) > $_kLargeBlockBytes';
+    // (消息 id, 块 id, 块)；块为 null 表示要整条读取。
+    final found = <(String, String, MessageBlock?)>[];
     for (var i = 0; i < messageIds.length; i += batchSize) {
-      final batch = messageIds.skip(i).take(batchSize);
-      final rows = await (select(
-        messageBlockRows,
-      )..where((t) => t.messageId.isIn(batch))).get();
+      final batch = messageIds.skip(i).take(batchSize).toList();
+      final rows = await customSelect(
+        'SELECT id, message_id, $isLarge AS large, '
+        'CASE WHEN $isLarge THEN substr(data, 1, 8192) ELSE data END AS head, '
+        'CASE WHEN $isLarge THEN substr(data, -32) END AS tail '
+        'FROM message_block_rows '
+        'WHERE message_id IN (${List.filled(batch.length, '?').join(',')})',
+        variables: [for (final id in batch) Variable<String>(id)],
+        readsFrom: {messageBlockRows},
+      ).get();
       for (final row in rows) {
-        (byMessage[row.messageId] ??= []).add(row.data);
+        final head = row.read<String>('head');
+        found.add((
+          row.read<String>('message_id'),
+          row.read<String>('id'),
+          !row.read<bool>('large')
+              ? const MessageBlockConverter().fromSql(head)
+              : row.read<String>('tail').endsWith('"type":"image"}')
+              ? _storedImageFrom(head)
+              : null,
+        ));
       }
     }
+
+    final whole = <String, MessageBlock>{};
+    final missing = [
+      for (final (_, id, block) in found)
+        if (block == null) id,
+    ];
+    for (var i = 0; i < missing.length; i += batchSize) {
+      final batch = missing.skip(i).take(batchSize).toList();
+      for (final block in await getByIds(batch)) {
+        whole[block.id] = block;
+      }
+    }
+
+    final byMessage = <String, List<MessageBlock>>{};
+    for (final (messageId, id, block) in found) {
+      final resolved = block ?? whole[id];
+      if (resolved != null) (byMessage[messageId] ??= []).add(resolved);
+    }
     return byMessage;
+  }
+
+  /// 用大图块 JSON 的开头拼出不带图片数据的块。字段顺序由序列化代码固定，
+  /// 数据总在这几个键之后；对不上就返回 null，改为整条读取。
+  static ImageBlock? _storedImageFrom(String head) {
+    const dataUrl = '"url":"data:';
+    final cuts = [
+      for (final key in const [dataUrl, '"base64Data":"', '"file":{'])
+        if (head.indexOf(key) case final at when at > 0) at,
+    ];
+    if (cuts.isEmpty) return null;
+    final cut = cuts.reduce(math.min);
+    final inUrl = head.startsWith(dataUrl, cut);
+    try {
+      final json =
+          jsonDecode('${head.substring(0, cut)}"type":"image"}')
+              as Map<String, dynamic>;
+      json['url'] = inUrl ? kStoredImageUrl : '';
+      if (inUrl) {
+        json['mimeType'] =
+            RegExp(r'data:([^;,"]+)').matchAsPrefix(head, cut + 7)?.group(1) ??
+            'image/png';
+      }
+      final block = MessageBlock.fromJson(json);
+      return block is ImageBlock ? block : null;
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// The base64 of image block [id] (no `data:` prefix), or null when it
+  /// carries no inline data.
+  Future<String?> getStoredImage(String id) async {
+    final row = await customSelect(
+      "SELECT COALESCE(NULLIF(json_extract(data, '\$.base64Data'), ''), "
+      "NULLIF(json_extract(data, '\$.file.base64Data'), ''), "
+      "json_extract(data, '\$.url')) AS source "
+      'FROM message_block_rows WHERE id = ?1',
+      variables: [Variable<String>(id)],
+      readsFrom: {messageBlockRows},
+    ).getSingleOrNull();
+    final source = row?.readNullable<String>('source') ?? '';
+    if (source.isEmpty || source.startsWith('http')) return null;
+    return source.startsWith('data:')
+        ? source.substring(source.indexOf(',') + 1)
+        : source;
   }
 
   /// The ids of every persisted block of [messageId] — the cheap projection

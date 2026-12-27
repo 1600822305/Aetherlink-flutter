@@ -52,7 +52,9 @@ class MessageViewProjector {
   }) async {
     final blocks = orderMessageBlocks(
       message.blocks,
-      prefetched ?? await _repoOf().getMessageBlocksByMessageId(message.id),
+      prefetched ??
+          (await _repoOf().getDisplayBlocks([message.id]))[message.id] ??
+          const <MessageBlock>[],
     );
     final mainText = blocks
         .whereType<MainTextBlock>()
