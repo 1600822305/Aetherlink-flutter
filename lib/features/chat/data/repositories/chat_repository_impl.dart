@@ -59,9 +59,6 @@ class ChatRepositoryImpl implements ChatRepository {
   Future<Message?> getMessage(String id) => _db.messageDao.getById(id);
 
   @override
-  Future<List<Message>> getAllMessages() => _db.messageDao.getAll();
-
-  @override
   Future<List<Message>> getMessagesByIds(List<String> ids) =>
       _db.messageDao.getByIds(ids);
 
@@ -269,8 +266,15 @@ class ChatRepositoryImpl implements ChatRepository {
       _db.messageBlockDao.getById(id);
 
   @override
-  Future<List<ChatSearchableText>> getAllMainTexts() =>
-      _db.messageBlockDao.getAllMainTexts();
+  Future<({List<ChatSearchableText> texts, int total})> searchMainTexts(
+    ParsedQuery query, {
+    required ChatSearchMode mode,
+    int limit = kChatSearchDefaultMaxResults,
+  }) => _db.messageBlockDao.searchMainTexts(
+    query.terms,
+    matchAll: mode == ChatSearchMode.and,
+    limit: limit,
+  );
 
   @override
   Future<List<MessageBlock>> getMessageBlocksByIds(List<String> ids) =>
