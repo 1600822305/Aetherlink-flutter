@@ -9,8 +9,8 @@ import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar/wi
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_role.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_status.dart';
-import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/message_block_renderer.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/message_actions/message_toolbar.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/message_body.dart';
 
 /// A single chat message rendered in **plain / minimal** style.
 ///
@@ -53,20 +53,6 @@ class PlainStyleMessage extends ConsumerWidget {
         ? settings.showUserAvatar
         : settings.showModelAvatar;
     final showName = isUser ? settings.showUserName : settings.showModelName;
-
-    final content = (view.blocks.isEmpty && hasError && view.errorText != null)
-        ? Text(
-            view.errorText!,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.error,
-            ),
-          )
-        : MessageBlockRenderer(
-            blocks: view.blocks,
-            messageStatus: view.status,
-            role: view.role,
-            textColor: theme.colorScheme.onSurface,
-          );
 
     final isSummaryMessage = view.blocks.any((b) => b is ContextSummaryBlock);
     final showToolbar =
@@ -122,8 +108,7 @@ class PlainStyleMessage extends ConsumerWidget {
                       ],
                     ),
                   ),
-                // Message blocks.
-                content,
+                MessageBody(view: view, textColor: theme.colorScheme.onSurface),
                 // Bottom toolbar.
                 if (showToolbar)
                   Padding(

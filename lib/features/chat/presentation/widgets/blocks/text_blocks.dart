@@ -240,7 +240,12 @@ class _TranslationBlockViewState extends State<TranslationBlockView> {
   }
 }
 
-const List<int> _httpErrorCodes = [400, 401, 403, 404, 429, 500, 502, 503, 504];
+/// 只认像状态码的写法：开头的三位数，或紧跟在 HTTP / status / code 后面的。
+/// 报错正文里常有 token 数、请求 id，按子串找会把「40000 tokens」认成 400。
+final RegExp _statusCodeInText = RegExp(
+  r'''(?:^\s*|\bhttp(?:/[\d.]+)?\s*|\bstatus(?:[\s_]*code)?|\bcode|状态码|错误码)["']?\s*(?:of\b|is\b|[:=：])?\s*["']?([45]\d\d)(?!\d)''',
+  caseSensitive: false,
+);
 
 const Map<int, String> _httpErrorMessages = {
   400: '请求无效（400）',
@@ -263,10 +268,8 @@ String _friendlyError(ChatError error) {
   }
   final raw = error.message;
   if (raw.isNotEmpty) {
-    for (final c in _httpErrorCodes) {
-      if (raw.contains('$c')) return _httpErrorMessages[c]!;
-    }
-    return raw;
+    final found = _statusCodeInText.firstMatch(raw)?.group(1);
+    return _httpErrorMessages[int.tryParse(found ?? '')] ?? raw;
   }
   return '发生错误，请重试';
 }

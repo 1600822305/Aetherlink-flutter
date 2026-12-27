@@ -20,17 +20,20 @@ import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/ima
 /// original's `[图片:ID]` Dexie references have no Flutter equivalent yet, so
 /// they resolve to null (rendered as the load-failure placeholder).
 ///
-/// Results are cached by block identity so `base64Decode` doesn't repeat on
-/// every parent rebuild.
+/// Results are cached by block identity (LRU) so `base64Decode` doesn't repeat
+/// on every parent rebuild.
 ImageProvider? _imageProvider(ImageBlock block) {
-  final cached = _imageProviderCache[block.id];
-  if (cached != null) return cached;
-
-  final result = _resolveImageProvider(block);
-  if (result != null) _imageProviderCache[block.id] = result;
+  final cached = _imageProviderCache.remove(block.id);
+  final result = cached ?? _resolveImageProvider(block);
+  if (result == null) return null;
+  _imageProviderCache[block.id] = result;
+  if (_imageProviderCache.length > _kImageProviderCacheLimit) {
+    _imageProviderCache.remove(_imageProviderCache.keys.first);
+  }
   return result;
 }
 
+const int _kImageProviderCacheLimit = 64;
 final Map<String, ImageProvider> _imageProviderCache = {};
 
 ImageProvider? _resolveImageProvider(ImageBlock block) {
@@ -191,6 +194,11 @@ class ImageBlockView extends StatelessWidget {
     }
     final provider = _imageProvider(block);
     if (provider == null) return const _ImageError();
+    // 缩略图不会比屏幕宽，按原图解码一张 4000×3000 要占约 48MB。全屏预览仍用原图。
+    final cacheWidth =
+        (MediaQuery.sizeOf(context).width *
+                MediaQuery.devicePixelRatioOf(context))
+            .round();
 
     return GestureDetector(
       onTap: () => showImagePreview(
@@ -204,7 +212,7 @@ class ImageBlockView extends StatelessWidget {
           constraints: BoxConstraints(maxHeight: isSingle ? 300 : 180),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(8),
-            child: _buildImage(block, provider),
+            child: _buildImage(block, provider, cacheWidth),
           ),
         ),
       ),
@@ -216,7 +224,7 @@ class ImageBlockView extends StatelessWidget {
 /// [CachedNetworkImage] (disk cache + download-progress placeholder +
 /// fade-in, so re-opening the conversation doesn't blank and re-fetch),
 /// inline base64/data URIs render through the resolved [ImageProvider].
-Widget _buildImage(ImageBlock block, ImageProvider provider) {
+Widget _buildImage(ImageBlock block, ImageProvider provider, int cacheWidth) {
   final url = block.url;
   // Inline data takes priority over the URL (same precedence as
   // _resolveImageProvider) — otherwise the thumbnail and the preview could
@@ -226,6 +234,7 @@ Widget _buildImage(ImageBlock block, ImageProvider provider) {
   if (!hasInline && (url.startsWith('http://') || url.startsWith('https://'))) {
     return CachedNetworkImage(
       imageUrl: url,
+      memCacheWidth: cacheWidth,
       fit: BoxFit.cover,
       fadeInDuration: const Duration(milliseconds: 200),
       progressIndicatorBuilder: (context, _, progress) => Container(
@@ -245,7 +254,7 @@ Widget _buildImage(ImageBlock block, ImageProvider provider) {
     );
   }
   return Image(
-    image: provider,
+    image: ResizeImage.resizeIfNeeded(cacheWidth, null, provider),
     fit: BoxFit.cover,
     errorBuilder: (_, _, _) => const _ImageError(),
   );
