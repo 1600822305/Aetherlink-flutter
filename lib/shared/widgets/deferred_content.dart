@@ -196,10 +196,10 @@ class DeferredContentScheduler {
 
   static final DeferredContentScheduler instance = DeferredContentScheduler._();
 
-  /// Cost units (≈ source characters) materialized per frame. One ~3000-char
-  /// markdown chunk parses + lays out in a few ms on-device; two per frame
-  /// keeps the pump comfortably inside a 120Hz budget even mid-scroll.
-  static const int _frameBudget = 6000;
+  /// Cost units (≈ source characters) built per frame. At 6000 a real device
+  /// spent 9–17ms on each such frame, well over the 8.3ms a 120Hz display
+  /// allows.
+  static const int frameBudget = 3000;
 
   /// Reduced budget while the message list is actively scrolling — the frame
   /// budget belongs to the scroll first; queued content catches up at full
@@ -241,7 +241,7 @@ class DeferredContentScheduler {
   }
 
   void _pump() {
-    final budget = _scrolling ? _scrollingFrameBudget : _frameBudget;
+    final budget = _scrolling ? _scrollingFrameBudget : frameBudget;
     var used = 0;
     while (_stack.isNotEmpty && used < budget) {
       final entry = _stack.removeLast();

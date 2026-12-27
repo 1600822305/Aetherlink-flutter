@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
@@ -22,6 +20,7 @@ import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stre
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/agent_followup_panel.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/agent_input_bar.dart';
 import 'package:aetherlink_flutter/shared/widgets/auto_scroll_controller.dart';
+import 'package:aetherlink_flutter/shared/widgets/deferred_content.dart';
 import 'package:aetherlink_flutter/shared/widgets/history_list.dart';
 import 'package:aetherlink_flutter/shared/widgets/list_scroll_state.dart';
 import 'package:aetherlink_flutter/shared/widgets/no_implicit_scroll_physics.dart';
@@ -44,12 +43,13 @@ class EventStreamPage extends ConsumerStatefulWidget {
 }
 
 class _EventStreamPageState extends ConsumerState<EventStreamPage> {
-  /// 打开会话时先排的行数，约一屏多。钉底会把首行到末行全部排版一遍，不限制
-  /// 行数的话，会话越长打开那一帧卡得越久。
+  /// 打开会话时先排的行数，约一屏多，分几帧排完（见 [_hiddenAfterFrame]）。钉底
+  /// 会把首行到末行全部排版一遍，不限制行数的话，会话越长打开时卡得越久。
   static const int _kInitialRows = 12;
 
-  /// 往上翻时每次补的行数，与聊天页同一上限。
-  static const int _kRowsPerPage = 8;
+  /// 一行除文字以外的成本，与 [DeferredContentScheduler.frameBudget] 同一单位。
+  /// 按这个数，几句话的短会话一帧就能排完，不会先出一半再往下挪。
+  static const int _kRowCost = 200;
 
   /// 离顶部多近开始补。须小于列表的预排范围，补行时加载提示才已在布局里。
   static const double _kRevealThreshold = 200;
@@ -66,20 +66,46 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
   ValueKey<String>? _historyAnchor;
   bool _revealScheduled = false;
 
-  int _windowStart(int total) {
-    if (total == 0) return 0;
+  /// 前 [hidden] 块还没显示时，这一帧再往前显示几块，返回之后还剩多少没显示。
+  /// 至少一块；一帧排不下的留给下一帧。
+  static int _hiddenAfterFrame(List<TimelineBlock> blocks, int hidden) {
+    var next = hidden;
+    var cost = 0;
+    while (next > 0 && hidden - next < _kInitialRows) {
+      final text = switch (blocks[next - 1]) {
+        SingleBlock(event: AssistantTextEvent(:final text)) => text.length,
+        SingleBlock(event: UserMessageEvent(:final text)) => text.length,
+        _ => 0,
+      };
+      cost += _kRowCost;
+      // 更长的先占位，文字留到后面的帧。
+      if (text <= DeferredContent.inlineCostThreshold) cost += text;
+      if (next < hidden && cost > DeferredContentScheduler.frameBudget) break;
+      next--;
+    }
+    return next;
+  }
+
+  int _windowStart(List<TimelineBlock> blocks) {
+    if (blocks.isEmpty) return 0;
     final current = _hiddenRows;
     // 工作段收拢、回滚都会让块变少，起点越界时重新取最近几行。
-    if (current != null && current < total) return current;
-    return _hiddenRows = math.max(0, total - _kInitialRows);
+    if (current != null && current < blocks.length) return current;
+    return _hiddenRows = _hiddenAfterFrame(blocks, blocks.length);
   }
+
+  /// 刚打开、第一屏还没排完。
+  bool _isFilling(int total) => (_hiddenRows ?? 0) > total - _kInitialRows;
 
   /// 与聊天页同一套做法：记住补之前的第一行，补完它留在原处。
   void _maybeRevealMore() {
     if (_revealScheduled || _scrollController.positions.length != 1) return;
     final hidden = _hiddenRows ?? 0;
+    final blocks = ref.read(agentTimelineProvider(widget.taskId)).blocks;
+    if (hidden == 0 || hidden >= blocks.length) return;
+    final filling = _isFilling(blocks.length);
     final position = _scrollController.position;
-    if (hidden == 0 || position.extentBefore > _kRevealThreshold) return;
+    if (!filling && position.extentBefore > _kRevealThreshold) return;
     _revealScheduled = true;
     final anchor = _firstRowKey;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -88,13 +114,14 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
           _hiddenRows != hidden ||
           _firstRowKey != anchor ||
           _scrollController.positions.length != 1 ||
-          _scrollController.position.extentBefore > _kRevealThreshold) {
+          (!filling &&
+              _scrollController.position.extentBefore > _kRevealThreshold)) {
         _revealScheduled = false;
         return;
       }
       setState(() {
         _historyAnchor = ValueKey(anchor);
-        _hiddenRows = math.max(0, hidden - _kRowsPerPage);
+        _hiddenRows = _hiddenAfterFrame(blocks, hidden);
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _historyAnchor = null;
@@ -249,7 +276,7 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
     // 行身份：块按事件 id 定键。工作段收拢 / 新事件插入时下标整体平移，
     // 不定键的话 Flutter 按下标复用 State，展开态 / 选区 / 延迟物化会
     // 「串」到相邻行上；findChildIndexCallback 让挪了位的行找回原 State。
-    final hidden = _windowStart(blocks.length);
+    final hidden = _windowStart(blocks);
     final visible = hidden > 0 ? blocks.sublist(hidden) : blocks;
     final loader = hidden > 0 ? 1 : 0;
     final keys = [for (final b in visible) _blockKey(b)];
@@ -306,7 +333,11 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
                         ? indexOfKey[key.value]
                         : null,
                     itemBuilder: (context, index) {
-                      if (index < loader) return const _HistoryLoadingRow();
+                      if (index < loader) {
+                        return _HistoryLoadingRow(
+                          visible: !_isFilling(blocks.length),
+                        );
+                      }
                       final i = index - loader;
                       return KeyedSubtree(
                         key: ValueKey<String>(
@@ -478,15 +509,18 @@ class _CompactionProgressBanner extends ConsumerWidget {
 /// 右下角浮动「回到最新」按钮（解除跟随时出现）。
 /// 上面还有更早的内容没显示时的加载提示，往上翻会逐页补出。
 class _HistoryLoadingRow extends StatelessWidget {
-  const _HistoryLoadingRow();
+  const _HistoryLoadingRow({required this.visible});
+
+  /// 刚打开时几帧就排完了，只占位不转圈，免得闪一下。
+  final bool visible;
 
   @override
-  Widget build(BuildContext context) => const Padding(
-    padding: EdgeInsets.symmetric(vertical: 12),
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 12),
     child: Center(
       child: SizedBox.square(
         dimension: 16,
-        child: CircularProgressIndicator(strokeWidth: 2),
+        child: visible ? const CircularProgressIndicator(strokeWidth: 2) : null,
       ),
     ),
   );

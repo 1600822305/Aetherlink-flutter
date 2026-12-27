@@ -76,7 +76,7 @@ class _ChatNavigationOverlayState extends ConsumerState<ChatNavigationOverlay>
   static const int _kPulseSteps = 40;
 
   /// 由 [_stepPulse] 直接设值，不启动 ticker。
-  late final AnimationController _pulse = AnimationController(vsync: this);
+  late final AnimationController _pulse;
   Timer? _pulseTimer;
   bool _pulsing = false;
   int _pulseCount = 0;
@@ -89,6 +89,7 @@ class _ChatNavigationOverlayState extends ConsumerState<ChatNavigationOverlay>
   @override
   void initState() {
     super.initState();
+    _pulse = AnimationController(vsync: this);
     widget.isScrolling.addListener(_onScrollActivity);
   }
 

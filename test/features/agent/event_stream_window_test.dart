@@ -148,6 +148,22 @@ void main() {
     expect(_CountedText.built.length, lessThan(40));
   });
 
+  testWidgets('打开长回复时分几帧排完，不挤在一帧里', (tester) async {
+    await open(tester, const []);
+    _CountedText.built.clear();
+    events.add([
+      for (var i = 0; i < 12; i++)
+        _CountedText(id: 'l$i', seq: i, at: _at, text: '很长的回复。' * 200),
+    ]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 8));
+    final first = _CountedText.built.length;
+    expect(first, inInclusiveRange(1, 3));
+    await settle(tester);
+    expect(_CountedText.built.length, greaterThan(first));
+    expect(row('l11').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('一直往上翻能到第一条，补出历史时正在看的内容不动', (tester) async {
     final position = await open(tester, _replies('a', 80));
     for (var i = 0; i < 200 && row('a0').evaluate().isEmpty; i++) {

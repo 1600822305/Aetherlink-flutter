@@ -7,6 +7,7 @@
 ///   by dragging the divider between the sidebar and the main content.
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -308,9 +309,21 @@ class _SidebarHostState extends State<SidebarHost>
   bool _wasOpen = false;
   double _lastValue = 0;
 
+  /// 收起的侧栏看不见，却要占打开页面那一帧的大半时间。等页面出来以后再建，
+  /// 期间要打开就立刻补上。
+  static const Duration _drawerBuildDelay = Duration(milliseconds: 500);
+  bool _drawerNeeded = false;
+  Timer? _drawerTimer;
+
+  void _needDrawer() {
+    _drawerTimer?.cancel();
+    if (!_drawerNeeded) setState(() => _drawerNeeded = true);
+  }
+
   @override
   void initState() {
     super.initState();
+    _drawerTimer = Timer(_drawerBuildDelay, _needDrawer);
     _ac = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 250),
@@ -332,6 +345,7 @@ class _SidebarHostState extends State<SidebarHost>
     super.didChangeDependencies();
     final screenWidth = MediaQuery.sizeOf(context).width;
     final docked = isWideSidebarLayout(screenWidth);
+    if (docked) _drawerNeeded = true;
     if (!_initialized) {
       _initialized = true;
       _isDocked = docked;
@@ -387,6 +401,7 @@ class _SidebarHostState extends State<SidebarHost>
 
   void _onProgress() {
     final v = _ac.value;
+    if (v > 0) _needDrawer();
     if (!_isDocked) {
       if (_lastValue <= 0.01 && v > 0.01) _dismissKeyboard();
       final open = v > 0.5;
@@ -414,6 +429,7 @@ class _SidebarHostState extends State<SidebarHost>
 
   @override
   void dispose() {
+    _drawerTimer?.cancel();
     _ac.removeListener(_onProgress);
     _ac.dispose();
     _sliding.dispose();
@@ -620,7 +636,7 @@ class _SidebarHostState extends State<SidebarHost>
     final drawerBody = PaintCache(
       key: _drawerKey,
       active: _sliding,
-      child: widget.drawer,
+      child: _drawerNeeded ? widget.drawer : const SizedBox.expand(),
     );
     final surface = Theme.of(context).colorScheme.surface;
     final drawerBoundary = _isDocked || _isFloating

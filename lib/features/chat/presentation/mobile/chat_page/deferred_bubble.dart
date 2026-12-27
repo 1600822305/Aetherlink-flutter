@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/features/chat/application/chat_controller.dart';
+import 'package:aetherlink_flutter/features/chat/application/chat_state.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_status.dart';
 import 'package:aetherlink_flutter/shared/widgets/deferred_content.dart';
 
@@ -27,6 +28,38 @@ class DeferredBubble extends ConsumerStatefulWidget {
   /// Rows costing at most this (≈ source characters) build inline.
   static const int _inlineCostThreshold = 2000;
 
+  /// Measured cost of a row's avatar, name and toolbar, in the same unit. Eight
+  /// short rows still fit in one frame, so a short topic appears whole instead
+  /// of shifting down as earlier rows arrive.
+  static const int _chromeCost = 350;
+
+  /// What the row for [rowIds] adds to the frame that mounts it. Rows past the
+  /// inline threshold start as a skeleton, so their text costs nothing yet.
+  static int mountCost(AsyncValue<ChatState> state, List<String> rowIds) {
+    final (:cost, :terminal) = _contentCost(state, rowIds);
+    if (terminal && cost > _inlineCostThreshold) return _chromeCost;
+    // Every message has at least one block; the chrome already covers it.
+    return math.max(_chromeCost, _chromeCost + cost - 300 * rowIds.length);
+  }
+
+  static ({int cost, bool terminal}) _contentCost(
+    AsyncValue<ChatState> state,
+    List<String> rowIds,
+  ) {
+    var cost = 0;
+    for (final id in rowIds) {
+      final view = state.messageById(id);
+      if (view == null) continue;
+      if (view.status != MessageStatus.success &&
+          view.status != MessageStatus.error) {
+        return (cost: cost, terminal: false);
+      }
+      cost +=
+          view.text.length + view.thinking.length + view.blocks.length * 300;
+    }
+    return (cost: cost, terminal: true);
+  }
+
   @override
   ConsumerState<DeferredBubble> createState() => _DeferredBubbleState();
 }
@@ -40,20 +73,10 @@ class _DeferredBubbleState extends ConsumerState<DeferredBubble> {
   @override
   void initState() {
     super.initState();
-    final state = ref.read(chatControllerProvider);
-    var cost = 0;
-    var terminal = true;
-    for (final id in widget.rowIds) {
-      final view = state.messageById(id);
-      if (view == null) continue;
-      if (view.status != MessageStatus.success &&
-          view.status != MessageStatus.error) {
-        terminal = false;
-        break;
-      }
-      cost +=
-          view.text.length + view.thinking.length + view.blocks.length * 300;
-    }
+    final (:cost, :terminal) = DeferredBubble._contentCost(
+      ref.read(chatControllerProvider),
+      widget.rowIds,
+    );
     if (!terminal || cost <= DeferredBubble._inlineCostThreshold) {
       _materialized = true;
       return;

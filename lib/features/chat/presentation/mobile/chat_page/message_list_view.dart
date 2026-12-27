@@ -24,6 +24,7 @@ import 'package:aetherlink_flutter/features/chat/presentation/widgets/multi_mode
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/plain_style_message.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/system_prompt_bubble.dart';
 import 'package:aetherlink_flutter/shared/widgets/auto_scroll_controller.dart';
+import 'package:aetherlink_flutter/shared/widgets/deferred_content.dart';
 import 'package:aetherlink_flutter/shared/widgets/history_list.dart';
 import 'package:aetherlink_flutter/shared/widgets/no_implicit_scroll_physics.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/html_preview/html_version_scope.dart';
@@ -185,14 +186,8 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   /// revealed page-by-page as the user scrolls near the top.
   static const int _kInitialWindowRows = 30;
 
-  /// Rows in the very first frame of a topic entry/switch — roughly one
-  /// screenful. The rest of the initial window is ramped in over the next
-  /// frames ([_rampStep]), so even a heavy conversation never pays for 30
-  /// rows on the single frame that runs the page transition (WeChat-style
-  /// instant entry; older rows stream in with no artificial delay).
-  static const int _kFirstFrameRows = 8;
-
-  /// 翻页需要在绘制前测量新增行，沿用进入话题时的单帧上限。
+  /// 单帧最多新增的行数。进入话题时还受 [DeferredContentScheduler.frameBudget]
+  /// 限制（见 [_hiddenAfterFrame]）；翻页需要在绘制前测量新增行，只按行数算。
   static const int _kRowsPerFrame = 8;
 
   static const int _kNavigationPageRows = 30;
@@ -229,7 +224,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   /// 都会逐行重新 build；实例相同时 Flutter 会跳过整棵子树。
   final Map<String, (Object, Widget)> _rowCache = {};
 
-  /// Frame-by-frame expansion of the entry window (see [_kFirstFrameRows]).
+  /// Frame-by-frame expansion of the entry window (see [_hiddenAfterFrame]).
   bool _ramping = false;
   int _rampTargetHidden = 0;
 
@@ -243,7 +238,9 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   /// A slim spinner row sits above the window while history is still hidden
   /// (loaded on scroll), WeChat-style. Mutually exclusive with [_headerCount]
   /// (the prompt bubble only shows once everything is revealed).
-  int get _loaderCount => _effectiveHiddenRows > 0 ? 1 : 0;
+  /// A short topic still ramping in has nothing left to load, so no spinner.
+  int get _loaderCount =>
+      _effectiveHiddenRows > 0 && !(_ramping && _rampTargetHidden == 0) ? 1 : 0;
 
   @override
   void initState() {
@@ -322,14 +319,29 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     _autoScroll.pinToBottom();
   }
 
-  /// Sets the entry window to [_kFirstFrameRows] and schedules the frame-by-
-  /// frame ramp up to [_kInitialWindowRows] — pure post-frame callbacks, no
-  /// timers, so short topics still mount whole in one frame.
+  /// 前 [hidden] 行还没显示时，这一帧再往前显示几行，返回之后还剩多少没显示。
+  /// 至少一行；多出来的留给下一帧。只按行数限制不够：几条长消息就能让打开话题
+  /// 的那一帧用掉 50 毫秒，而且大半在屏幕外。
+  int _hiddenAfterFrame(int hidden) {
+    final state = ref.read(chatControllerProvider);
+    var next = hidden;
+    var cost = 0;
+    while (next > _rampTargetHidden && hidden - next < _kRowsPerFrame) {
+      cost += DeferredBubble.mountCost(state, widget.rows[next - 1]);
+      if (next < hidden && cost > DeferredContentScheduler.frameBudget) break;
+      next--;
+    }
+    return next;
+  }
+
+  /// Shows what fits in the first frame of a topic entry and schedules the
+  /// frame-by-frame ramp up to [_kInitialWindowRows] — pure post-frame
+  /// callbacks, no timers, so older rows stream in with no artificial delay.
   void _beginWindowRamp() {
     _historyAnchor = null;
     final total = widget.rows.length;
     _rampTargetHidden = (total - _kInitialWindowRows).clamp(0, total);
-    _hiddenRowCount = (total - _kFirstFrameRows).clamp(0, total);
+    _hiddenRowCount = _hiddenAfterFrame(total);
     if (_hiddenRowCount <= _rampTargetHidden) {
       _hiddenRowCount = _rampTargetHidden;
       _ramping = false;
@@ -349,10 +361,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
       return;
     }
     setState(() {
-      _hiddenRowCount = (_hiddenRowCount - _kRowsPerFrame).clamp(
-        _rampTargetHidden,
-        widget.rows.length,
-      );
+      _hiddenRowCount = _hiddenAfterFrame(_effectiveHiddenRows);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {

@@ -85,6 +85,24 @@ void main() {
     expect(safeMaxSidebarWidth(1600), kSidebarWidthMax);
   });
 
+  testWidgets('收起的侧栏等页面出来后才构建，提前打开则立刻补上', (tester) async {
+    setViewport(tester, const Size(400, 800));
+    final sidebar = find.byKey(const ValueKey('sidebar'), skipOffstage: false);
+
+    await tester.pumpWidget(buildHarness());
+    expect(sidebar, findsNothing);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(sidebar, findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(buildHarness());
+    await tester.tap(find.byKey(const ValueKey('toggle-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(sidebar, findsOneWidget);
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('wide viewport defaults to docked side-by-side split layout', (
     tester,
   ) async {
