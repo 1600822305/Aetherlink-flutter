@@ -218,6 +218,7 @@ class _AuxiliaryModelSettingsPageState
         top: false,
         child: InstantSwitchTabView(
           controller: _tabController,
+          lazy: true,
           children: [for (final group in _groups) _GroupTab(group: group)],
         ),
       ),

@@ -44,6 +44,7 @@ class InstantSwitchTabView extends StatefulWidget {
     required this.children,
     this.swipeThreshold = 60.0,
     this.enableSwipe = true,
+    this.lazy = false,
   });
 
   /// The same controller wired into the [TabBar] above. Drives both the
@@ -62,6 +63,10 @@ class InstantSwitchTabView extends StatefulWidget {
   /// dismissal already handles them).
   final bool enableSwipe;
 
+  /// Build each tab on its first visit instead of all of them on mount, for
+  /// pages whose tabs together are too expensive for the opening frame.
+  final bool lazy;
+
   @override
   State<InstantSwitchTabView> createState() => _InstantSwitchTabViewState();
 }
@@ -69,6 +74,7 @@ class InstantSwitchTabView extends StatefulWidget {
 class _InstantSwitchTabViewState extends State<InstantSwitchTabView> {
   late int _index = widget.controller.index;
   double _swipeDx = 0;
+  final _visited = <int>{};
 
   @override
   void initState() {
@@ -113,10 +119,18 @@ class _InstantSwitchTabViewState extends State<InstantSwitchTabView> {
 
   @override
   Widget build(BuildContext context) {
+    _visited.add(_index);
     Widget content = IndexedStack(
       index: _index,
       sizing: StackFit.expand,
-      children: widget.children,
+      children: widget.lazy
+          ? [
+              for (var i = 0; i < widget.children.length; i++)
+                _visited.contains(i)
+                    ? widget.children[i]
+                    : const SizedBox.shrink(),
+            ]
+          : widget.children,
     );
     if (widget.enableSwipe) {
       content = GestureDetector(

@@ -360,9 +360,14 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
       _ramping = false;
       return;
     }
-    setState(() {
-      _hiddenRowCount = _hiddenAfterFrame(_effectiveHiddenRows);
-    });
+    // 骨架气泡正在落地的帧不再加行，两份构建开销不叠在一帧里。
+    if (DeferredContentScheduler.instance.isBusy) {
+      WidgetsBinding.instance.scheduleFrame();
+    } else {
+      setState(() {
+        _hiddenRowCount = _hiddenAfterFrame(_effectiveHiddenRows);
+      });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
         _ramping = false;

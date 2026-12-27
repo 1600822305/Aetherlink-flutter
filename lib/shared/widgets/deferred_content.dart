@@ -221,6 +221,11 @@ class DeferredContentScheduler {
     if (!value && _stack.isNotEmpty) _schedulePump();
   }
 
+  /// Whether this frame's build budget is already spoken for: work is queued,
+  /// or the last pump ran some. Other frame-by-frame builders wait on this so
+  /// their cost doesn't stack on top of a materialization.
+  bool get isBusy => _pumpScheduled;
+
   DeferredContentEntry enqueue(int cost, VoidCallback run) {
     final entry = DeferredContentEntry(cost, run);
     _stack.add(entry);
@@ -243,12 +248,21 @@ class DeferredContentScheduler {
   void _pump() {
     final budget = _scrolling ? _scrollingFrameBudget : frameBudget;
     var used = 0;
-    while (_stack.isNotEmpty && used < budget) {
-      final entry = _stack.removeLast();
-      if (entry._canceled) continue;
-      used += entry.cost < 1 ? 1 : entry.cost;
+    while (_stack.isNotEmpty) {
+      final entry = _stack.last;
+      if (entry._canceled) {
+        _stack.removeLast();
+        continue;
+      }
+      final cost = entry.cost < 1 ? 1 : entry.cost;
+      // An oversized entry still runs, but only alone.
+      if (used > 0 && used + cost > budget) break;
+      _stack.removeLast();
+      used += cost;
       entry._run();
     }
-    if (_stack.isNotEmpty) _schedulePump();
+    // The follow-up pump after the last entry keeps [isBusy] set through the
+    // frame that builds it.
+    if (_stack.isNotEmpty || used > 0) _schedulePump();
   }
 }
