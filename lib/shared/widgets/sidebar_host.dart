@@ -139,6 +139,69 @@ class SidebarScope extends InheritedWidget {
       isSidebarOpen != oldWidget.isSidebarOpen;
 }
 
+/// 放在横向分页的第一页内部，子控件仍优先处理代码块等局部横滑。
+class SidebarSwipeRegion extends StatelessWidget {
+  const SidebarSwipeRegion({
+    required this.child,
+    required this.canStart,
+    super.key,
+  });
+
+  final Widget child;
+  final bool Function() canStart;
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = SidebarScope.watch(context);
+    final host = scope?.controller;
+    final settings = MediaQuery.gestureSettingsOf(context);
+    return RawGestureDetector(
+      behavior: HitTestBehavior.translucent,
+      excludeFromSemantics: true,
+      gestures: {
+        if (host is _SidebarHostState && !host.isDocked)
+          _SidebarOpenDrag:
+              GestureRecognizerFactoryWithHandlers<_SidebarOpenDrag>(
+                _SidebarOpenDrag.new,
+                (drag) {
+                  drag
+                    ..gestureSettings = settings
+                    ..dragStartBehavior = DragStartBehavior.down
+                    ..onlyAcceptDragOnThreshold = true
+                    ..onStart = host._onDragStart
+                    ..onUpdate = host._onDragUpdate
+                    ..onEnd = host._onDragEnd
+                    ..onCancel = host._onDragCancel
+                    ..canStart = (event) =>
+                        canStart() &&
+                        (host.widget.displayMode !=
+                                SidebarDisplayMode.overlay ||
+                            event.position.dx <
+                                _SidebarHostState._edgeDragWidth);
+                },
+              ),
+      },
+      child: child,
+    );
+  }
+}
+
+class _SidebarOpenDrag extends HorizontalDragGestureRecognizer {
+  late bool Function(PointerEvent) canStart;
+
+  @override
+  bool isPointerAllowed(PointerEvent event) =>
+      canStart(event) && super.isPointerAllowed(event);
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind kind,
+    double? slop,
+  ) =>
+      globalDistanceMoved > 0 &&
+      super.hasSufficientGlobalDistanceToAccept(kind, slop);
+}
+
 /// Responsive host for [child] (main page) and [drawer] (sidebar).
 class SidebarHost extends StatefulWidget {
   const SidebarHost({
@@ -153,6 +216,7 @@ class SidebarHost extends StatefulWidget {
     this.onWidthCommit,
     this.onOpened,
     this.handleBackExit = false,
+    this.hasScopedDragRegion = false,
     super.key,
   });
 
@@ -189,6 +253,9 @@ class SidebarHost extends StatefulWidget {
   /// When true, back press on root handles IME dismiss and shows exit confirm
   /// dialog (used by the chat root).
   final bool handleBackExit;
+
+  /// 将打开手势限定到 [SidebarSwipeRegion]，防止工作台禁用翻页时误开侧栏。
+  final bool hasScopedDragRegion;
 
   @override
   State<SidebarHost> createState() => _SidebarHostState();
@@ -657,16 +724,26 @@ class _SidebarHostState extends State<SidebarHost>
     );
   }
 
+  Widget _contentDrag(Widget child) {
+    final enabled =
+        !widget.hasScopedDragRegion || _ac.value > 0 || _draggingDrawer;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      dragStartBehavior: _isFloating
+          ? DragStartBehavior.down
+          : DragStartBehavior.start,
+      onHorizontalDragStart: enabled ? _onDragStart : null,
+      onHorizontalDragUpdate: enabled ? _onDragUpdate : null,
+      onHorizontalDragEnd: enabled ? _onDragEnd : null,
+      onHorizontalDragCancel: enabled ? _onDragCancel : null,
+      child: child,
+    );
+  }
+
   Widget _buildDrawerLayout(double w, double t, Widget drawer, Widget content) {
     if (_isFloating) {
-      return GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        dragStartBehavior: DragStartBehavior.down,
-        onHorizontalDragStart: _onDragStart,
-        onHorizontalDragUpdate: _onDragUpdate,
-        onHorizontalDragEnd: _onDragEnd,
-        onHorizontalDragCancel: _onDragCancel,
-        child: FloatingSidebarLayout(
+      return _contentDrag(
+        FloatingSidebarLayout(
           width: w,
           progress: t,
           drawer: drawer,
@@ -681,16 +758,7 @@ class _SidebarHostState extends State<SidebarHost>
       children: [
         Transform.translate(
           offset: Offset(pushed ? w * t : 0, 0),
-          child: pushed
-              ? GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onHorizontalDragStart: _onDragStart,
-                  onHorizontalDragUpdate: _onDragUpdate,
-                  onHorizontalDragEnd: _onDragEnd,
-                  onHorizontalDragCancel: _onDragCancel,
-                  child: content,
-                )
-              : content,
+          child: pushed ? _contentDrag(content) : content,
         ),
         Positioned.fill(
           child: IgnorePointer(
@@ -708,20 +776,21 @@ class _SidebarHostState extends State<SidebarHost>
             ),
           ),
         ),
-        Positioned(
-          top: 0,
-          bottom: 0,
-          left: 0,
-          width: _edgeDragWidth,
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onHorizontalDragStart: _onDragStart,
-            onHorizontalDragUpdate: _onDragUpdate,
-            onHorizontalDragEnd: _onDragEnd,
-            onHorizontalDragCancel: _onDragCancel,
-            child: const SizedBox.expand(),
+        if (!widget.hasScopedDragRegion)
+          Positioned(
+            top: 0,
+            bottom: 0,
+            left: 0,
+            width: _edgeDragWidth,
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onHorizontalDragStart: _onDragStart,
+              onHorizontalDragUpdate: _onDragUpdate,
+              onHorizontalDragEnd: _onDragEnd,
+              onHorizontalDragCancel: _onDragCancel,
+              child: const SizedBox.expand(),
+            ),
           ),
-        ),
         Positioned(
           top: 0,
           bottom: 0,

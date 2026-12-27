@@ -229,6 +229,7 @@ class AgentHomePage extends ConsumerWidget {
     );
     final sidebarLayout = ref.watch(sidebarLayoutStateProvider);
     return SidebarHost(
+      hasScopedDragRegion: showShell,
       width: sidebarLayout.width,
       floatingWidth: sidebarLayout.floatingWidth,
       displayMode: sidebarLayout.displayMode,
