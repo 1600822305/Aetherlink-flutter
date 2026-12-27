@@ -13,8 +13,13 @@ class QueryStat {
   double maxMs = 0;
   int maxRows = 0;
 
-  /// Runs over [QueryLog.slowMs].
+  /// Runs over [QueryLog.slowMs] that were slow by themselves.
   int slowCount = 0;
+  double slowMaxMs = 0;
+
+  /// Runs that were slow because many others were ahead of them.
+  int queuedCount = 0;
+  double queuedMaxMs = 0;
 
   /// Most runs seen within one second: many small queries where one would do.
   int burst = 0;
@@ -43,6 +48,10 @@ typedef QueryEvent = ({int startUs, int endUs, int rows, String sql});
 /// database thread and copying the rows back.
 class QueryLog {
   static const double slowMs = 100;
+
+  /// With this many queries already running, a long wait says nothing about the
+  /// query itself.
+  static const int _queueLength = 5;
   static const double _eventMs = 10;
   static const int _eventCapacity = 500;
   static const int _statCapacity = 400;
@@ -51,6 +60,9 @@ class QueryLog {
   final ListQueue<QueryEvent> _events = ListQueue();
   final Map<String, String> _cleaned = {};
 
+  /// Most queries waiting at once when one of them became slow.
+  int longestQueue = 0;
+
   Iterable<QueryStat> get stats => _stats.values;
   Iterable<QueryEvent> get events => _events;
 
@@ -58,6 +70,7 @@ class QueryLog {
     _stats.clear();
     _events.clear();
     _cleaned.clear();
+    longestQueue = 0;
   }
 
   void add({
@@ -66,6 +79,7 @@ class QueryLog {
     required int endUs,
     required int rows,
     required String scene,
+    int ahead = 0,
   }) {
     final text = _cleaned.length > 2000
         ? cleanSql(sql)
@@ -81,12 +95,20 @@ class QueryLog {
       ..totalMs += ms
       ..maxRows = math.max(stat.maxRows, rows)
       ..lastAtUs = endUs;
-    if (ms > stat.maxMs) {
+    stat.maxMs = math.max(stat.maxMs, ms);
+    if (ms >= slowMs && ahead >= _queueLength) {
       stat
-        ..maxMs = ms
-        ..slowScene = scene;
+        ..queuedCount += 1
+        ..queuedMaxMs = math.max(stat.queuedMaxMs, ms);
+      longestQueue = math.max(longestQueue, ahead + 1);
+    } else if (ms >= slowMs) {
+      stat.slowCount++;
+      if (ms > stat.slowMaxMs) {
+        stat
+          ..slowMaxMs = ms
+          ..slowScene = scene;
+      }
     }
-    if (ms >= slowMs) stat.slowCount++;
     if (startUs - stat._windowStartUs > 1000000) {
       stat
         .._windowStartUs = startUs

@@ -238,9 +238,7 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
         ..start();
       final router = _router;
       if (router != null) {
-        PerfMonitor.instance.setRoute(
-          router.routeInformationProvider.value.uri.path,
-        );
+        PerfMonitor.instance.setRoute(_topUri(router).path);
       }
     });
     final perfEnabled = ref.watch(perfMonitorControllerProvider);
@@ -291,18 +289,12 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
       // Feed the active route to the performance monitor so jank events can be
       // attributed to a screen (e.g. "/chat"). Only the context is updated
       // while the monitor is stopped, so this is harmless when the overlay is off.
-      final provider = _router!.routeInformationProvider;
-      String? lastPath;
-      void report() {
-        final path = provider.value.uri.path;
-        if (path != lastPath) {
-          lastPath = path;
-          PerfMonitor.instance.resetPageContext();
-        }
-        PerfMonitor.instance.setRoute(path);
-      }
+      final router = _router!;
+      void report() =>
+          PerfMonitor.instance.setRoute(_topUri(router).path);
 
-      provider.addListener(report);
+      // 监听路由委托：返回上一页时 routeInformationProvider 不会更新。
+      router.routerDelegate.addListener(report);
       report();
       MobileBackgroundCoordinator.instance.setConversationOpener(
         (id) => unawaited(_openBackgroundConversation(id)),

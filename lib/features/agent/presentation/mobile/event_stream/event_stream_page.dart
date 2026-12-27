@@ -167,7 +167,7 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
       _rowCache.clear();
       _hiddenRows = null;
       _historyAnchor = null;
-      PerfMonitor.instance.resetPageContext();
+      PerfMonitor.instance.resetPageContext(route: _perfRoute);
       _autoScroll.pinToBottom();
     }
   }
@@ -176,9 +176,7 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
   void dispose() {
     _autoScroll.dispose();
     _scrollController.dispose();
-    if (PerfMonitor.instance.context.route == _perfRoute) {
-      PerfMonitor.instance.resetPageContext();
-    }
+    PerfMonitor.instance.resetPageContext(route: _perfRoute);
     resetHostScrolling();
     super.dispose();
   }
@@ -220,8 +218,8 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
           .select((v) => (v.blocks.length, v.hasLiveEvent)),
     );
     PerfMonitor.instance
-      ..setMessages(perfTags.$1)
-      ..setStreaming(perfTags.$2);
+      ..setMessages(perfTags.$1, route: _perfRoute)
+      ..setStreaming(perfTags.$2, route: _perfRoute);
 
     // 键盘弹出/收起时 Scaffold 会缩放 body（adjustResize），普通列表锚点在
     // 顶部，视口底部内容会被键盘盖住。这里按 inset 变化量做同帧滚动补偿

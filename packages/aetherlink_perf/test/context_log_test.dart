@@ -52,6 +52,23 @@ void main() {
       expect(monitor.context.route, '/chat');
     });
 
+    test('a covered page neither loses nor leaks what it reported', () {
+      monitor
+        ..start()
+        ..setRoute('/')
+        ..setMessages(4, route: '/')
+        ..setStreaming(true, route: '/')
+        ..setRoute('/settings');
+      expect(monitor.context.messages, isNull);
+      expect(monitor.context.streaming, isFalse);
+      // The chat keeps generating underneath.
+      monitor.setMessages(6, route: '/');
+      expect(monitor.context.messages, isNull);
+      monitor.setRoute('/');
+      expect(monitor.context.messages, 6);
+      expect(monitor.context.streaming, isTrue);
+    });
+
     test('stop clears the context', () {
       monitor
         ..start()

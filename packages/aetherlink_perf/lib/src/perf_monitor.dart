@@ -16,6 +16,8 @@ import 'query_log.dart';
 import 'stall_detector.dart';
 import 'tree_scan.dart';
 
+typedef PerfPage = ({bool streaming, int? messages});
+
 /// The compact, always-current numbers the floating overlay paints.
 class PerfLiveMetrics {
   const PerfLiveMetrics({
@@ -74,11 +76,18 @@ class PerfMonitor with WidgetsBindingObserver {
   final ValueNotifier<List<PerfIssue>> _issues = ValueNotifier(const []);
   final Set<String> _reported = {};
 
+  /// What each page last said about itself. Pages stay mounted underneath the
+  /// current one and only report changes, so returning to one has to bring its
+  /// values back, and a covered one must not speak for the page on top.
+  final Map<String?, PerfPage> _pages = {};
+  static const PerfPage _blankPage = (streaming: false, messages: null);
+
   PerfContext _context = PerfContext.empty;
   Timer? _timer;
   Timer? _touchTimer;
   int _tick = 0;
   int _pointers = 0;
+  int _runningQueries = 0;
   bool _running = false;
   double _refreshRate = 60;
   TreeScan? _tree;
@@ -146,34 +155,56 @@ class PerfMonitor with WidgetsBindingObserver {
   // --- Host-reported context -------------------------------------------------
 
   /// The current router location, e.g. `/chat`.
-  void setRoute(String? route) => _update(
-    (c) => route == c.route
-        ? c
-        : c.copyWith(route: route, transitionUs: _frames.nowUs()),
-  );
+  void setRoute(String? route) {
+    if (route == _context.route) return;
+    final page = _pages[route] ?? _blankPage;
+    _update(
+      (c) => PerfContext(
+        route: route,
+        touching: c.touching,
+        streaming: page.streaming,
+        messages: page.messages,
+        transitionUs: _frames.nowUs(),
+      ),
+    );
+  }
 
   /// A page, sheet or dialog is opening or closing.
   void markTransition() =>
       _update((c) => c.copyWith(transitionUs: _frames.nowUs()));
 
-  /// Whether a model response is currently streaming.
-  void setStreaming(bool value) => _update((c) => c.copyWith(streaming: value));
-
   /// Whether the main list is being dragged or flung.
   void setScrolling(bool value) => _update((c) => c.copyWith(scrolling: value));
 
-  /// Number of messages in the visible conversation.
-  void setMessages(int count) => _update((c) => c.copyWith(messages: count));
-
-  /// Clears what the current page reported. Pages only report on change, so a
-  /// value left by the previous screen would be attributed to the next.
-  void resetPageContext() => _update(
-    (c) => PerfContext(
-      route: c.route,
-      touching: c.touching,
-      transitionUs: c.transitionUs,
-    ),
+  /// Whether a model response is currently streaming on the page at [route]
+  /// (the current one by default).
+  void setStreaming(bool value, {String? route}) => _report(
+    route,
+    (page) => (streaming: value, messages: page.messages),
   );
+
+  /// Number of messages in the conversation shown by the page at [route].
+  void setMessages(int count, {String? route}) =>
+      _report(route, (page) => (streaming: page.streaming, messages: count));
+
+  /// Forgets what the page at [route] reported, e.g. when it goes away.
+  void resetPageContext({String? route}) => _report(route, (_) => _blankPage);
+
+  void _report(String? route, PerfPage Function(PerfPage page) change) {
+    final target = route ?? _context.route;
+    final page = _pages[target] = change(_pages[target] ?? _blankPage);
+    if (target != _context.route) return;
+    _update(
+      (c) => PerfContext(
+        route: c.route,
+        touching: c.touching,
+        scrolling: c.scrolling,
+        streaming: page.streaming,
+        messages: page.messages,
+        transitionUs: c.transitionUs,
+      ),
+    );
+  }
 
   // The host keeps reporting while stopped (the toggle hydrates after the first
   // route report); only the history is gated on running.
@@ -217,7 +248,8 @@ class PerfMonitor with WidgetsBindingObserver {
   }) {
     if (!_running) return run();
     final startUs = _frames.nowUs();
-    return run().then((result) {
+    final ahead = _runningQueries++;
+    return run().whenComplete(() => _runningQueries--).then((result) {
       if (_running && startUs >= _frames.epochUs) {
         _queries.add(
           sql: sql,
@@ -225,6 +257,7 @@ class PerfMonitor with WidgetsBindingObserver {
           endUs: _frames.nowUs(),
           rows: rows?.call(result) ?? 0,
           scene: _contextLog.at(startUs).sceneAt(startUs).label,
+          ahead: ahead,
         );
       }
       return result;

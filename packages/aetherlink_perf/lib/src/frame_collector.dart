@@ -141,7 +141,7 @@ class FrameCollector {
   static const int _incidentGapMs = 300;
 
   /// Shorter idle drawing is an ordinary animation finishing.
-  static const int _idleRunMs = 10000;
+  static const int _idleRunMs = 3000;
 
   /// Cheap frames up to this far apart (plus one refresh period) still count as
   /// continuous motion, so a single dropped frame does.

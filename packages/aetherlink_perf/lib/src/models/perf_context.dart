@@ -36,12 +36,13 @@ class PerfContext {
 
   PerfScene sceneAt(int us) {
     final since = transitionUs;
+    final transition =
+        since != null && us >= since && us - since < _transitionSpanUs;
     return PerfScene(
       route: route,
-      transition:
-          since != null && us >= since && us - since < _transitionSpanUs,
-      scrolling: scrolling,
-      touching: touching,
+      transition: transition,
+      scrolling: scrolling && !transition,
+      touching: touching && !transition && !scrolling,
       streaming: streaming,
     );
   }
@@ -95,6 +96,7 @@ class PerfScene {
   });
 
   final String? route;
+  /// At most one of these three is set, so equal labels mean equal scenes.
   final bool transition;
   final bool scrolling;
   final bool touching;

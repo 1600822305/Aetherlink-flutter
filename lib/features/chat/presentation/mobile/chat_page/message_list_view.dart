@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart' show ScrollCacheExtent, ScrollDirection;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:scrollview_observer/scrollview_observer.dart';
 
+import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_nav_providers.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_state.dart';
@@ -661,7 +662,10 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     // Report the visible message count and live scroll state to the performance
     // monitor, so scroll jank can be attributed to "/chat scrolling". Both are
     // no-ops while the monitor is stopped.
-    PerfMonitor.instance.setMessages(widget.rows.length);
+    PerfMonitor.instance.setMessages(
+      widget.rows.length,
+      route: AppRouter.chatPath,
+    );
     // 消息可选中复制: a tap anywhere in the list clears a lingering text
     // selection held by a message's [MessageSelectionArea] (each message wraps
     // its own small SelectionArea, so a tap on another bubble / blank space

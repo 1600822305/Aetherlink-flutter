@@ -59,6 +59,7 @@ enum PerfIssueKind {
   stall,
   lowFrameRate,
   slowQuery,
+  queryQueue,
   queryBurst,
   idleRendering,
   memoryGrowth,

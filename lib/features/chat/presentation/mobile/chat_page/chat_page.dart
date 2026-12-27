@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/app/di/chat_interface_access.dart';
 import 'package:aetherlink_flutter/app/di/sidebar_layout_access.dart';
+import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/message_selection_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/sidebar_controllers.dart';
@@ -55,13 +56,14 @@ class ChatPage extends ConsumerWidget {
     );
 
     // Tag the performance monitor with the streaming state so jank during a
-    // streaming response is attributed correctly. Fires immediately because the
-    // router resets page context on entering /chat, and an unchanged value
-    // would never re-report.
+    // streaming response is attributed correctly.
     final streamingNow = ref.watch(
       chatControllerProvider.select((s) => s.value?.isStreaming ?? false),
     );
-    PerfMonitor.instance.setStreaming(streamingNow);
+    PerfMonitor.instance.setStreaming(
+      streamingNow,
+      route: AppRouter.chatPath,
+    );
 
     // resizeToAvoidBottomInset is always false: the keyboard offset is handled
     // manually inside [ChatBody] — matching the original's `position: fixed`

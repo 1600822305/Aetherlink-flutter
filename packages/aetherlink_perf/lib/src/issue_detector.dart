@@ -52,13 +52,18 @@ class IssueDetector {
       final ms = worst.costMs;
       final dropped = list.fold(0, (sum, i) => sum + i.droppedFrames);
       final frozen = worst.totalMs >= FrameCollector.frozenMs;
+      // Many mildly late frames in a row are felt just like one long one.
+      final stutterMs =
+          list.map((i) => i.droppedFrames).reduce(math.max) * frames.budgetMs;
       yield PerfIssue(
         kind: PerfIssueKind.jank,
         severity: frozen
             ? PerfSeverity.critical
-            : ms >= 100 || (ms >= 50 && list.length >= 5)
+            : ms >= 100 ||
+                  stutterMs >= 150 ||
+                  (ms >= 50 && list.length >= 5)
             ? PerfSeverity.high
-            : ms >= 50 || list.length >= 10
+            : ms >= 50 || stutterMs >= 60 || list.length >= 10
             ? PerfSeverity.medium
             : PerfSeverity.low,
         subject: '${scene.label}|${bound.name}',
@@ -173,17 +178,41 @@ class IssueDetector {
   }
 
   Iterable<PerfIssue> _queries(FrameCollector frames, QueryLog queries) sync* {
+    final queued = queries.stats.where((q) => q.queuedCount > 0).toList()
+      ..sort((a, b) => b.queuedCount.compareTo(a.queuedCount));
+    if (queued.isNotEmpty) {
+      final worst = queued.map((q) => q.queuedMaxMs).reduce(math.max);
+      yield PerfIssue(
+        kind: PerfIssueKind.queryQueue,
+        severity: worst >= 500
+            ? PerfSeverity.high
+            : worst >= 200
+            ? PerfSeverity.medium
+            : PerfSeverity.low,
+        subject: 'queue',
+        title: '数据库查询挤在一起排队（最久等 ${_ms(worst)}）',
+        count: queued.fold(0, (sum, q) => sum + q.queuedCount),
+        lastAtMs: queued
+            .map((q) => frames.toSessionMs(q.lastAtUs))
+            .reduce(math.max),
+        evidence: [
+          '最多同时有 ${queries.longestQueue} 条在等，涉及 ${queued.length} 种语句',
+          for (final q in queued.take(3)) '${q.queuedCount} 次：${q.sql}',
+        ],
+        advice: '不是单条慢，是一次发得太多。同类的合并成一次查，不急的往后放。',
+      );
+    }
     for (final q in queries.stats) {
       if (q.slowCount > 0) {
         yield PerfIssue(
           kind: PerfIssueKind.slowQuery,
-          severity: q.maxMs >= 1000
+          severity: q.slowMaxMs >= 1000
               ? PerfSeverity.high
-              : q.maxMs >= 300 || q.slowCount >= 10
+              : q.slowMaxMs >= 300 || q.slowCount >= 10
               ? PerfSeverity.medium
               : PerfSeverity.low,
           subject: q.sql,
-          title: '数据库查询慢（最久 ${_ms(q.maxMs)}）',
+          title: '数据库查询慢（最久 ${_ms(q.slowMaxMs)}）',
           count: q.slowCount,
           lastAtMs: frames.toSessionMs(q.lastAtUs),
           evidence: [

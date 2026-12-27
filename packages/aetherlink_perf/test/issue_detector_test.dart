@@ -109,6 +109,31 @@ void main() {
     expect(issue.title, '/chat · 触摸拖动 时卡顿（绘制）');
   });
 
+  test('a run of mildly late frames ranks by how long it stuttered', () {
+    context = const PerfContext(route: '/agent', transitionUs: _epochUs);
+    for (var i = 0; i < 16; i++) {
+      frame(i * 33.0, buildMs: 24);
+    }
+    expect(detect().single.severity, PerfSeverity.high);
+  });
+
+  test('many settings read at once: one queue, not many slow queries', () {
+    for (var i = 0; i < 40; i++) {
+      queries.add(
+        sql: 'SELECT * FROM t${i % 4} WHERE key = ?',
+        startUs: _epochUs,
+        endUs: _epochUs + i * 6000,
+        rows: 1,
+        scene: '/ · 切换页面',
+        ahead: i,
+      );
+    }
+    final issue = detect().single;
+    expect(issue.kind, PerfIssueKind.queryQueue);
+    expect(issue.evidence.first, contains('40 条在等'));
+    expect(issue.evidence.first, contains('4 种语句'));
+  });
+
   test('loading message blocks one by one: a burst of small queries', () {
     for (var i = 0; i < 1200; i++) {
       query('SELECT * FROM blocks WHERE message_id = ?', i * 0.2, ms: 0.2);
