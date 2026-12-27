@@ -152,7 +152,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab> {
       ),
     _NumberSettingRow(
       title: '上下文窗口大小',
-      description: '模型可处理的总 Token 数（仅供参考，不限制实际发送）',
+      description: '模型可处理的总 Token 数；用来计算世界书注入上限，不限制聊天内容的发送',
       value: s.contextWindowSize,
       min: 1000,
       max: 2000000,

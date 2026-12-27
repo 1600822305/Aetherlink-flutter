@@ -63,7 +63,7 @@ Future<void> showAddWorldBookSheet(BuildContext context, WidgetRef ref) async {
               'import',
               LucideIcons.upload,
               '导入 JSON',
-              '支持 SillyTavern / RikkaHub 导出的文件',
+              '支持 SillyTavern 世界书、角色卡 JSON、RikkaHub',
             ),
             const SizedBox(height: 8),
           ],

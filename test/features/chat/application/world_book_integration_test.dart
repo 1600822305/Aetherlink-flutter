@@ -7,6 +7,7 @@ import 'package:aetherlink_flutter/app/di/world_book_access.dart';
 import 'package:aetherlink_flutter/core/database/app_database.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_providers.dart';
+import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/data/repositories/chat_repository_impl.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
@@ -184,6 +185,51 @@ void main() {
     expect(block.count, 1);
     expect(block.entries, ['Dragon']);
     expect(block.estimatedTokens, greaterThan(0));
+  });
+
+  test('entries over the context-window budget are skipped and reported',
+      () async {
+    final gateway = _RecordingGateway();
+    final container = await _setUp(db, repo, gateway);
+    await WorldBookRepositoryImpl(db.worldBookDao).save(
+      WorldBook(
+        id: 'wb',
+        entries: [
+          const WorldBookEntry(
+            id: '0',
+            name: 'Small',
+            content: 'SMALL-LORE',
+            constant: true,
+            order: 200,
+          ),
+          WorldBookEntry(
+            id: '1',
+            name: 'Big',
+            content: '龙' * 300,
+            constant: true,
+          ),
+        ],
+      ),
+    );
+    // 默认 25% × 1000 = 250 token。
+    container
+        .read(sidebarSettingsControllerProvider.notifier)
+        .setContextWindowSize(1000);
+    await container.read(chatControllerProvider.notifier).send('hi');
+
+    final system = gateway.requests.last.system!;
+    expect(system, contains('SMALL-LORE'));
+    expect(system, isNot(contains('龙')));
+    final block = container
+        .read(chatControllerProvider)
+        .requireValue
+        .messages
+        .last
+        .blocks
+        .whereType<WorldBookInjectionBlock>()
+        .single;
+    expect(block.entries, ['Small']);
+    expect(block.skipped, ['Big']);
   });
 
   test('regenerate re-evaluates the same turn without advancing it', () async {

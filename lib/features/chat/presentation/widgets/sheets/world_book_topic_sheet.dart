@@ -66,12 +66,16 @@ class _WorldBookTopicSheetState extends ConsumerState<_WorldBookTopicSheet> {
     _Mode.override => _selected.toList(),
   };
 
+  WorldBookBinding _bindingFor(List<String>? topicIds, List<WorldBook> books) =>
+      resolveWorldBookBinding(
+        assistantBookIds: widget.assistantBookIds,
+        topicBookIds: topicIds,
+        globalBookIds: _globalIds,
+        existingBookIds: {for (final b in books) b.id},
+      );
+
   String _status(List<WorldBook> books) {
-    final binding = resolveWorldBookBinding(
-      assistantBookIds: widget.assistantBookIds,
-      topicBookIds: _ids,
-      globalBookIds: _globalIds,
-    );
+    final binding = _bindingFor(_ids, books);
     final active = activeWorldBooks(binding, books).length;
     return switch (binding.source) {
       WorldBookBindingSource.assistant => '继承助手 · 生效 $active 本',
@@ -177,9 +181,7 @@ class _WorldBookTopicSheetState extends ConsumerState<_WorldBookTopicSheet> {
     }
     final editable = _mode == _Mode.override;
     final shown = switch (_mode) {
-      _Mode.inherit =>
-        (widget.assistantBookIds.isEmpty ? _globalIds : widget.assistantBookIds)
-            .toSet(),
+      _Mode.inherit => _bindingFor(null, books).ids.toSet(),
       _Mode.disabled => const <String>{},
       _Mode.override => _selected,
     };

@@ -132,6 +132,16 @@ void main() {
     expect(gateway.requests.single.system, contains('LORE-global-book'));
   });
 
+  test('an assistant whose books were all deleted uses the global default',
+      () async {
+    final (container, gateway) = await setUpChat(
+      assistantBooks: const ['deleted-book'],
+      globalBooks: const ['global-book'],
+    );
+    await container.read(chatControllerProvider.notifier).send('hi');
+    expect(gateway.requests.single.system, contains('LORE-global-book'));
+  });
+
   test('assistant books beat the global default', () async {
     final (container, gateway) = await setUpChat(
       assistantBooks: const ['assistant-book'],

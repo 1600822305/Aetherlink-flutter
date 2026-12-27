@@ -67,6 +67,27 @@ void main() {
     expect(activeWorldBooks(resolve(topic: ['gone']), books), isEmpty);
   });
 
+  group('assistant bound to deleted books', () {
+    WorldBookBinding withLibrary(Set<String> existing) =>
+        resolveWorldBookBinding(
+          assistantBookIds: const ['gone', 'kept'],
+          topicBookIds: null,
+          globalBookIds: const ['global'],
+          existingBookIds: existing,
+        );
+
+    test('falls through to the global default once all are deleted', () {
+      final b = withLibrary({'global'});
+      expect(b.source, WorldBookBindingSource.globalDefault);
+      expect(b.ids, ['global']);
+    });
+
+    test('keeps the assistant binding while one of them exists', () {
+      final b = withLibrary({'kept', 'global'});
+      expect(b.source, WorldBookBindingSource.assistant);
+    });
+  });
+
   group('global default storage codec', () {
     test('round-trips and drops blanks / non-strings', () {
       expect(

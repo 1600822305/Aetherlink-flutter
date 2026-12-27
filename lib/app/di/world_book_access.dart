@@ -113,15 +113,18 @@ Future<WorldBookSettings> readWorldBookSettings(Ref ref) async {
 
 /// Resolves [assistant] / [topic]'s effective 世界书 binding — the single
 /// resolver every injection path and the 扩展 menu go through.
-/// [globalBookIds] is the 全局默认 level (see [resolveWorldBookBinding]).
+/// [globalBookIds] is the 全局默认 level, [library] the existing books when
+/// already loaded (see [resolveWorldBookBinding]).
 WorldBookBinding worldBookBindingFor(
   Assistant? assistant,
   Topic? topic, {
   List<String> globalBookIds = const <String>[],
+  List<WorldBook>? library,
 }) => resolveWorldBookBinding(
   assistantBookIds: assistant?.worldBookIds ?? const <String>[],
   topicBookIds: topic?.worldBookIds,
   globalBookIds: globalBookIds,
+  existingBookIds: library == null ? null : {for (final b in library) b.id},
 );
 
 /// Reads the 全局默认 ids for a request (awaits hydration; never throws).
@@ -136,8 +139,10 @@ Future<List<String>> readWorldBookGlobalDefault(Ref ref) async {
 /// The entries one request triggers, with sticky / cooldown / delay applied
 /// (P3). [scanTexts] are the request's user / assistant view texts, oldest
 /// first; [clock] is this turn's inherited state + turn number (see
-/// [resolveWorldBookClock]). Returns [WorldBookTurn.none] without touching the
-/// store when nothing is bound.
+/// [resolveWorldBookClock]). [contextTokens] is the model's context window for
+/// the percentage budget (null / 0 = unknown, only `budgetCap` applies).
+/// Returns [WorldBookTurn.none] without touching the store when nothing is
+/// bound.
 Future<WorldBookTurn> collectWorldBookTurn(
   Ref ref, {
   required Assistant? assistant,
@@ -148,16 +153,23 @@ Future<WorldBookTurn> collectWorldBookTurn(
   WorldBookMacroContext? macros,
   WorldBookSettings settings = WorldBookSettings.defaults,
   String trigger = WorldBookTrigger.normal,
+  int? contextTokens,
 }) async {
-  final binding = worldBookBindingFor(
+  final bound = worldBookBindingFor(
     assistant,
     topic,
     globalBookIds: globalBookIds,
   );
-  if (binding.ids.isEmpty) return WorldBookTurn.none;
+  if (bound.ids.isEmpty) return WorldBookTurn.none;
+  final library = await ref.read(worldBookRepositoryProvider).getAll();
   final books = activeWorldBooks(
-    binding,
-    await ref.read(worldBookRepositoryProvider).getAll(),
+    worldBookBindingFor(
+      assistant,
+      topic,
+      globalBookIds: globalBookIds,
+      library: library,
+    ),
+    library,
   );
   if (books.isEmpty) return WorldBookTurn.none;
   final result = selectTimedWorldBookEntries(
@@ -182,13 +194,14 @@ Future<WorldBookTurn> collectWorldBookTurn(
       characterPersonality: assistant?.description ?? '',
       scenario: topic?.prompt ?? '',
     ),
-    // 预算按 ST 的方式计 token；上下文长度暂不可知，只受 budgetCap 约束。
+    contextTokens: contextTokens,
     countTokens: estimateTokens,
   );
   return WorldBookTurn(
     result.entries,
     state: result.state,
     reasons: result.reasons,
+    skipped: result.skipped,
   );
 }
 
@@ -262,7 +275,12 @@ WorldBookMenuStatus worldBookMenuStatusOf(
   List<String> globalBookIds = const <String>[],
 }) {
   final active = activeWorldBooks(
-    worldBookBindingFor(assistant, topic, globalBookIds: globalBookIds),
+    worldBookBindingFor(
+      assistant,
+      topic,
+      globalBookIds: globalBookIds,
+      library: books,
+    ),
     books,
   );
   var entries = 0;

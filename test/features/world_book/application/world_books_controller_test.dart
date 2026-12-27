@@ -77,6 +77,20 @@ void main() {
     expect(await container.read(worldBooksControllerProvider.future), [book]);
   });
 
+  test('edits refresh the library the chat pickers keep watching', () async {
+    final sub = container.listen(worldBookLibraryProvider, (_, _) {});
+    addTearDown(sub.close);
+    Future<List<WorldBook>> library() =>
+        container.read(worldBookLibraryProvider.future);
+    expect(await library(), isEmpty);
+    final book = await controller().createBook('New');
+    expect((await library()).single.name, 'New');
+    await controller().setBookEnabled(book.id, false);
+    expect((await library()).single.enabled, isFalse);
+    await controller().deleteBook(book.id);
+    expect(await library(), isEmpty);
+  });
+
   test('saveEntry appends new entries and replaces existing ones', () async {
     await container.read(worldBooksControllerProvider.future);
     final book = await controller().createBook('B');

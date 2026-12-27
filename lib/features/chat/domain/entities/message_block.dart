@@ -319,7 +319,8 @@ sealed class MessageBlock with _$MessageBlock {
   /// the triggered entry names in injection order; [estimatedTokens] is the
   /// heuristic token cost of the injected text; [reasons] (aligned with
   /// [entries], may be shorter for blocks saved before it existed) says why
-  /// each entry fired. Never sent to the model.
+  /// each entry fired; [skipped] lists entries that matched but were dropped by
+  /// the token budget. Never sent to the model.
   @FreezedUnionValue('world_book_injection')
   const factory MessageBlock.worldBookInjection({
     required String id,
@@ -334,6 +335,7 @@ sealed class MessageBlock with _$MessageBlock {
     @Default(<String>[]) List<String> entries,
     @Default(0) int estimatedTokens,
     @Default(<String>[]) List<String> reasons,
+    @Default(<String>[]) List<String> skipped,
   }) = WorldBookInjectionBlock;
 
   factory MessageBlock.fromJson(Map<String, dynamic> json) =>

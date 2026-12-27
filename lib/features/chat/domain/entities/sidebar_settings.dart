@@ -87,7 +87,8 @@ enum MessageNavigation {
 ///   * 上下文设置 (`contextCount`, `maxOutputTokens`, `enableMaxOutputTokens`)
 ///     are wired — `ChatController._contextSettings()` reads them and applies
 ///     message trimming + `maxTokens` to every `LlmChatRequest`.
-///     `contextWindowSize` is informational (displayed in sidebar subtitle).
+///     `contextWindowSize` only feeds the 世界书 percentage budget (and the
+///     sidebar subtitle); it never trims the chat itself.
 ///   * 输入行为 persists here for its composer slice. 代码块显示 settings are
 ///     consumed by `CodeBlockView`; Mermaid rendering is still its own slice.
 ///   * 数学 (单美元) is wired — `AppMarkdown` reads `mathEnableSingleDollar`

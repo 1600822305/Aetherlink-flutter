@@ -42,13 +42,21 @@ const String kWorldBookGlobalDefaultKey = 'world_book.global_default_ids';
 /// assistant), and SillyTavern / kelivo both treat global lorebooks as active
 /// alongside / beneath per-character ones. A chat that must run without any
 /// world book uses the topic-level 「关闭」 (`[]`), which beats everything.
+///
+/// [existingBookIds] (the library's ids; null = unknown) makes an assistant
+/// whose bound books were all deleted fall through too. Bindings are not
+/// cleaned up on delete, so restoring the book from a backup revives them.
 WorldBookBinding resolveWorldBookBinding({
   required List<String> assistantBookIds,
   required List<String>? topicBookIds,
   List<String> globalBookIds = const <String>[],
+  Set<String>? existingBookIds,
 }) {
   if (topicBookIds == null) {
-    if (assistantBookIds.isEmpty && globalBookIds.isNotEmpty) {
+    final assistantBinds = existingBookIds == null
+        ? assistantBookIds.isNotEmpty
+        : assistantBookIds.any(existingBookIds.contains);
+    if (!assistantBinds && globalBookIds.isNotEmpty) {
       return WorldBookBinding(
         source: WorldBookBindingSource.globalDefault,
         ids: List<String>.unmodifiable(globalBookIds),

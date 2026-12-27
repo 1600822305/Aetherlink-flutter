@@ -223,6 +223,7 @@ void main() {
       );
       expect(ids(r), ['c', 'a']);
       expect(r.budgetOverflowed, isTrue);
+      expect(r.skipped.map((x) => x.id), ['b']);
     });
 
     test('按上下文百分比计算，并受上限约束', () {

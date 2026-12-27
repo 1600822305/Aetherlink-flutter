@@ -1,5 +1,6 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
 
+import 'package:aetherlink_flutter/features/world_book/domain/world_book_character_book.dart';
 import 'package:aetherlink_flutter/features/world_book/domain/world_book_entry.dart';
 import 'package:aetherlink_flutter/features/world_book/domain/world_book_legacy.dart';
 
@@ -63,14 +64,18 @@ abstract class WorldBook with _$WorldBook {
     },
   };
 
-  /// 读 ST 文件或本应用文件；`entries` 为数组时按 kelivo / RikkaHub 旧格式读。
+  /// 读 ST 文件或本应用文件；`entries` 为数组时按角色卡世界书或 kelivo /
+  /// RikkaHub 旧格式读。
   /// 条目按 `displayIndex`（缺省用 uid）排成编辑器顺序。从不抛异常。
   static WorldBook fromJson(Map<String, dynamic> json) {
-    final raw = json['entries'];
+    final stored = json['entries'];
+    final raw = stored is List<dynamic> && isCharacterBookEntries(stored)
+        ? characterBookEntriesToSt(stored)
+        : stored;
     final entries = <WorldBookEntry>[];
     if (raw is List<dynamic>) {
       for (final e in raw) {
-        // ST 的 entries 永远是对象；数组只出现在 kelivo / RikkaHub 旧格式里。
+        // ST 的 entries 永远是对象；到这里的数组只剩 kelivo / RikkaHub 旧格式。
         if (e is Map<dynamic, dynamic>) {
           entries.add(worldBookEntryFromLegacyJson(e.cast<String, dynamic>()));
         }
