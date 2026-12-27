@@ -355,25 +355,33 @@ class ChatController extends _$ChatController {
       );
     }
 
+    // Display order now comes from the message tree (active path + inlined
+    // multi-model siblings); getTopicMessages falls back to a chronological
+    // sort when the tree can't project faithfully, so the set never changes.
+    var loaded = await _repo.getTopicMessages(topic.id);
+
     // 崩溃恢复（对齐 Cherry Studio 启动时的 reconcile）：走到这里说明该话题没有
     // 活跃流，凡是仍停在 streaming 状态的消息都是上次运行（闪退/被杀）遗留的，
     // 把它们连同检查点已落盘的内容一起落定，避免对话丢失或永远转圈。
-    await _settleInterruptedMessages(topic.id);
+    if (await send_svc.settleInterruptedMessages(_repo, loaded.all)) {
+      loaded = await _repo.getTopicMessages(topic.id);
+    }
 
-    // Display order now comes from the message tree (active path + inlined
-    // multi-model siblings); getBranchMessages falls back to a chronological
-    // sort when the tree can't project faithfully, so the set never changes.
-    final messages = await _repo.getBranchMessages(topic.id);
     // Group every content message by parent so each displayed node can report
     // its regular (non multi-model) branch siblings — the 叉路 switcher data.
-    final all = await _repo.getMessagesByTopicId(topic.id);
     final childrenByParent = <String, List<Message>>{};
-    for (final m in all) {
+    for (final m in loaded.all) {
       (childrenByParent[m.parentId ?? ''] ??= <Message>[]).add(m);
     }
+    final blocks = await _repo.getMessageBlocksByMessageIds([
+      for (final message in loaded.displayed) message.id,
+    ]);
     final views = <ChatMessageView>[];
-    for (final message in messages) {
-      var view = await _viewOf(message);
+    for (final message in loaded.displayed) {
+      var view = await _viewOf(
+        message,
+        prefetched: blocks[message.id] ?? const <MessageBlock>[],
+      );
       final siblings = _branchSiblingIdsOf(message, childrenByParent);
       if (siblings.length > 1) {
         view = view.copyWith(branchSiblingIds: siblings);
@@ -1522,15 +1530,6 @@ class ChatController extends _$ChatController {
     blockIds: blockIds,
   );
 
-  /// 崩溃恢复：把 [topicId] 里上次运行遗留在 streaming 状态的消息落定（对齐
-  /// Cherry Studio 启动时的 `reconcileStalePendingMessages`）。检查点持久化让
-  /// 闪退前的正文/思考/工具块都已在库里：有内容就按 success 保留（对话不丢），
-  /// 一点内容都没有才标记 error；块级的 streaming/processing 状态一并落定，
-  /// 其中未完成的工具块标记为 error（结果已随进程一起丢失），避免重启后出现
-  /// 永远转圈的气泡。仅在该话题没有活跃流时调用。
-  Future<void> _settleInterruptedMessages(String topicId) =>
-      send_svc.settleInterruptedMessages(_repo, topicId);
-
   /// Deletes [messageId] together with its blocks and drops it from the view.
   ///
   /// Port of the toolbar 删除 action (`MessageActions.handleToolbarDeleteClick`
@@ -1895,8 +1894,10 @@ class ChatController extends _$ChatController {
 
   /// Projects a persisted [Message] into its rendered view; extracted to
   /// [MessageViewProjector.viewOf].
-  Future<ChatMessageView> _viewOf(Message message) =>
-      _viewProjector.viewOf(message);
+  Future<ChatMessageView> _viewOf(
+    Message message, {
+    List<MessageBlock>? prefetched,
+  }) => _viewProjector.viewOf(message, prefetched: prefetched);
 
   /// Returns [blocks] sorted by the `message.blocks` id order (the canonical
   /// render order); any block not referenced there is appended at the end.

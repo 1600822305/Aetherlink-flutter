@@ -46,6 +46,13 @@ abstract interface class ChatRepository {
   /// projection, so the displayed set never loses a message.
   Future<List<Message>> getBranchMessages(String topicId);
 
+  /// [getBranchMessages] together with **all** of the topic's content messages
+  /// (every branch, virtual root excluded), from a single read — for callers
+  /// that need both.
+  Future<({List<Message> displayed, List<Message> all})> getTopicMessages(
+    String topicId,
+  );
+
   Future<List<Message>> getMessagesByAssistantId(String assistantId);
 
   Future<void> saveMessage(Message message);
@@ -86,6 +93,12 @@ abstract interface class ChatRepository {
   Future<List<MessageBlock>> getMessageBlocksByIds(List<String> ids);
 
   Future<List<MessageBlock>> getMessageBlocksByMessageId(String messageId);
+
+  /// [getMessageBlocksByMessageId] for many messages at once, keyed by message
+  /// id. Messages without blocks are absent from the result.
+  Future<Map<String, List<MessageBlock>>> getMessageBlocksByMessageIds(
+    List<String> messageIds,
+  );
 
   Future<void> saveMessageBlock(MessageBlock block);
 
