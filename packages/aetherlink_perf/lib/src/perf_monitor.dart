@@ -17,6 +17,7 @@ import 'models/perf_models.dart';
 class PerfLiveMetrics {
   const PerfLiveMetrics({
     this.fps = 0,
+    this.idle = true,
     this.buildMs = 0,
     this.rasterMs = 0,
     this.rssMb = 0,
@@ -25,7 +26,11 @@ class PerfLiveMetrics {
     this.verdict = Bottleneck.none,
   });
 
+  /// Frame rate during the most recent motion; 0 before there was any.
   final double fps;
+
+  /// Nothing is animating right now, so [fps] is the last reading, not a live one.
+  final bool idle;
   final double buildMs;
   final double rasterMs;
   final double rssMb;
@@ -141,8 +146,10 @@ class PerfMonitor {
     _memory.sample();
     final latest = _frames.latest;
     final agg = _frames.aggregate();
+    final live = _frames.liveFps();
     _live.value = PerfLiveMetrics(
-      fps: _frames.recentFps(),
+      fps: live.fps,
+      idle: live.idle,
       buildMs: latest?.build ?? 0,
       rasterMs: latest?.raster ?? 0,
       rssMb: _memory.lastRssMb,
@@ -168,7 +175,7 @@ class PerfMonitor {
       frozenFrames: agg.frozen,
       frameCount: agg.frameCount,
       budgetMs: agg.budgetMs,
-      liveFps: _frames.recentFps(),
+      liveFps: _frames.liveFps().fps,
       memory: _memory.aggregate(),
     );
     final diagnosis = _diagnoser.diagnose(

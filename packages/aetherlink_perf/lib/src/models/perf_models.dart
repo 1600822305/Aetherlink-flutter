@@ -194,8 +194,8 @@ class JankEvent {
 /// screen produces few frames, so an average FPS is meaningless. Professional
 /// rendering metrics are frame-time percentiles plus tiered slow/frozen frame
 /// rates (cf. Firebase Performance's >16ms "slow" / >700ms "frozen", and
-/// Apple's hitch ratio). [liveFps] is kept only as a count-based instantaneous
-/// gauge for the live overlay, not a window summary.
+/// Apple's hitch ratio). [liveFps] only covers the latest second of continuous
+/// motion, as a gauge for the live overlay, not a window summary.
 ///
 /// All rates here are STEADY-STATE: warm-up frames (first-paint, route build,
 /// shader/image warm-up) are excluded and reported separately in [WarmupStats]
@@ -233,7 +233,7 @@ class PerfSummary {
   /// Per-frame budget used for the tiers, `1000 / refreshRate`.
   final double budgetMs;
 
-  /// Instantaneous count-based FPS at snapshot time (live gauge, not a summary).
+  /// Frame rate during the most recent motion (live gauge, not a summary).
   final double liveFps;
 
   final MemoryStats memory;

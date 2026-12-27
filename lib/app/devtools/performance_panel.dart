@@ -154,7 +154,16 @@ class _PerformanceViewState extends ConsumerState<_PerformanceView> {
       title: '实时',
       child: Column(
         children: [
-          _metric(context, 'FPS', m.fps.toStringAsFixed(0), _fpsColor(m.fps)),
+          _metric(
+            context,
+            'FPS',
+            m.fps > 0
+                ? '${m.fps.toStringAsFixed(0)}${m.idle ? ' · 静止' : ''}'
+                : '—',
+            m.idle
+                ? Theme.of(context).colorScheme.onSurfaceVariant
+                : _fpsColor(m.fps),
+          ),
           _metric(
             context,
             'Build (UI)',

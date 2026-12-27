@@ -1,3 +1,4 @@
+import 'dart:collection' show ListQueue;
 import 'dart:developer' show Timeline;
 import 'dart:ui' show FramePhase, FrameTiming;
 
@@ -60,7 +61,19 @@ class FrameCollector {
   /// user; aligned with Firebase Performance's 700ms "frozen frame".
   static const double frozenMs = 700;
 
-  /// Retained recent frames, for [latest] and the count-based [recentFps].
+  /// Cheap frames up to this far apart (plus one refresh period) still count as
+  /// continuous motion, so a single dropped frame does.
+  static const double _continuousGapMs = 20;
+
+  /// How much motion [liveFps] averages over, and the least it needs.
+  static const int _fpsWindowUs = 1000000;
+  static const int _minActiveUs = 100000;
+
+  /// Release builds report frames up to a second late, so motion only counts as
+  /// over well after that.
+  static const int _idleAfterUs = 2000000;
+
+  /// Retained recent frames, for [latest].
   final int recentCapacity;
 
   /// Retained slow frames (over budget), for [jankEvents].
@@ -92,6 +105,11 @@ class FrameCollector {
   int _warmupLastMs = 0;
   double _warmupWorst = 0;
 
+  final ListQueue<({int vsyncUs, int gapUs})> _gaps = ListQueue();
+  int? _lastVsyncUs;
+  double _lastTotalMs = 0;
+  double _fps = 0;
+
   DateTime get epoch => _epoch;
 
   /// [epoch] on the engine clock, in microseconds.
@@ -118,6 +136,10 @@ class FrameCollector {
     _warmupCount = 0;
     _warmupLastMs = 0;
     _warmupWorst = 0;
+    _gaps.clear();
+    _lastVsyncUs = null;
+    _lastTotalMs = 0;
+    _fps = 0;
   }
 
   /// Most recent frame's build/raster/total in ms, or null if none yet.
@@ -142,6 +164,7 @@ class FrameCollector {
       final build = _ms(t.buildDuration);
       final raster = _ms(t.rasterDuration);
       final total = _ms(t.totalSpan);
+      _trackGap(vsyncUs, total);
       // UI and raster threads are pipelined: a frame only drops when one of
       // them overruns the budget; totalSpan can approach two periods without
       // any visible jank, so it stays a latency metric only.
@@ -183,22 +206,37 @@ class FrameCollector {
     }
   }
 
-  /// FPS over the last [seconds] of wall time, anchored to *now* (not the last
-  /// rendered frame): frames actually presented within the window, capped at
-  /// the display refresh rate. Flutter renders on demand, so an idle app
-  /// produces no frames and correctly reads 0 rather than replaying the last
-  /// burst. This is a live gauge only — never a window summary.
-  double recentFps([int seconds = 1]) {
-    if (_recent.isEmpty || seconds <= 0) return 0;
-    final nowMs = (_clock() - _epochUs) ~/ 1000;
-    final cutoff = nowMs - seconds * 1000;
-    var count = 0;
-    for (var i = _recent.length - 1; i >= 0; i--) {
-      if (_recent[i].wallMs < cutoff) break;
-      count++;
+  /// Frame rate while the app was last animating, plus whether it is idle now.
+  /// `fps` is 0 until there has been any continuous motion.
+  ///
+  /// Counting frames per wall-clock second is useless here. Flutter renders on
+  /// demand, so a still screen or a short swipe reads low without any jank, and
+  /// release builds deliver timings about once a second, so a window anchored
+  /// to *now* swings even at a perfectly steady rate. Measuring the gaps
+  /// between consecutive frames avoids both.
+  ({double fps, bool idle}) liveFps() => (
+        fps: _fps,
+        idle: _gaps.isEmpty || _clock() - _gaps.last.vsyncUs > _idleAfterUs,
+      );
+
+  void _trackGap(int vsyncUs, double totalMs) {
+    final last = _lastVsyncUs;
+    final lastTotalMs = _lastTotalMs;
+    _lastVsyncUs = vsyncUs;
+    _lastTotalMs = totalMs;
+    if (last == null) return;
+    final gapUs = vsyncUs - last;
+    // A longer gap means nothing needed drawing, unless the previous frame was
+    // itself still running for that long.
+    final busyMs = lastTotalMs > _continuousGapMs ? lastTotalMs : _continuousGapMs;
+    if (gapUs <= 0 || gapUs > (busyMs + _budgetMs) * 1000) return;
+
+    _gaps.addLast((vsyncUs: vsyncUs, gapUs: gapUs));
+    while (_gaps.first.vsyncUs < vsyncUs - _fpsWindowUs) {
+      _gaps.removeFirst();
     }
-    final cap = _budgetMs <= 0 ? 240.0 : 1000 / _budgetMs;
-    return (count / seconds).clamp(0, cap).toDouble();
+    final activeUs = _gaps.fold(0, (sum, g) => sum + g.gapUs);
+    if (activeUs >= _minActiveUs) _fps = _gaps.length * 1e6 / activeUs;
   }
 
   /// Steady-state aggregate (warm-up excluded).

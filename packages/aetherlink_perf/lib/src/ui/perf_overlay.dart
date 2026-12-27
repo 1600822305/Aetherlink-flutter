@@ -126,9 +126,9 @@ class _PerfOverlayState extends State<PerfOverlay> {
             if (!_expanded) ...[
               const SizedBox(width: 6),
               Text(
-                m.fps.toStringAsFixed(0),
+                m.fps > 0 ? m.fps.toStringAsFixed(0) : '—',
                 style: TextStyle(
-                  color: _fpsColor(m.fps),
+                  color: _fpsColor(m),
                   fontWeight: FontWeight.w700,
                   fontSize: 13,
                 ),
@@ -158,7 +158,13 @@ class _PerfOverlayState extends State<PerfOverlay> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _row('FPS', m.fps.toStringAsFixed(0), _fpsColor(m.fps)),
+          _row(
+            'FPS',
+            m.fps > 0
+                ? '${m.fps.toStringAsFixed(0)}${m.idle ? ' · 静止' : ''}'
+                : '—',
+            _fpsColor(m),
+          ),
           _row('Build (UI)', '${m.buildMs.toStringAsFixed(1)}ms', _frameColor(m.buildMs, budget)),
           _row('Raster (GPU)', '${m.rasterMs.toStringAsFixed(1)}ms', _frameColor(m.rasterMs, budget)),
           _row('慢帧率(稳态)', '${(m.jankRate * 100).toStringAsFixed(1)}%', _jankColor(m.jankRate)),
@@ -250,7 +256,9 @@ class _PerfOverlayState extends State<PerfOverlay> {
     });
   }
 
-  Color _fpsColor(double fps) {
+  Color _fpsColor(PerfLiveMetrics m) {
+    if (m.idle) return Colors.white54;
+    final fps = m.fps;
     final rate = PerfMonitor.instance.budgetMs > 0 ? 1000 / PerfMonitor.instance.budgetMs : 60;
     if (fps >= rate * 0.9) return const Color(0xFF66BB6A);
     if (fps >= rate * 0.5) return const Color(0xFFFFB74D);
