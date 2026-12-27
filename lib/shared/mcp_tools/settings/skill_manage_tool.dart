@@ -77,15 +77,15 @@ Future<McpToolResult> runSkillManageTool(
   try {
     switch (action) {
       case 'list':
-        return _list(ref);
+        return await _list(ref);
       case 'add':
-        return _add(ref, args);
+        return await _add(ref, args);
       case 'update':
-        return _update(ref, args);
+        return await _update(ref, args);
       case 'remove':
-        return _remove(ref, args);
+        return await _remove(ref, args);
       case 'toggle':
-        return _toggle(ref, args);
+        return await _toggle(ref, args);
       default:
         return _error('未知的 action: $action（可用：list/add/update/remove/toggle）');
     }

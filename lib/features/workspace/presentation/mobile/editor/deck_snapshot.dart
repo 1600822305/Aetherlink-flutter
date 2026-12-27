@@ -100,7 +100,7 @@ Future<ui.Image> _rasterize(Widget widget, Size size) async {
       ..flushLayout()
       ..flushCompositingBits()
       ..flushPaint();
-    return boundary.toImage();
+    return await boundary.toImage();
   } finally {
     // 卸载离屏树，释放 element/render 资源。
     rootElement.update(

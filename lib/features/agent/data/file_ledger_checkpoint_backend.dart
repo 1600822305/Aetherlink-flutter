@@ -206,16 +206,19 @@ class FileLedgerCheckpointBackend implements AgentCheckpointBackend {
     }
     final root = _ledgersRoot(baseDir);
     if (!await root.exists()) return null;
+    File? found;
     try {
       await for (final entity in root.list()) {
         if (entity is! Directory) continue;
         final candidate = File(p.join(entity.path, '$ledgerId.json'));
         if (await candidate.exists()) {
-          return _decodeLedgerFile(candidate);
+          found = candidate;
+          break;
         }
       }
     } catch (_) {}
-    return null;
+    // 解码放在 try 外：账本损坏要带着原因抛出，不能当成「不存在」。
+    return found == null ? null : _decodeLedgerFile(found);
   }
 
   Future<List<FileLedgerEntry>> _decodeLedgerFile(File file) async {
