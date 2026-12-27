@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 
 import 'package:aetherlink_flutter/shared/domain/sidebar_display_mode.dart';
 import 'package:aetherlink_flutter/shared/widgets/floating_sidebar_layout.dart';
+import 'package:aetherlink_flutter/shared/widgets/paint_cache.dart';
 
 export 'package:aetherlink_flutter/shared/domain/sidebar_display_mode.dart';
 
@@ -288,6 +289,9 @@ class _SidebarHostState extends State<SidebarHost>
   late final AnimationController _ac;
   bool _draggingDrawer = false;
 
+  /// 悬浮模式停在半路（拖动、回弹）时，两层都改用画好的图来移动、缩放。
+  final _sliding = ValueNotifier(false);
+
   bool get _isFloating =>
       !_isDocked && widget.displayMode == SidebarDisplayMode.floating;
 
@@ -392,6 +396,13 @@ class _SidebarHostState extends State<SidebarHost>
       _wasOpen = v > 0.5;
     }
     _lastValue = v;
+    // 其他模式不缩放，字形能直接复用，实测缓存没有收益。键盘收起时输入栏
+    // 逐帧下移，等它收完再缓存。
+    _sliding.value =
+        _isFloating &&
+        v > 0 &&
+        v < 1 &&
+        View.of(context).viewInsets.bottom == 0;
   }
 
   void _dismissKeyboard() {
@@ -405,6 +416,7 @@ class _SidebarHostState extends State<SidebarHost>
   void dispose() {
     _ac.removeListener(_onProgress);
     _ac.dispose();
+    _sliding.dispose();
     super.dispose();
   }
 
@@ -605,7 +617,11 @@ class _SidebarHostState extends State<SidebarHost>
   Widget build(BuildContext context) {
     final screenWidth = MediaQuery.sizeOf(context).width;
     _resolveWidth(screenWidth);
-    final drawerBody = RepaintBoundary(key: _drawerKey, child: widget.drawer);
+    final drawerBody = PaintCache(
+      key: _drawerKey,
+      active: _sliding,
+      child: widget.drawer,
+    );
     final surface = Theme.of(context).colorScheme.surface;
     final drawerBoundary = _isDocked || _isFloating
         ? Material(color: surface, child: drawerBody)
@@ -619,7 +635,11 @@ class _SidebarHostState extends State<SidebarHost>
             ),
             child: drawerBody,
           );
-    final content = RepaintBoundary(key: _contentKey, child: widget.child);
+    final content = PaintCache(
+      key: _contentKey,
+      active: _sliding,
+      child: widget.child,
+    );
 
     return AnimatedBuilder(
       animation: _ac,
