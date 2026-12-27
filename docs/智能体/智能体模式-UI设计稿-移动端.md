@@ -241,7 +241,7 @@ agent 模式重启 → 恢复上次所在的智能体与话题（各自持久化
   结果摘要、思考/空闲→当前步骤说明。工具行点击是回看，这里是实况，
   两入口互补；终端 tab 保留长驻会话全量输出，焦点只跟"当下这一步"；
 - P1：**改动 diff** tab + 改动文件清单——**已实现**（`workbench_diff_tab.dart`）：
-  任务工作区（档案绑定 → 当前打开 → 最近列表首个）的 `git status`
+  任务工作区（话题绑定 → 档案绑定 → 当前打开 → 最近列表首个）的 `git status`
   未提交改动清单，按状态徽标（M/A/D/R/U/!）+ 相对路径展示，点文件开
   只读 diff 面板（复用 `showReadOnlyDiffSheet`，HEAD ↔ 工作区当前内容）；
   下拉/按钮手动刷新；git 能力经 `app/di/agent_workspace_access.dart`
