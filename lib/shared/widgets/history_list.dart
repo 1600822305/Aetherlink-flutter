@@ -2,10 +2,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-/// 只在用户向上翻页时保留原第一条消息的位置。列表总高度含未布局行的
-/// 估值，不能用它的差值补偿滚动。
-class ChatHistoryList extends ListView {
-  ChatHistoryList({
+/// 长列表先只排最近几行、往上翻再补更早的（聊天消息列表与智能体事件流
+/// 共用）。补行时保留原第一行的位置：列表总高度含未布局行的估值，不能用
+/// 它的差值补偿滚动。还有更早内容时，第 0 项须是加载提示。
+class HistoryList extends ListView {
+  HistoryList({
     super.key,
     required super.controller,
     required super.physics,
@@ -24,7 +25,7 @@ class ChatHistoryList extends ListView {
       _HistorySliver(delegate: childrenDelegate, anchor: historyAnchor);
 }
 
-/// [context] 下面的 [ChatHistoryList] 里，第 [index] 个子项此刻是否在屏幕上。
+/// [context] 下面的 [HistoryList] 里，第 [index] 个子项此刻是否在屏幕上。
 bool isHistoryRowOnScreen(BuildContext context, int index) {
   _RenderHistoryList? list;
   void visit(RenderObject node) {

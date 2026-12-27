@@ -12,7 +12,6 @@ import 'package:aetherlink_flutter/features/chat/application/message_selection_c
 import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_role.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_settings.dart';
-import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/chat_history_list.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/deferred_bubble.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/message_list_states.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/message_row_decorations.dart';
@@ -24,6 +23,7 @@ import 'package:aetherlink_flutter/features/chat/presentation/widgets/multi_mode
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/plain_style_message.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/system_prompt_bubble.dart';
 import 'package:aetherlink_flutter/shared/widgets/auto_scroll_controller.dart';
+import 'package:aetherlink_flutter/shared/widgets/history_list.dart';
 import 'package:aetherlink_flutter/shared/widgets/no_implicit_scroll_physics.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/html_preview/html_version_scope.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/html_preview/html_versions.dart';
@@ -680,7 +680,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
         },
         child: ListViewObserver(
           controller: _observerController,
-          child: ChatHistoryList(
+          child: HistoryList(
             historyAnchor: _historyAnchor,
             controller: _scrollController,
             // 千问式拦截：禁用焦点 / showOnScreen 驱动的隐式滚动，气泡内
