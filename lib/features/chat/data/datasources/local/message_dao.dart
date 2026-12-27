@@ -53,6 +53,17 @@ class MessageDao extends DatabaseAccessor<AppDatabase> with _$MessageDaoMixin {
         .toList();
   }
 
+  /// Direct children of [parentId], read through the parent index instead of
+  /// loading the whole topic.
+  Future<List<Message>> getByParentId(String topicId, String parentId) async {
+    final rows =
+        await (select(messageRows)..where(
+              (t) => t.parentId.equals(parentId) & t.topicId.equals(topicId),
+            ))
+            .get();
+    return rows.map((row) => row.data).toList();
+  }
+
   /// The topic's virtual-root message (`role = 'root'`), or null if it has none
   /// yet (pre-backfill). Used by the tree backfill (idempotency guard) and tree
   /// read paths.

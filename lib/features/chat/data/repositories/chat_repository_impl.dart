@@ -232,11 +232,9 @@ class ChatRepositoryImpl implements ChatRepository {
   }
 
   @override
-  Future<List<Message>> getChildren(String topicId, String parentId) async {
-    final all = await _db.messageDao.getByTopicId(topicId);
-    return all.where((m) => m.parentId == parentId).toList()
-      ..sort(compareMessagesChronologically);
-  }
+  Future<List<Message>> getChildren(String topicId, String parentId) async =>
+      await _db.messageDao.getByParentId(topicId, parentId)
+        ..sort(compareMessagesChronologically);
 
   @override
   Future<String?> getRootMessageId(String topicId) async =>

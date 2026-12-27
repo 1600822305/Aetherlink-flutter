@@ -194,6 +194,8 @@ class ChatController extends _$ChatController {
               blocks: blocks,
             ),
     reloadView: _reloadView,
+    branchSiblingIds: (messageId) async =>
+        _loadBranchSiblingIds(await _repo.getMessage(messageId)),
     reloadIntoState: _reloadIntoState,
     replace: _replace,
     orderBlocks: _orderBlocks,
@@ -378,15 +380,15 @@ class ChatController extends _$ChatController {
     ]);
     final views = <ChatMessageView>[];
     for (final message in loaded.displayed) {
-      var view = await _viewOf(
+      final view = await _viewProjector.viewOf(
         message,
         prefetched: blocks[message.id] ?? const <MessageBlock>[],
       );
-      final siblings = _branchSiblingIdsOf(message, childrenByParent);
-      if (siblings.length > 1) {
-        view = view.copyWith(branchSiblingIds: siblings);
-      }
-      views.add(view);
+      views.add(
+        view.copyWith(
+          branchSiblingIds: _branchSiblingIdsOf(message, childrenByParent),
+        ),
+      );
     }
     return ChatState(messages: views);
   }
@@ -411,6 +413,20 @@ class ChatController extends _$ChatController {
           ..sort(compareMessagesChronologically);
     if (siblings.length <= 1) return const <String>[];
     return [for (final s in siblings) s.id];
+  }
+
+  /// [_branchSiblingIdsOf] for one stored message. [build] works it out for the
+  /// whole topic at once; views rebuilt or created on their own (编辑、切换版本、
+  /// 重新生成、刚发送) come through here, otherwise their `◀ k/n ▶` switcher
+  /// disappears until the topic is reopened.
+  Future<List<String>> _loadBranchSiblingIds(Message? message) async {
+    final parent = message?.parentId;
+    if (message == null || parent == null || message.siblingsGroupId != 0) {
+      return const <String>[];
+    }
+    return _branchSiblingIdsOf(message, {
+      parent: await _repo.getChildren(message.topicId, parent),
+    });
   }
 
   // isStreaming 要到首批消息提交后才置位，先同步占住当前话题。
@@ -600,6 +616,9 @@ class ChatController extends _$ChatController {
       text: trimmed,
       blocks: userBlocks,
       createdAt: now,
+      branchSiblingIds: await _loadBranchSiblingIds(
+        await _repo.getMessage(userMessageId),
+      ),
     );
     final assistantView = ChatMessageView(
       id: assistantMessageId,
@@ -1894,10 +1913,12 @@ class ChatController extends _$ChatController {
 
   /// Projects a persisted [Message] into its rendered view; extracted to
   /// [MessageViewProjector.viewOf].
-  Future<ChatMessageView> _viewOf(
-    Message message, {
-    List<MessageBlock>? prefetched,
-  }) => _viewProjector.viewOf(message, prefetched: prefetched);
+  Future<ChatMessageView> _viewOf(Message message) async {
+    final view = await _viewProjector.viewOf(message);
+    return view.copyWith(
+      branchSiblingIds: await _loadBranchSiblingIds(message),
+    );
+  }
 
   /// Returns [blocks] sorted by the `message.blocks` id order (the canonical
   /// render order); any block not referenced there is appended at the end.

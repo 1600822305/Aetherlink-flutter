@@ -76,6 +76,7 @@ class ChatModeContext {
     required this.streamInto,
     required this.persistMessageBlocks,
     required this.reloadView,
+    required this.branchSiblingIds,
     required this.reloadIntoState,
     required this.replace,
     required this.orderBlocks,
@@ -224,6 +225,9 @@ class ChatModeContext {
     ChatMessageView fallback,
   )
   reloadView;
+
+  /// 已入库消息的兄弟分支 id，没有分叉时为空。
+  final Future<List<String>> Function(String messageId) branchSiblingIds;
   final Future<void> Function(String messageId) reloadIntoState;
   final void Function(List<ChatMessageView> views, ChatMessageView view)
   replace;

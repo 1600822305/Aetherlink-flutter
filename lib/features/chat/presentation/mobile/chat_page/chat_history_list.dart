@@ -24,6 +24,22 @@ class ChatHistoryList extends ListView {
       _HistorySliver(delegate: childrenDelegate, anchor: historyAnchor);
 }
 
+/// [context] 下面的 [ChatHistoryList] 里，第 [index] 个子项此刻是否在屏幕上。
+bool isHistoryRowOnScreen(BuildContext context, int index) {
+  _RenderHistoryList? list;
+  void visit(RenderObject node) {
+    if (list != null) return;
+    if (node is _RenderHistoryList) {
+      list = node;
+    } else {
+      node.visitChildren(visit);
+    }
+  }
+
+  context.findRenderObject()?.visitChildren(visit);
+  return list?.isOnScreen(index) ?? false;
+}
+
 class _HistorySliver extends SliverList {
   const _HistorySliver({required super.delegate, required this.anchor});
 
@@ -63,6 +79,18 @@ class _RenderHistoryList extends RenderSliverList {
     _anchorIndex = newIndex;
     _oldOffset = offset;
     markNeedsLayout();
+  }
+
+  bool isOnScreen(int index) {
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      if (indexOf(child) != index) continue;
+      final top = childScrollOffset(child);
+      if (top == null) return false;
+      final viewTop = constraints.scrollOffset;
+      return top < viewTop + constraints.viewportMainAxisExtent &&
+          top + paintExtentOf(child) > viewTop;
+    }
+    return false;
   }
 
   @override

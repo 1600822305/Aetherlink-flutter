@@ -197,7 +197,9 @@ class MultiModelSendService {
     });
     final views = <ChatMessageView>[
       ...snapshot.messages,
-      userView,
+      userView.copyWith(
+        branchSiblingIds: await _ctx.branchSiblingIds(userMessageId),
+      ),
       ...assistantViews,
     ];
     _ctx.emitTurn(topicId, views, streaming: true);
@@ -663,6 +665,7 @@ class MultiModelSendService {
       text: text,
       blocks: userBlocks,
       createdAt: now,
+      branchSiblingIds: await _ctx.branchSiblingIds(userMessageId),
     );
     var assistantView = ChatMessageView(
       id: assistantMessageId,
