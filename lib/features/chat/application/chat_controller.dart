@@ -2073,17 +2073,16 @@ class ChatController extends _$ChatController {
 /// update (streaming) rebuilds only the affected bubble — not the whole list.
 extension ChatMessageLookup on AsyncValue<ChatState> {
   ChatMessageView? messageById(String id) {
-    final messages = value?.messages;
-    if (messages == null) return null;
-    final index = _messageIndexCache[messages] ??= <String, ChatMessageView>{
-      for (final message in messages) message.id: message,
+    final snapshot = value;
+    if (snapshot == null) return null;
+    final index = _messageIndexCache[snapshot] ??= <String, ChatMessageView>{
+      for (final message in snapshot.messages) message.id: message,
     };
     return index[id];
   }
 }
 
-/// Per-list id→view index, keyed weakly on the (immutable once emitted)
-/// messages list itself, so every visible bubble's `messageById` lookup is
-/// O(1) instead of a linear scan on each emit.
+// Freezed 每次读取 messages 都可能创建新的只读包装。以状态对象作弱键，
+// 同一份快照的所有订阅者共用一张索引，旧快照仍能查到自己的正文。
 final Expando<Map<String, ChatMessageView>> _messageIndexCache =
     Expando<Map<String, ChatMessageView>>();

@@ -8,6 +8,7 @@ import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stre
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/workbench/workbench_page.dart';
 import 'package:aetherlink_flutter/shared/widgets/keep_alive_page.dart';
 import 'package:aetherlink_flutter/shared/widgets/page_swipe_lock.dart';
+import 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart';
 
 /// 任务工作台两页横滑壳（已拍板 2 页，工作区页同款 `PageView` 交互）：
 /// 左页=事件流（主视图，默认落这）、右页=工作台（UI 稿 §四）。
@@ -111,13 +112,19 @@ class _AgentTaskShellState extends ConsumerState<AgentTaskShell> {
                   // 拖动途中整页重建（事件流列表 / 终端挂接 / diff 加载）。
                   children: [
                     KeepAlivePage(
-                      child: Column(
-                        children: [
-                          if (widget.topBar != null) widget.topBar!,
-                          Expanded(
-                            child: EventStreamPage(taskId: widget.taskId),
-                          ),
-                        ],
+                      child: SidebarSwipeRegion(
+                        canStart: () =>
+                            !_swipeLock.locked &&
+                            _controller.hasClients &&
+                            _controller.page == 0,
+                        child: Column(
+                          children: [
+                            if (widget.topBar != null) widget.topBar!,
+                            Expanded(
+                              child: EventStreamPage(taskId: widget.taskId),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     KeepAlivePage(

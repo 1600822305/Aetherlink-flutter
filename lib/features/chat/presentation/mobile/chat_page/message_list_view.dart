@@ -11,6 +11,7 @@ import 'package:aetherlink_flutter/features/chat/application/message_selection_c
 import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_role.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/sidebar_settings.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/chat_history_list.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/deferred_bubble.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/message_list_states.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/message_row_decorations.dart';
@@ -189,11 +190,10 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   /// instant entry; older rows stream in with no artificial delay).
   static const int _kFirstFrameRows = 8;
 
-  /// Rows added per frame while ramping up to [_kInitialWindowRows].
-  static const int _kRampRowsPerFrame = 8;
+  /// 翻页需要在绘制前测量新增行，沿用进入话题时的单帧上限。
+  static const int _kRowsPerFrame = 8;
 
-  /// Rows revealed per load when scrolling near the hidden history.
-  static const int _kRevealPageRows = 30;
+  static const int _kNavigationPageRows = 30;
 
   /// Distance (px) from the top that triggers revealing another page.
   static const double _kRevealThreshold = 200;
@@ -226,7 +226,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   /// history window). Always indexes into [widget.rows] space.
   int _hiddenRowCount = 0;
   bool _revealScheduled = false;
-  DateTime? _lastRevealAt;
+  ValueKey<String>? _historyAnchor;
 
   /// Frame-by-frame expansion of the entry window (see [_kFirstFrameRows]).
   bool _ramping = false;
@@ -304,6 +304,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   /// frame ramp up to [_kInitialWindowRows] — pure post-frame callbacks, no
   /// timers, so short topics still mount whole in one frame.
   void _beginWindowRamp() {
+    _historyAnchor = null;
     final total = widget.rows.length;
     _rampTargetHidden = (total - _kInitialWindowRows).clamp(0, total);
     _hiddenRowCount = (total - _kFirstFrameRows).clamp(0, total);
@@ -318,10 +319,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     }
   }
 
-  /// One ramp increment per frame. Rows are prepended with stable keys
-  /// (`findChildIndexCallback`), so the sliver keeps the existing elements and
-  /// issues its own scroll-offset correction for the extent inserted above —
-  /// the viewport stays still without any manual compensation.
+  /// During entry the bottom pin follows the growing window.
   void _rampStep(Duration _) {
     if (!mounted || !_ramping) return;
     if (_hiddenRowCount <= _rampTargetHidden) {
@@ -329,7 +327,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
       return;
     }
     setState(() {
-      _hiddenRowCount = (_hiddenRowCount - _kRampRowsPerFrame).clamp(
+      _hiddenRowCount = (_hiddenRowCount - _kRowsPerFrame).clamp(
         _rampTargetHidden,
         widget.rows.length,
       );
@@ -343,50 +341,46 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     });
   }
 
-  /// Reveals another page of hidden history when the user scrolls near the
-  /// top. The per-row keys + `findChildIndexCallback` let the sliver keep the
-  /// existing elements and self-correct the scroll offset by the *actual*
-  /// extent laid out above, so no manual estimate-based compensation is
-  /// needed (an extra `extentAnchor` shift here would double-correct and
-  /// throw the viewport toward the bottom on fast flings).
+  /// 记录翻页前的第一条消息，避免把新插入的历史行当成原来的阅读位置。
   void _maybeRevealMore(ScrollMetrics metrics) {
-    if (_revealScheduled || _ramping || _effectiveHiddenRows == 0) return;
-    if (metrics.pixels > _kRevealThreshold) return;
-    final last = _lastRevealAt;
-    if (last != null &&
-        DateTime.now().difference(last) < const Duration(milliseconds: 120)) {
+    if (_revealScheduled || _ramping || _navCacheBoost) return;
+    final hidden = _effectiveHiddenRows;
+    if (hidden == 0 ||
+        hidden >= widget.rows.length ||
+        metrics.extentBefore > _kRevealThreshold) {
       return;
     }
     _revealScheduled = true;
-    _lastRevealAt = DateTime.now();
+    final anchor = ValueKey(widget.rows[hidden].first);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) {
+      if (!mounted ||
+          _ramping ||
+          _navCacheBoost ||
+          _effectiveHiddenRows != hidden ||
+          hidden >= widget.rows.length ||
+          widget.rows[hidden].first != anchor.value ||
+          _scrollController.positions.length != 1 ||
+          _scrollController.position.extentBefore > _kRevealThreshold) {
         _revealScheduled = false;
         return;
       }
       setState(() {
-        _hiddenRowCount = (_hiddenRowCount - _kRevealPageRows).clamp(
-          0,
-          widget.rows.length,
-        );
+        _historyAnchor = anchor;
+        _hiddenRowCount = (hidden - _kRowsPerFrame).clamp(0, hidden);
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        _historyAnchor = null;
         _revealScheduled = false;
-        // At the very top no further scroll notifications arrive (pixels
-        // can't go below zero), so continue revealing from here until the
-        // viewport is off the threshold or history is exhausted. Delayed past
-        // the throttle window so each page still lands on its own frame.
-        Future<void>.delayed(const Duration(milliseconds: 120), () {
-          if (!mounted || !_scrollController.hasClients) return;
-          if (_scrollController.positions.length != 1) return;
+        // 空行或快速滑到顶部时可能没有下一次滚动通知。
+        if (mounted && _scrollController.positions.length == 1) {
           _maybeRevealMore(_scrollController.position);
-        });
+        }
       });
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  /// Reveals hidden history down to (at most) [targetRow]; the sliver's own
-  /// offset correction keeps the viewport on the same content.
+  /// 显式跳转由导航控制器定位，无需测量沿途的历史消息。
   Future<void> _revealDownTo(int targetRow) async {
     if (targetRow >= _effectiveHiddenRows) return;
     _ramping = false;
@@ -541,7 +535,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
         if (targetRow < _effectiveHiddenRows) {
           // Stepping into hidden history: reveal a page above it first.
           await _revealDownTo(
-            (targetRow - _kRevealPageRows + 1).clamp(0, targetRow),
+            (targetRow - _kNavigationPageRows + 1).clamp(0, targetRow),
           );
           if (!mounted) return;
         }
@@ -662,7 +656,8 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
         },
         child: ListViewObserver(
           controller: _observerController,
-          child: ListView.builder(
+          child: ChatHistoryList(
+            historyAnchor: isSelecting ? null : _historyAnchor,
             controller: _scrollController,
             // 千问式拦截：禁用焦点 / showOnScreen 驱动的隐式滚动，气泡内
             // 文本选择、可聚焦控件获焦都不再拉动列表。

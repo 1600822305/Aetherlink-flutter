@@ -66,7 +66,7 @@ void main() {
       expect(
         find.ancestor(
           of: find.text('对话开始了，请输入您的问题'),
-          matching: find.byType(ListView),
+          matching: find.bySubtype<ListView>(),
         ),
         findsNothing,
       );
@@ -312,7 +312,10 @@ void main() {
       // hosting the bubbles instead of counting all ListViews.
       expect(find.text('对话开始了，请输入您的问题'), findsNothing);
       expect(
-        find.ancestor(of: find.text('用户消息内容'), matching: find.byType(ListView)),
+        find.ancestor(
+          of: find.text('用户消息内容'),
+          matching: find.bySubtype<ListView>(),
+        ),
         findsOneWidget,
       );
       expect(find.text('用户消息内容'), findsOneWidget);
