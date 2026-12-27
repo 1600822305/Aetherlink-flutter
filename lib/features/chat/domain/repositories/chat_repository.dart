@@ -31,10 +31,6 @@ abstract interface class ChatRepository {
 
   Future<Message?> getMessage(String id);
 
-  /// Every stored message, across all topics. Used by full-database scans such
-  /// as 聊天搜索 (port of the web `dexieStorage.messages.toArray()`).
-  Future<List<Message>> getAllMessages();
-
   Future<List<Message>> getMessagesByIds(List<String> ids);
 
   Future<List<Message>> getMessagesByTopicId(String topicId);
@@ -84,10 +80,15 @@ abstract interface class ChatRepository {
 
   Future<MessageBlock?> getMessageBlock(String id);
 
-  /// Every `main_text` block's (messageId, content), across all messages —
-  /// filtered and projected at the SQL layer so 聊天搜索's full-database scan
-  /// never loads image/file 块（含内联 base64）into memory.
-  Future<List<ChatSearchableText>> getAllMainTexts();
+  /// The [limit] most relevant messages whose `main_text` matches [query],
+  /// best first, plus how many match in total. Matching, ranking and truncation
+  /// all happen at the SQL layer, so 聊天搜索 never pulls the whole database
+  /// into the UI isolate.
+  Future<({List<ChatSearchableText> texts, int total})> searchMainTexts(
+    ParsedQuery query, {
+    required ChatSearchMode mode,
+    int limit = kChatSearchDefaultMaxResults,
+  });
 
   /// Blocks for the given ids, in the requested order (missing ids skipped).
   Future<List<MessageBlock>> getMessageBlocksByIds(List<String> ids);

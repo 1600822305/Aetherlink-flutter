@@ -9,8 +9,8 @@ part 'chat_search_controller.g.dart';
 
 /// Application layer for 聊天搜索 (port of the web `useChatSearch` hook +
 /// `ChatSearchService` wiring). The pure search logic lives in the domain
-/// ([runChatSearch]); here we fetch the topic / message sets plus the
-/// SQL-projected `main_text` contents through [ChatRepository] and persist the
+/// ([runChatSearch]); here we fetch the topics plus the best-matching messages
+/// (筛选和排序都在 SQL 里完成) through [ChatRepository] and persist the
 /// recent-search list.
 
 /// The key/value setting key holding the recent-search history (port of the
@@ -42,17 +42,23 @@ Future<ChatSearchResultSet> chatSearchResults(
   Ref ref,
   ChatSearchRequest request,
 ) async {
-  if (request.query.trim().isEmpty) return ChatSearchResultSet.empty;
+  final query = parseQuery(request.query);
+  if (query.isEmpty) return ChatSearchResultSet.empty;
   final repo = ref.watch(chatRepositoryProvider);
+  final stopwatch = Stopwatch()..start();
   final topics = await repo.getAllTopics();
-  final messages = await repo.getAllMessages();
-  final mainTexts = await repo.getAllMainTexts();
+  final found = await repo.searchMainTexts(query, mode: request.mode);
+  final messages = await repo.getMessagesByIds([
+    for (final text in found.texts) text.messageId,
+  ]);
   return runChatSearch(
-    rawQuery: request.query,
+    query: query,
     topics: topics,
     messages: messages,
-    mainTexts: mainTexts,
+    mainTexts: found.texts,
+    messageTotal: found.total,
     mode: request.mode,
+    stopwatch: stopwatch,
   );
 }
 

@@ -6,9 +6,9 @@ import 'package:aetherlink_flutter/shared/domain/topic.dart';
 /// (`src/shared/services/search/queryUtils.ts` + `ChatSearchService.ts`).
 ///
 /// Stays framework-free (no Flutter / Riverpod / Drift) so it can be unit
-/// tested and lives in `domain`. The application layer fetches the topics,
-/// messages and `main_text` contents (projected in SQL — image/file 块的
-/// base64 永远不进内存) through [ChatRepository] and hands them to
+/// tested and lives in `domain`. The application layer fetches the topics and
+/// the best-matching messages (筛选和排序在 SQL 里完成，图片/文件块的 base64
+/// 永远不进内存) through [ChatRepository] and hands them to
 /// [runChatSearch]; everything below is case-insensitive substring matching,
 /// which also covers Chinese (no word segmentation — the whole phrase is one
 /// keyword), exactly like the web.
@@ -268,18 +268,25 @@ int _occurrenceScore(String text, ParsedQuery parsed) {
 /// `ChatSearchService.search`. Only `main_text` blocks are scanned, matching
 /// the web. Scoring happens before truncation so the most relevant hits
 /// survive.
+///
+/// [messageTotal] is the number of matching messages when [mainTexts] is
+/// already a truncated best-first selection; null means [mainTexts] is
+/// complete. [stopwatch] lets the caller count the database time in
+/// [ChatSearchResultSet.tookMs].
 ChatSearchResultSet runChatSearch({
-  required String rawQuery,
+  required ParsedQuery query,
   required List<Topic> topics,
   required List<Message> messages,
   required List<ChatSearchableText> mainTexts,
+  int? messageTotal,
   ChatSearchMode mode = ChatSearchMode.and,
   int maxResults = kChatSearchDefaultMaxResults,
+  Stopwatch? stopwatch,
 }) {
-  final parsed = parseQuery(rawQuery);
+  final parsed = query;
   if (parsed.isEmpty) return ChatSearchResultSet.empty;
 
-  final stopwatch = Stopwatch()..start();
+  final watch = stopwatch ?? (Stopwatch()..start());
 
   final topicMeta = <String, _TopicMeta>{
     for (final topic in topics)
@@ -309,6 +316,7 @@ ChatSearchResultSet runChatSearch({
       ),
     );
   });
+  final topicHits = hits.length;
 
   final messageMeta =
       <String, ({String topicId, MessageRole role, DateTime createdAt})>{
@@ -356,12 +364,11 @@ ChatSearchResultSet runChatSearch({
     return byScore != 0 ? byScore : b.createdAt.compareTo(a.createdAt);
   });
 
-  final total = hits.length;
-  final truncated = total > maxResults;
+  final total = messageTotal == null ? hits.length : topicHits + messageTotal;
   return ChatSearchResultSet(
-    hits: truncated ? hits.sublist(0, maxResults) : hits,
+    hits: hits.length > maxResults ? hits.sublist(0, maxResults) : hits,
     total: total,
-    truncated: truncated,
-    tookMs: (stopwatch..stop()).elapsedMilliseconds,
+    truncated: total > maxResults,
+    tookMs: (watch..stop()).elapsedMilliseconds,
   );
 }
