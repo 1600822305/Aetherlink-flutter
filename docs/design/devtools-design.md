@@ -139,7 +139,13 @@
 - **增强**：详情抽屉 Headers/Payload/Response/Timing 四段 + JSON 折叠树；瀑布耗时条；状态码/大小/类型筛选；**SSE/LLM 流式逐 chunk 渲染**（杀手锏）；cURL 导出 / 复制响应体；失败重发(可选)。
 
 ### 5.3 Performance（性能）— 整合 aetherlink_perf
-实时 FPS/Build/Raster 曲线、掉帧时间线、瓶颈诊断、内存、一键导出 JSON 给 AI。原版无此面板，天然领先。
+自动找出性能问题并给出依据和排查方向，附实时曲线与各场景数据，可打包报告分享。
+
+- **统计单位是「页面 + 操作」**（滚动 / 触摸拖动 / 切换页面 / 生成回复），不看全程平均。
+- **检测项**：卡顿（区分构建、绘制、界面线程被占住）、主线程卡住、慢查询、短时间重复查询、无操作时持续重画、内存只涨不降、图片缓存快满、图片解码过大、组件过多、系统限制刷新率。阈值都在 `issue_detector.dart`。
+- **数据库耗时**由 `PerfQueryInterceptor` 上报；新增数据库连接时要一起挂上。
+- **报告**由 `PerfReportExporter` 打成 zip（`report.md` / `report.json` / `frames.csv`）。发现严重问题时自动存一份，安卓在 `Android/data/<包名>/files/perf_reports`，只留最近 10 份。报告不得包含聊天内容、语句参数、密钥和网址。
+- **看不到的**：正式版拿不到单个组件的构建耗时，报告只能定位到页面、操作和线程。
 
 ### 5.4 Storage（存储）— 新增
 查看/编辑 Drift 表 + SharedPreferences，仿 Chrome Application 面板。token/key 脱敏。

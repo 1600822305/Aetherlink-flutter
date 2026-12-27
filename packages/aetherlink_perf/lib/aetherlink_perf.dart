@@ -1,31 +1,31 @@
 /// Aetherlink in-app performance monitor.
 ///
-/// A dependency-free, self-contained package that:
-/// - subscribes to Flutter frame timings and splits each frame into its
-///   UI-thread (`buildDuration`) and raster (`rasterDuration`) costs;
-/// - aggregates percentiles, detects jank events and tags them with app
-///   context (route / streaming / scrolling / message count);
-/// - runs a rule-based diagnosis of the primary bottleneck;
-/// - exports an AI-friendly JSON report; and
-/// - paints a draggable floating overlay styled after the original web app.
+/// A dependency-free package that works in release builds and:
+/// - splits each frame into its UI-thread and raster costs, per page and per
+///   activity (scrolling, dragging, opening a page, streaming a reply);
+/// - notices UI-thread stalls that never show up in frame timings;
+/// - times database calls the host passes through [PerfMonitor.traceQuery];
+/// - watches memory, needless drawing, oversized images and tree size;
+/// - turns all of it into a ranked list of problems with evidence; and
+/// - produces report files the host can package and share.
 ///
 /// Typical wiring:
 /// ```dart
 /// // In MaterialApp.builder:
-/// builder: (context, child) => PerfOverlayHost(
-///   enabled: showPerfMonitor,
-///   child: child ?? const SizedBox.shrink(),
-/// ),
+/// PerfOverlayHost(enabled: enabled, onExport: exportReport, child: child);
 ///
 /// // Toggle collection with the same flag:
-/// showPerfMonitor ? PerfMonitor.instance.start() : PerfMonitor.instance.stop();
+/// enabled ? PerfMonitor.instance.start() : PerfMonitor.instance.stop();
 ///
-/// // Optionally report context from the app:
+/// // Report context from the app:
 /// PerfMonitor.instance.setRoute('/chat');
-/// PerfMonitor.instance.setStreaming(true);
 /// ```
 library;
 
+export 'src/frame_collector.dart' show JankIncident, SceneStats;
+export 'src/models/perf_context.dart';
 export 'src/models/perf_models.dart';
-export 'src/perf_monitor.dart' show PerfMonitor, PerfLiveMetrics;
+export 'src/perf_monitor.dart'
+    show PerfLiveMetrics, PerfMonitor, PerfRouteObserver;
+export 'src/perf_report.dart' show PerfReport;
 export 'src/ui/perf_overlay.dart' show PerfOverlay, PerfOverlayHost;

@@ -1,4 +1,4 @@
-import 'models/perf_models.dart';
+import 'models/perf_context.dart';
 
 /// Timestamped history of [PerfContext] changes, so a frame can be tagged with
 /// the context that was live at its own vsync rather than whatever is current
@@ -13,10 +13,10 @@ class PerfContextLog {
 
   int get length => _entries.length;
 
-  /// Records [context] as live from [atUs] (µs since epoch). Repeats of the
+  /// Records [context] as live from [atUs] (engine clock). Repeats of the
   /// latest value are skipped so per-build reports don't flush the history.
   void record(int atUs, PerfContext context) {
-    if (_entries.isNotEmpty && _same(_entries.last.context, context)) return;
+    if (_entries.isNotEmpty && _entries.last.context == context) return;
     _entries.add((atUs: atUs, context: context));
     if (_entries.length > capacity) {
       _entries.removeRange(0, _entries.length - capacity);
@@ -33,10 +33,4 @@ class PerfContextLog {
   }
 
   void clear() => _entries.clear();
-
-  static bool _same(PerfContext a, PerfContext b) =>
-      a.route == b.route &&
-      a.streaming == b.streaming &&
-      a.scrolling == b.scrolling &&
-      a.messages == b.messages;
 }

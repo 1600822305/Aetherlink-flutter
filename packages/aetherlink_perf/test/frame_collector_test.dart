@@ -6,21 +6,24 @@ import 'package:flutter_test/flutter_test.dart';
 
 const int _epochUs = 1000000000;
 
-/// A frame whose vsync lands [atMs] after the collector epoch, with the UI
-/// and raster threads pipelined (raster starts right after build).
+/// A frame whose vsync lands [atMs] after the session start, with the UI and
+/// raster threads pipelined (raster starts right after build).
 FrameTiming _frame({
-  required int atMs,
-  required double buildMs,
-  required double rasterMs,
+  required double atMs,
+  double delayMs = 0,
+  double buildMs = 2,
+  double rasterMs = 2,
   double gapMs = 0,
 }) {
-  final vsync = _epochUs + atMs * 1000;
-  final buildEnd = vsync + (buildMs * 1000).round();
-  final rasterStart = buildEnd + (gapMs * 1000).round();
-  final rasterEnd = rasterStart + (rasterMs * 1000).round();
+  int us(double ms) => (ms * 1000).round();
+  final vsync = _epochUs + us(atMs);
+  final buildStart = vsync + us(delayMs);
+  final buildEnd = buildStart + us(buildMs);
+  final rasterStart = buildEnd + us(gapMs);
+  final rasterEnd = rasterStart + us(rasterMs);
   return FrameTiming(
     vsyncStart: vsync,
-    buildStart: vsync,
+    buildStart: buildStart,
     buildFinish: buildEnd,
     rasterStart: rasterStart,
     rasterFinish: rasterEnd,
@@ -28,88 +31,107 @@ FrameTiming _frame({
   );
 }
 
-FrameCollector _collector({int nowMs = 0}) {
-  var now = _epochUs;
-  final c = FrameCollector(warmupMs: 0, clock: () => now);
-  c.reset(1000 / 120);
-  now = _epochUs + nowMs * 1000;
-  return c;
-}
+FrameCollector _collector() =>
+    FrameCollector(clock: () => _epochUs)..reset(1000 / 120);
 
 PerfContext _none(int _) => PerfContext.empty;
 
 void main() {
   test('pipelined build + raster within budget is not slow at 120Hz', () {
-    final c = _collector();
     // 5ms + 5ms: totalSpan 10ms > 8.33ms budget, but neither thread overruns.
-    c.addTimings([_frame(atMs: 10, buildMs: 5, rasterMs: 5)], _none);
-    final agg = c.aggregate();
-    expect(agg.frameCount, 1);
-    expect(agg.slowPct, 0);
-    expect(agg.severePct, 0);
-    expect(agg.total.max, closeTo(10, 0.5));
-    expect(c.jankEvents(), isEmpty);
+    final c = _collector()
+      ..addTimings([_frame(atMs: 10, buildMs: 5, rasterMs: 5)], _none);
+    expect(c.frameCount, 1);
+    expect(c.slowPct, 0);
+    expect(c.incidents, isEmpty);
   });
 
-  test('slow and severe tiers use the slower thread', () {
-    final c = _collector();
-    c.addTimings([
-      _frame(atMs: 10, buildMs: 9, rasterMs: 2),
-      _frame(atMs: 30, buildMs: 2, rasterMs: 17),
-      _frame(atMs: 50, buildMs: 3, rasterMs: 3),
-      _frame(atMs: 70, buildMs: 4, rasterMs: 4),
-    ], _none);
-    final agg = c.aggregate();
-    expect(agg.slowPct, 0.5);
-    expect(agg.severePct, 0.25);
-    final jank = c.jankEvents();
-    expect(jank.map((e) => e.verdict), [Bottleneck.ui, Bottleneck.raster]);
-  });
-
-  test('frozen frames still use totalSpan', () {
-    final c = _collector();
-    c.addTimings(
-      [_frame(atMs: 10, buildMs: 5, rasterMs: 5, gapMs: 800)],
-      _none,
+  test('a late frame is blamed on whatever held it up', () {
+    final c = _collector()
+      ..addTimings([
+        _frame(atMs: 0, buildMs: 30),
+        _frame(atMs: 1000, rasterMs: 30),
+        _frame(atMs: 2000, delayMs: 30),
+        // Waking the UI thread normally takes a moment.
+        _frame(atMs: 3000, delayMs: 3, buildMs: 6),
+      ], _none);
+    expect(
+      c.incidents.map((i) => i.worst.bound),
+      [FrameBound.build, FrameBound.raster, FrameBound.blocked],
     );
-    expect(c.aggregate().frozen, 1);
   });
 
-  test('frames are placed by their own vsync, not the batch arrival', () {
-    final c = FrameCollector(warmupMs: 100, clock: () => _epochUs);
-    c.reset(1000 / 60);
-    c.addTimings([
-      _frame(atMs: 50, buildMs: 20, rasterMs: 1),
-      _frame(atMs: 150, buildMs: 20, rasterMs: 1),
-    ], _none);
-    expect(c.warmup().frameCount, 1);
-    expect(c.aggregate().frameCount, 1);
-    expect(c.jankEvents().map((e) => e.atMs), [50, 150]);
+  test('late frames close together are one incident', () {
+    final c = _collector()
+      ..addTimings([
+        _frame(atMs: 100, buildMs: 20),
+        _frame(atMs: 130, buildMs: 40),
+        _frame(atMs: 180, buildMs: 20),
+        _frame(atMs: 900, buildMs: 20),
+      ], _none);
+    expect(c.incidents.map((i) => i.slowFrames), [3, 1]);
+    expect(c.incidents.first.worst.buildMs, 40);
+    expect(c.incidents.first.droppedFrames, 2 + 4 + 2);
   });
 
-  test('each frame is tagged with the context at its vsync', () {
+  test('statistics are kept per scene', () {
+    final c = _collector()
+      ..addTimings([
+        for (var i = 0; i < 10; i++) _frame(atMs: i * 8, buildMs: 20),
+        for (var i = 0; i < 30; i++) _frame(atMs: 200 + i * 8),
+      ], (us) => PerfContext(route: '/chat', scrolling: us < _epochUs + 100000));
+    final byLabel = {for (final s in c.scenes) s.scene.label: s};
+    expect(byLabel['/chat · 滚动']!.slowPct, 1);
+    expect(byLabel['/chat · 无操作']!.slowPct, 0);
+    expect(byLabel['/chat · 无操作']!.frames, 30);
+  });
+
+  test('frames just after a page change count as opening it', () {
+    final c = _collector()
+      ..addTimings([
+        _frame(atMs: 50),
+        _frame(atMs: 400),
+        _frame(atMs: 1500),
+      ], (us) => const PerfContext(route: '/a', transitionUs: _epochUs + 100000));
+    expect(
+      c.frames.map((f) => f.scene.activity),
+      ['无操作', '切换页面', '无操作'],
+    );
+  });
+
+  test('non-stop drawing with nothing going on is recorded', () {
+    final c = _collector()
+      ..addTimings(
+        [for (var t = 0; t < 12000; t += 16) _frame(atMs: t.toDouble())],
+        _none,
+      );
+    expect(c.idleRuns.single.durationMs, greaterThan(11000));
+
+    final busy = _collector()
+      ..addTimings(
+        [for (var t = 0; t < 12000; t += 16) _frame(atMs: t.toDouble())],
+        (_) => const PerfContext(streaming: true),
+      );
+    expect(busy.idleRuns, isEmpty);
+  });
+
+  test('frames from before the session are ignored', () {
+    final c = _collector()..addTimings([_frame(atMs: -5)], _none);
+    expect(c.frameCount, 0);
+  });
+
+  test('memory stays bounded however long it runs', () {
     final c = _collector();
-    final seen = <int>[];
-    PerfContext contextAt(int us) {
-      seen.add(us);
-      return PerfContext(route: us < _epochUs + 100000 ? '/chat' : '/agent');
+    for (var i = 0; i < 20000; i++) {
+      c.addTimings(
+        [_frame(atMs: i * 500, buildMs: 30)],
+        (_) => PerfContext(route: '/r${i % 200}'),
+      );
     }
-
-    c.addTimings([
-      _frame(atMs: 50, buildMs: 20, rasterMs: 1),
-      _frame(atMs: 150, buildMs: 20, rasterMs: 1),
-    ], contextAt);
-    expect(seen, [_epochUs + 50000, _epochUs + 150000]);
-    expect(c.jankEvents().map((e) => e.context.route), ['/chat', '/agent']);
+    expect(c.frames.length, lessThanOrEqualTo(3600));
+    expect(c.incidents.length, lessThanOrEqualTo(300));
+    expect(c.scenes.length, lessThanOrEqualTo(60));
   });
-
-  test('frames from before the epoch are ignored', () {
-    final c = _collector();
-    c.addTimings([_frame(atMs: -5, buildMs: 20, rasterMs: 1)], _none);
-    expect(c.aggregate().frameCount, 0);
-    expect(c.warmup().frameCount, 0);
-  });
-
   group('liveFps', () {
     const period = 1000 / 120;
 
@@ -121,7 +143,7 @@ void main() {
       int untilMs = 8000,
     }) {
       var now = _epochUs;
-      final c = FrameCollector(warmupMs: 0, clock: () => now)
+      final c = FrameCollector(clock: () => now)
         ..reset(period);
       final readings = <({double fps, bool idle})>[];
       final pending = <FrameTiming>[];
@@ -211,7 +233,7 @@ void main() {
       final c = _collector();
       c.addTimings([
         for (var i = 0; i < 60; i++)
-          _frame(atMs: i * 8, buildMs: 2, rasterMs: 2),
+          _frame(atMs: i * 8),
       ], _none);
       expect(c.liveFps().fps, closeTo(125, 1));
       c.reset(period);

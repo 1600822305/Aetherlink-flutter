@@ -1,223 +1,324 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io' show Platform;
 import 'dart:ui' show FrameTiming;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show WidgetsBinding;
+import 'package:flutter/gestures.dart';
+import 'package:flutter/widgets.dart';
 
 import 'context_log.dart';
-import 'diagnoser.dart';
 import 'frame_collector.dart';
+import 'issue_detector.dart';
 import 'memory_collector.dart';
+import 'models/perf_context.dart';
 import 'models/perf_models.dart';
+import 'perf_report.dart';
+import 'query_log.dart';
+import 'stall_detector.dart';
+import 'tree_scan.dart';
 
-/// The compact, always-current numbers the floating overlay paints. Distinct
-/// from [PerfSnapshot], which is the heavier aggregated export.
+/// The compact, always-current numbers the floating overlay paints.
 class PerfLiveMetrics {
   const PerfLiveMetrics({
     this.fps = 0,
     this.idle = true,
     this.buildMs = 0,
     this.rasterMs = 0,
+    this.slowPct = 0,
     this.rssMb = 0,
     this.imageCacheMb = 0,
-    this.jankRate = 0,
-    this.verdict = Bottleneck.none,
   });
 
   /// Frame rate during the most recent motion; 0 before there was any.
   final double fps;
 
-  /// Nothing is animating right now, so [fps] is the last reading, not a live one.
+  /// Nothing is animating right now, so [fps] is the last reading, not a live
+  /// one.
   final bool idle;
   final double buildMs;
   final double rasterMs;
+  final double slowPct;
   final double rssMb;
   final double imageCacheMb;
-  final double jankRate;
-  final Bottleneck verdict;
 }
 
-/// Central coordinator: owns the collectors, subscribes to frame timings, drives
-/// a sampling timer, holds the live app context the host reports, and builds the
-/// AI-friendly [PerfSnapshot] on demand.
+/// Owns the collectors, holds the context the host reports, and keeps the list
+/// of detected problems up to date while running.
 ///
-/// Use the [instance] singleton. [start] is idempotent; calling it when already
-/// running is a no-op, so the host can wire it to a settings toggle freely.
-class PerfMonitor {
+/// Costs next to nothing when stopped. [start] and [stop] are idempotent, so
+/// the host can wire them to a settings toggle freely.
+class PerfMonitor with WidgetsBindingObserver {
   PerfMonitor._();
 
   static final PerfMonitor instance = PerfMonitor._();
 
+  /// Fast enough for a live gauge, slow enough not to show up in its own data.
+  static const Duration _tickInterval = Duration(milliseconds: 500);
+  static const int _ticksPerDetection = 6;
+
+  /// A fling or a settling drawer still counts as touching this long after the
+  /// finger lifts.
+  static const Duration _touchTail = Duration(milliseconds: 500);
+
   final FrameCollector _frames = FrameCollector();
   final MemoryCollector _memory = MemoryCollector();
-  final Diagnoser _diagnoser = const Diagnoser();
+  final QueryLog _queries = QueryLog();
   final PerfContextLog _contextLog = PerfContextLog();
+  late final StallDetector _stalls = StallDetector(
+    clock: _frames.nowUs,
+    sceneAt: (us) => _contextLog.at(us).sceneAt(us).label,
+  );
 
-  final ValueNotifier<PerfContext> _context =
-      ValueNotifier<PerfContext>(PerfContext.empty);
-  final ValueNotifier<PerfLiveMetrics> _live =
-      ValueNotifier<PerfLiveMetrics>(const PerfLiveMetrics());
+  final ValueNotifier<PerfLiveMetrics> _live = ValueNotifier(
+    const PerfLiveMetrics(),
+  );
+  final ValueNotifier<List<PerfIssue>> _issues = ValueNotifier(const []);
+  final Set<String> _reported = {};
 
+  PerfContext _context = PerfContext.empty;
   Timer? _timer;
+  Timer? _touchTimer;
+  int _tick = 0;
+  int _pointers = 0;
   bool _running = false;
-  String? _deviceModel;
   double _refreshRate = 60;
+  TreeScan? _tree;
 
-  /// Live metrics for the overlay to listen to.
+  /// Called once per severe problem, the first time it shows up in a session.
+  void Function(PerfIssue issue)? onSevereIssue;
+
   ValueListenable<PerfLiveMetrics> get live => _live;
+
+  /// Detected problems, worst first; refreshed every few seconds.
+  ValueListenable<List<PerfIssue>> get issues => _issues;
 
   bool get isRunning => _running;
 
   /// The context last reported by the host.
-  PerfContext get context => _context.value;
+  PerfContext get context => _context;
 
-  /// Per-frame budget in ms, derived from the display refresh rate.
-  double get budgetMs => _refreshRate <= 0 ? 16.7 : 1000 / _refreshRate;
+  double get refreshRate => _refreshRate;
+  double get budgetMs => _frames.budgetMs;
+  Iterable<SceneStats> get scenes => _frames.scenes;
 
-  /// Begins collection. Safe to call repeatedly.
   void start() {
     if (_running) return;
     _running = true;
-    _refreshRate = _detectRefreshRate();
-    _frames.reset(budgetMs);
-    _contextLog
-      ..clear()
-      ..record(_frames.epochUs, _context.value);
-    _memory.reset();
-    WidgetsBinding.instance.addTimingsCallback(_onTimings);
-    _timer = Timer.periodic(const Duration(milliseconds: 500), (_) => _tick());
+    WidgetsBinding.instance
+      ..addTimingsCallback(_onTimings)
+      ..addObserver(this);
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_onPointer);
+    clear();
+    _stalls.start();
+    _timer = Timer.periodic(_tickInterval, (_) => _onTick());
   }
 
-  /// Stops collection and clears buffers and the reported context.
   void stop() {
     if (!_running) return;
     _running = false;
-    WidgetsBinding.instance.removeTimingsCallback(_onTimings);
+    WidgetsBinding.instance
+      ..removeTimingsCallback(_onTimings)
+      ..removeObserver(this);
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_onPointer);
     _timer?.cancel();
-    _timer = null;
-    _context.value = PerfContext.empty;
-    _contextLog.clear();
+    _touchTimer?.cancel();
+    _stalls.stop();
+    _pointers = 0;
+    _context = PerfContext.empty;
+    clear();
+  }
+
+  /// Throws away everything collected so far, e.g. to measure one scenario.
+  void clear() {
+    _refreshRate = _detectRefreshRate();
+    _frames.reset(1000 / _refreshRate);
+    _memory.reset();
+    _queries.clear();
+    _stalls.clear();
+    _contextLog
+      ..clear()
+      ..record(_frames.epochUs, _context);
+    _tree = null;
+    _reported.clear();
     _live.value = const PerfLiveMetrics();
+    _issues.value = const [];
   }
 
   // --- Host-reported context -------------------------------------------------
 
   /// The current router location, e.g. `/chat`.
-  void setRoute(String? route) => _update((c) => c.copyWith(route: route));
+  void setRoute(String? route) => _update(
+    (c) => route == c.route
+        ? c
+        : c.copyWith(route: route, transitionUs: _frames.nowUs()),
+  );
+
+  /// A page, sheet or dialog is opening or closing.
+  void markTransition() =>
+      _update((c) => c.copyWith(transitionUs: _frames.nowUs()));
 
   /// Whether a model response is currently streaming.
-  void setStreaming(bool value) =>
-      _update((c) => c.copyWith(streaming: value));
+  void setStreaming(bool value) => _update((c) => c.copyWith(streaming: value));
 
-  /// Whether a scrollable is actively being dragged/flung.
-  void setScrolling(bool value) =>
-      _update((c) => c.copyWith(scrolling: value));
+  /// Whether the main list is being dragged or flung.
+  void setScrolling(bool value) => _update((c) => c.copyWith(scrolling: value));
 
   /// Number of messages in the visible conversation.
-  void setMessages(int? count) => _update((c) => c.copyWith(messages: count));
+  void setMessages(int count) => _update((c) => c.copyWith(messages: count));
 
-  /// Clears the page-scoped context (messages / streaming / scrolling) while
-  /// keeping the route — pages only report on change, so a value left by the
-  /// previous screen or conversation would otherwise be attributed to the next.
-  void resetPageContext() => _update((c) => PerfContext(route: c.route));
+  /// Clears what the current page reported. Pages only report on change, so a
+  /// value left by the previous screen would be attributed to the next.
+  void resetPageContext() => _update(
+    (c) => PerfContext(
+      route: c.route,
+      touching: c.touching,
+      transitionUs: c.transitionUs,
+    ),
+  );
 
-  /// Optional device model string (the host has device_info; the package does
-  /// not, to stay dependency-free).
-  void setDeviceModel(String? model) => _deviceModel = model;
-
-  // Context tracks the host even while stopped (the toggle hydrates
-  // asynchronously, after the first route report); only frames gate on running.
+  // The host keeps reporting while stopped (the toggle hydrates after the first
+  // route report); only the history is gated on running.
   void _update(PerfContext Function(PerfContext) f) {
-    _context.value = f(_context.value);
-    if (_running) _contextLog.record(_frames.nowUs(), _context.value);
+    _context = f(_context);
+    if (_running) _contextLog.record(_frames.nowUs(), _context);
+  }
+
+  void _onPointer(PointerEvent event) {
+    if (event is PointerDownEvent) {
+      _pointers++;
+      _touchTimer?.cancel();
+      _update((c) => c.copyWith(touching: true));
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      if (_pointers > 0) _pointers--;
+      if (_pointers > 0) return;
+      _touchTimer?.cancel();
+      _touchTimer = Timer(
+        _touchTail,
+        () => _update((c) => c.copyWith(touching: false)),
+      );
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _stalls.start();
+    } else {
+      _stalls.stop();
+    }
   }
 
   // --- Collection ------------------------------------------------------------
 
-  void _onTimings(List<FrameTiming> timings) {
-    if (!_running) return;
-    _frames.addTimings(timings, _contextLog.at);
+  /// Times a database call. Returns [run]'s own future when stopped.
+  Future<T> traceQuery<T>(
+    String sql,
+    Future<T> Function() run, {
+    int Function(T result)? rows,
+  }) {
+    if (!_running) return run();
+    final startUs = _frames.nowUs();
+    return run().then((result) {
+      if (_running && startUs >= _frames.epochUs) {
+        _queries.add(
+          sql: sql,
+          startUs: startUs,
+          endUs: _frames.nowUs(),
+          rows: rows?.call(result) ?? 0,
+          scene: _contextLog.at(startUs).sceneAt(startUs).label,
+        );
+      }
+      return result;
+    });
   }
 
-  void _tick() {
-    if (!_running) return;
-    _memory.sample();
-    final latest = _frames.latest;
-    final agg = _frames.aggregate();
+  void _onTimings(List<FrameTiming> timings) =>
+      _frames.addTimings(timings, _contextLog.at);
+
+  void _onTick() {
+    _memory.sample(_frames.elapsedMs);
+    // Panels that idle at a lower rate only report their real one once the app
+    // starts moving.
+    final rate = _detectRefreshRate();
+    if (rate > _refreshRate) {
+      _refreshRate = rate;
+      _frames.budgetMs = 1000 / rate;
+    }
     final live = _frames.liveFps();
+    final cost = _frames.liveCost;
     _live.value = PerfLiveMetrics(
       fps: live.fps,
       idle: live.idle,
-      buildMs: latest?.build ?? 0,
-      rasterMs: latest?.raster ?? 0,
-      rssMb: _memory.lastRssMb,
-      imageCacheMb: _memory.lastImageCacheMb,
-      jankRate: agg.slowPct,
-      verdict: agg.raster.p95 >= agg.build.p95 ? Bottleneck.raster : Bottleneck.ui,
+      buildMs: cost.buildMs,
+      rasterMs: cost.rasterMs,
+      slowPct: _frames.slowPct,
+      rssMb: _memory.rssMb,
+      imageCacheMb: _memory.imageMb,
     );
+    if (++_tick % _ticksPerDetection == 0) _detect();
   }
 
-  // --- Export ----------------------------------------------------------------
-
-  /// Builds the aggregated snapshot over the retained window.
-  PerfSnapshot snapshot() {
-    final agg = _frames.aggregate();
-    final jank = _frames.jankEvents();
-    final warmup = _frames.warmup();
-    final summary = PerfSummary(
-      buildMs: agg.build,
-      rasterMs: agg.raster,
-      totalMs: agg.total,
-      slowFramePct: agg.slowPct,
-      severeFramePct: agg.severePct,
-      frozenFrames: agg.frozen,
-      frameCount: agg.frameCount,
-      budgetMs: agg.budgetMs,
-      liveFps: _frames.liveFps().fps,
-      memory: _memory.aggregate(),
+  void _detect() {
+    final found = const IssueDetector().detect(
+      frames: _frames,
+      stalls: _stalls.stalls,
+      queries: _queries,
+      memory: _memory,
+      tree: _tree,
     );
-    final diagnosis = _diagnoser.diagnose(
-      summary: summary,
-      jankEvents: jank,
-      warmup: warmup,
-    );
-    return PerfSnapshot(
-      device: PerfDevice(
-        os: _osString(),
-        refreshRateHz: _refreshRate,
-        model: _deviceModel,
-      ),
-      windowStart: _frames.epoch,
-      windowDurationMs:
-          DateTime.now().difference(_frames.epoch).inMilliseconds,
-      summary: summary,
-      warmup: warmup,
-      jankEvents: jank,
-      diagnosis: diagnosis,
-    );
+    _issues.value = found;
+    for (final issue in found) {
+      if (issue.isSevere && _reported.add(issue.key)) {
+        onSevereIssue?.call(issue);
+      }
+    }
   }
 
-  /// The snapshot as pretty-printed JSON, ready to paste into an AI prompt.
-  String exportJson() =>
-      const JsonEncoder.withIndent('  ').convert(snapshot().toJson());
+  // --- Report ----------------------------------------------------------------
+
+  /// Builds the report. [scanTree] walks everything on screen, which can take a
+  /// few frames; skip it when nobody asked for the report.
+  PerfReport report({
+    Map<String, Object?> device = const {},
+    bool scanTree = true,
+  }) {
+    if (scanTree) _tree = TreeScan.capture();
+    _detect();
+    return PerfReport(
+      createdAt: DateTime.now(),
+      device: device,
+      refreshRate: _refreshRate,
+      issues: _issues.value,
+      frames: _frames,
+      stalls: _stalls.stalls,
+      queries: _queries,
+      memory: _memory,
+      tree: _tree,
+    );
+  }
 
   double _detectRefreshRate() {
     try {
-      final view = WidgetsBinding.instance.platformDispatcher.implicitView ??
-          WidgetsBinding.instance.platformDispatcher.views.first;
+      final dispatcher = WidgetsBinding.instance.platformDispatcher;
+      final view = dispatcher.implicitView ?? dispatcher.views.first;
       final rate = view.display.refreshRate;
       if (rate >= 30 && rate <= 240) return rate;
     } catch (_) {}
     return 60;
   }
+}
 
-  String _osString() {
-    try {
-      return '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
-    } catch (_) {
-      return 'unknown';
-    }
-  }
+/// Tells [PerfMonitor] about page and dialog changes, so the frames spent
+/// opening one are told apart from ordinary use.
+class PerfRouteObserver extends NavigatorObserver {
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      PerfMonitor.instance.markTransition();
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      PerfMonitor.instance.markTransition();
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) =>
+      PerfMonitor.instance.markTransition();
 }

@@ -1,0 +1,121 @@
+import 'dart:collection' show ListQueue;
+import 'dart:math' as math;
+
+import 'models/perf_models.dart';
+
+/// Totals for one SQL statement.
+class QueryStat {
+  QueryStat(this.sql);
+
+  final String sql;
+  int count = 0;
+  double totalMs = 0;
+  double maxMs = 0;
+  int maxRows = 0;
+
+  /// Runs over [QueryLog.slowMs].
+  int slowCount = 0;
+
+  /// Most runs seen within one second: many small queries where one would do.
+  int burst = 0;
+  String burstScene = '';
+  String slowScene = '';
+  int lastAtUs = 0;
+
+  int _windowStartUs = 0;
+  int _windowCount = 0;
+
+  Map<String, dynamic> toJson() => {
+    'sql': sql,
+    'count': count,
+    'totalMs': round1(totalMs),
+    'avgMs': round1(count == 0 ? 0 : totalMs / count),
+    'maxMs': round1(maxMs),
+    'maxRows': maxRows,
+    'maxPerSecond': burst,
+  };
+}
+
+/// A query long enough to be worth lining up with nearby jank.
+typedef QueryEvent = ({int startUs, int endUs, int rows, String sql});
+
+/// Database timings as the UI thread sees them, including the wait for the
+/// database thread and copying the rows back.
+class QueryLog {
+  static const double slowMs = 100;
+  static const double _eventMs = 10;
+  static const int _eventCapacity = 500;
+  static const int _statCapacity = 400;
+
+  final Map<String, QueryStat> _stats = {};
+  final ListQueue<QueryEvent> _events = ListQueue();
+  final Map<String, String> _cleaned = {};
+
+  Iterable<QueryStat> get stats => _stats.values;
+  Iterable<QueryEvent> get events => _events;
+
+  void clear() {
+    _stats.clear();
+    _events.clear();
+    _cleaned.clear();
+  }
+
+  void add({
+    required String sql,
+    required int startUs,
+    required int endUs,
+    required int rows,
+    required String scene,
+  }) {
+    final text = _cleaned.length > 2000
+        ? cleanSql(sql)
+        : _cleaned[sql] ??= cleanSql(sql);
+    var stat = _stats[text];
+    if (stat == null) {
+      if (_stats.length >= _statCapacity) return;
+      stat = _stats[text] = QueryStat(text);
+    }
+    final ms = (endUs - startUs) / 1000;
+    stat
+      ..count += 1
+      ..totalMs += ms
+      ..maxRows = math.max(stat.maxRows, rows)
+      ..lastAtUs = endUs;
+    if (ms > stat.maxMs) {
+      stat
+        ..maxMs = ms
+        ..slowScene = scene;
+    }
+    if (ms >= slowMs) stat.slowCount++;
+    if (startUs - stat._windowStartUs > 1000000) {
+      stat
+        .._windowStartUs = startUs
+        .._windowCount = 0;
+    }
+    stat._windowCount++;
+    if (stat._windowCount > stat.burst) {
+      stat
+        ..burst = stat._windowCount
+        ..burstScene = scene;
+    }
+    if (ms >= _eventMs) {
+      _events.addLast((startUs: startUs, endUs: endUs, rows: rows, sql: text));
+      if (_events.length > _eventCapacity) _events.removeFirst();
+    }
+  }
+
+  static final RegExp _space = RegExp(r'\s+');
+  static final RegExp _literal = RegExp(r"'(?:[^']|''){13,}'");
+  static final RegExp _params = RegExp(r'\?\d*(?:\s*,\s*\?\d*)+');
+
+  /// Shortens [sql] and drops anything that could be user content: bound values
+  /// are never passed in, but a statement may still have text written into it.
+  static String cleanSql(String sql) {
+    final text = sql
+        .replaceAll(_space, ' ')
+        .replaceAll(_literal, "'…'")
+        .replaceAll(_params, '?…')
+        .trim();
+    return text.length <= 240 ? text : '${text.substring(0, 240)}…';
+  }
+}

@@ -11,6 +11,7 @@ import 'package:aetherlink_flutter/app/di/agent_browser_access.dart';
 import 'package:aetherlink_flutter/app/di/app_main_mode.dart';
 import 'package:aetherlink_flutter/app/di/behavior_settings_access.dart';
 import 'package:aetherlink_flutter/app/di/mobile_background_access.dart';
+import 'package:aetherlink_flutter/app/devtools/perf_report_exporter.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/app/theme/app_theme.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
@@ -232,7 +233,9 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
         PerfMonitor.instance.stop();
         return;
       }
-      PerfMonitor.instance.start();
+      PerfMonitor.instance
+        ..onSevereIssue = PerfReportExporter.instance.onSevereIssue
+        ..start();
       final router = _router;
       if (router != null) {
         PerfMonitor.instance.setRoute(
@@ -378,6 +381,7 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
                       onPressed: () => unawaited(_toggleDevTools(router)),
                       child: PerfOverlayHost(
                         enabled: perfEnabled,
+                        onExport: PerfReportExporter.instance.exportAndShare,
                         child: child ?? const SizedBox.shrink(),
                       ),
                     ),

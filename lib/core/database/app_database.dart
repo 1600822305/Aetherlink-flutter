@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'package:aetherlink_flutter/core/database/app_settings_dao.dart';
 import 'package:aetherlink_flutter/core/database/app_settings_table.dart';
+import 'package:aetherlink_flutter/core/database/perf_query_interceptor.dart';
 
 import 'package:aetherlink_flutter/features/agent/data/datasources/local/agent_converters.dart';
 import 'package:aetherlink_flutter/features/agent/data/datasources/local/agent_dao.dart';
@@ -369,7 +370,7 @@ class AppDatabase extends _$AppDatabase {
           db.execute('PRAGMA busy_timeout = 5000;');
           db.execute('PRAGMA journal_mode = WAL;');
         },
-      );
+      ).interceptWith(PerfQueryInterceptor());
     });
   }
 }

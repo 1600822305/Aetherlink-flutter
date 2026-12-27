@@ -1,4 +1,5 @@
 import 'package:aetherlink_devtools/aetherlink_devtools.dart';
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -215,7 +216,7 @@ abstract final class AppRouter {
         : startAtAgent
         ? agentPath
         : chatPath,
-    observers: [_HapticNavObserver()],
+    observers: [_HapticNavObserver(), PerfRouteObserver()],
     routes: [
       GoRoute(
         path: chatPath,

@@ -106,3 +106,5 @@ Co-Authored-By: Devin <158243242+devin-ai-integration[bot]@users.noreply.github.
 - 事件流（AgentEvent）是 append-only：修上下文问题改「视图」函数，
   不改写已落库事件。
 - `flutter analyze` 全量很慢且有存量噪音，按文件跑。
+- 排查手机上的卡顿先看性能报告（开着「显示性能监控」才有）：`adb pull`
+  `/sdcard/Android/data/com.example.aetherlink_flutter/files/perf_reports`。
