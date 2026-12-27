@@ -361,8 +361,8 @@ class _SystemPromptDialogState extends ConsumerState<_SystemPromptDialog> {
             child: TextField(
               controller: _controller,
               onChanged: _onPromptChanged,
-              enabled: !combined,
-              autofocus: !isMobile,
+              readOnly: combined,
+              autofocus: !isMobile && !combined,
               expands: true,
               maxLines: null,
               minLines: null,
@@ -523,9 +523,15 @@ class _SystemPromptDialogState extends ConsumerState<_SystemPromptDialog> {
             child: const Text('取消'),
           ),
           const SizedBox(width: 8),
-          FilledButton(
-            onPressed: (_saving || combined) ? null : _save,
-            child: Text(_saving ? '保存中...' : '保存到$_saveTarget'),
+          Flexible(
+            child: FilledButton(
+              onPressed: (_saving || combined) ? null : _save,
+              child: Text(
+                _saving ? '保存中...' : '保存到$_saveTarget',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ),
         ],
       ),
