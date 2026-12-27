@@ -65,9 +65,12 @@ class _BranchManagerSheetState extends ConsumerState<_BranchManagerSheet> {
     final rootId = await repo.getRootMessageId(topic.id);
 
     // Bulk-load blocks once for a short content preview per node.
-    final blockIds = [for (final m in messages) ...m.blocks];
-    final blocks = await repo.getMessageBlocksByIds(blockIds);
-    final blockById = {for (final b in blocks) b.id: b};
+    final blocks = await repo.getDisplayBlocks([
+      for (final m in messages) m.id,
+    ]);
+    final blockById = {
+      for (final b in blocks.values.expand((list) => list)) b.id: b,
+    };
     final previews = <String, String>{};
     for (final m in messages) {
       for (final id in m.blocks) {

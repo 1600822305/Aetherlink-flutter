@@ -5,15 +5,18 @@ import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:chewie/chewie.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
+import 'package:aetherlink_flutter/features/chat/application/chat_providers.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message_block_status.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/audio_block_view.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/file_block_preview.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/image_preview_page.dart';
+import 'package:aetherlink_flutter/features/chat/presentation/widgets/blocks/stored_image.dart';
 
 /// Resolves an [ImageBlock] to an [ImageProvider]. Prefers inline base64
 /// (`base64Data` or a `data:` URL) and falls back to a network URL. The
@@ -192,8 +195,23 @@ class ImageBlockView extends StatelessWidget {
         startedAt: block.createdAt,
       );
     }
+    if (block.isStored) {
+      return Consumer(
+        builder: (context, ref, _) => _thumbnail(
+          context,
+          StoredImage(
+            block.id,
+            ref.watch(chatRepositoryProvider).getStoredImage,
+          ),
+        ),
+      );
+    }
     final provider = _imageProvider(block);
     if (provider == null) return const _ImageError();
+    return _thumbnail(context, provider);
+  }
+
+  Widget _thumbnail(BuildContext context, ImageProvider provider) {
     // 缩略图不会比屏幕宽，按原图解码一张 4000×3000 要占约 48MB。全屏预览仍用原图。
     final cacheWidth =
         (MediaQuery.sizeOf(context).width *
@@ -256,6 +274,15 @@ Widget _buildImage(ImageBlock block, ImageProvider provider, int cacheWidth) {
   return Image(
     image: ResizeImage.resizeIfNeeded(cacheWidth, null, provider),
     fit: BoxFit.cover,
+    // 从库里读原图要一小会儿，先占住位置，免得读出来时下面的内容猛地下移。
+    frameBuilder: provider is StoredImage
+        ? (_, child, frame, isSync) => isSync || frame != null
+              ? child
+              : Container(
+                  height: 120,
+                  color: Colors.black.withValues(alpha: 0.05),
+                )
+        : null,
     errorBuilder: (_, _, _) => const _ImageError(),
   );
 }

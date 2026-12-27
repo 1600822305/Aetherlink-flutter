@@ -95,11 +95,18 @@ abstract interface class ChatRepository {
 
   Future<List<MessageBlock>> getMessageBlocksByMessageId(String messageId);
 
-  /// [getMessageBlocksByMessageId] for many messages at once, keyed by message
-  /// id. Messages without blocks are absent from the result.
-  Future<Map<String, List<MessageBlock>>> getMessageBlocksByMessageIds(
+  /// Blocks for **display**, keyed by message id (messages without blocks are
+  /// absent). Large images come back without their data
+  /// ([ImageBlockStorage.isStored]); fetch it with [getStoredImage] when
+  /// needed. Never write these blocks back — that would erase the image; use
+  /// [getMessageBlocksByMessageId] to read, change and save.
+  Future<Map<String, List<MessageBlock>>> getDisplayBlocks(
     List<String> messageIds,
   );
+
+  /// The base64 of an image block's inline data (no `data:` prefix), or null
+  /// when it has none.
+  Future<String?> getStoredImage(String blockId);
 
   Future<void> saveMessageBlock(MessageBlock block);
 

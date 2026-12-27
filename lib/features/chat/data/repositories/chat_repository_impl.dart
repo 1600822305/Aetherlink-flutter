@@ -285,9 +285,13 @@ class ChatRepositoryImpl implements ChatRepository {
       _db.messageBlockDao.getByMessageId(messageId);
 
   @override
-  Future<Map<String, List<MessageBlock>>> getMessageBlocksByMessageIds(
+  Future<Map<String, List<MessageBlock>>> getDisplayBlocks(
     List<String> messageIds,
-  ) => _db.messageBlockDao.getByMessageIds(messageIds);
+  ) => _db.messageBlockDao.getDisplayByMessageIds(messageIds);
+
+  @override
+  Future<String?> getStoredImage(String blockId) =>
+      _db.messageBlockDao.getStoredImage(blockId);
 
   @override
   Future<void> saveMessageBlock(MessageBlock block) =>

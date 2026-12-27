@@ -375,7 +375,7 @@ class ChatController extends _$ChatController {
     for (final m in loaded.all) {
       (childrenByParent[m.parentId ?? ''] ??= <Message>[]).add(m);
     }
-    final blocks = await _repo.getMessageBlocksByMessageIds([
+    final blocks = await _repo.getDisplayBlocks([
       for (final message in loaded.displayed) message.id,
     ]);
     final views = <ChatMessageView>[];
