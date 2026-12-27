@@ -1,4 +1,5 @@
 import 'package:aetherlink_perf/aetherlink_perf.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent, ScrollDirection;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -203,12 +204,6 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   late final ListObserverController _observerController;
   late final AutoScrollController _autoScroll;
 
-  /// Identifies the loaded conversation so a topic switch (first-message change)
-  /// can be told apart from appends / in-place content growth. Tracked over the
-  /// flattened message ids so multi-model groups don't confuse the heuristic.
-  String? _firstId;
-  int _count = 0;
-
   /// Chained anchor for 上一条/下一条 (kelivo's `_lastJumpUserMessageId`
   /// pattern): the row index the last jump landed on. Consecutive taps step
   /// from here directly — no per-tap viewport observation (cheaper, no jank
@@ -237,8 +232,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   bool _ramping = false;
   int _rampTargetHidden = 0;
 
-  int get _effectiveHiddenRows =>
-      widget.isSelecting ? 0 : _hiddenRowCount.clamp(0, widget.rows.length);
+  int get _effectiveHiddenRows => _hiddenRowCount.clamp(0, widget.rows.length);
 
   /// The system-prompt bubble is only the first item once the full history is
   /// revealed — it belongs at the very top of the conversation.
@@ -250,10 +244,6 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   /// (the prompt bubble only shows once everything is revealed).
   int get _loaderCount => _effectiveHiddenRows > 0 ? 1 : 0;
 
-  /// Every message id in display order (groups flattened) — for the autoscroll
-  /// heuristic and mini-map scroll-to-message lookups.
-  List<String> get _flatIds => [for (final row in widget.rows) ...row];
-
   @override
   void initState() {
     super.initState();
@@ -264,9 +254,6 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
       isEnabled: () =>
           ref.read(sidebarSettingsControllerProvider).autoScrollToBottom,
     );
-    final ids = _flatIds;
-    _firstId = ids.isEmpty ? null : ids.first;
-    _count = ids.length;
     _beginWindowRamp();
     _scrollController.addListener(_onUserScrollResetNavAnchor);
     registerChatNavigationHandler(_handleNavigation);
@@ -284,26 +271,54 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     if (reserveDelta.abs() > 0.5) {
       _scrollController.pendingAdjust += reserveDelta;
     }
-    final ids = _flatIds;
-    final firstId = ids.isEmpty ? null : ids.first;
-    final count = ids.length;
-    final topicSwitched = firstId != _firstId;
-    final appended = !topicSwitched && count > _count;
-    _firstId = firstId;
-    _count = count;
+    _onRowsChanged(oldWidget.rows);
+  }
 
-    if (topicSwitched) {
-      _rowCache.clear();
-      _beginWindowRamp();
-    } else {
-      _hiddenRowCount = _hiddenRowCount.clamp(0, widget.rows.length);
-      _rampTargetHidden = _rampTargetHidden.clamp(0, widget.rows.length);
+  /// 消息行变了之后，决定留在原处还是回到底部。
+  ///
+  /// - 末尾追加（发送）、切换话题 → 回到底部；
+  /// - 切换分支 → 分叉的那一行在屏幕上就停在原处（多半是刚点了它的切换
+  ///   按钮），不在屏幕上则回到新分支的底部；
+  /// - 只删不加 → 停在原处。
+  void _onRowsChanged(List<List<String>> oldRows) {
+    final rows = widget.rows;
+    var same = 0;
+    while (same < oldRows.length &&
+        same < rows.length &&
+        listEquals(oldRows[same], rows[same])) {
+      same++;
     }
-
-    if (topicSwitched || appended) {
-      _navAnchorIndex = null;
+    if (same == oldRows.length && same == rows.length) return;
+    _navAnchorIndex = null;
+    if (same == oldRows.length) {
       _autoScroll.pinToBottom();
+      return;
     }
+
+    final oldIds = {for (final row in oldRows) ...row};
+    final ids = {for (final row in rows) ...row};
+    final topicSwitched = same == 0 && !ids.any(oldIds.contains);
+    if (topicSwitched) _rowCache.clear();
+
+    if (ids.every(oldIds.contains)) {
+      // 藏起来的历史里也可能删掉几行，窗口起点要跟着前移。
+      final hidden = _hiddenRowCount.clamp(0, oldRows.length);
+      _hiddenRowCount =
+          hidden -
+          oldRows.take(hidden).where((row) => !row.any(ids.contains)).length;
+      _rampTargetHidden = _rampTargetHidden.clamp(0, _hiddenRowCount);
+      if (_hiddenRowCount < rows.length) return;
+    } else if (!topicSwitched &&
+        same >= _hiddenRowCount &&
+        isHistoryRowOnScreen(
+          context,
+          same - _hiddenRowCount + _headerCount + _loaderCount,
+        )) {
+      _autoScroll.unstick();
+      return;
+    }
+    _beginWindowRamp();
+    _autoScroll.pinToBottom();
   }
 
   /// Sets the entry window to [_kFirstFrameRows] and schedules the frame-by-
@@ -578,15 +593,14 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     _navAnchorIndex = rowIndex;
     _autoScroll.unstick();
     ref.read(navHighlightMessageIdProvider.notifier).flash(messageId);
-    var listIndex =
-        rowIndex - _effectiveHiddenRows + _headerCount + _loaderCount;
+    final hidden = _effectiveHiddenRows;
+    var listIndex = rowIndex - hidden + _headerCount + _loaderCount;
     if (widget.isSelecting) {
       // Multi-select expands 对比 groups into one list item per message.
-      var expanded = 0;
-      for (var i = 0; i < rowIndex; i++) {
-        expanded += widget.rows[i].length;
+      for (final row in widget.rows.getRange(hidden, rowIndex)) {
+        listIndex += row.length - 1;
       }
-      listIndex = expanded + widget.rows[rowIndex].indexOf(messageId);
+      listIndex += widget.rows[rowIndex].indexOf(messageId);
     }
     await _observerController.animateTo(
       index: listIndex,
@@ -599,18 +613,22 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   @override
   Widget build(BuildContext context) {
     final isSelecting = widget.isSelecting;
+    // Kelivo-style history window: only the most recent rows are rendered on
+    // entry; older history is revealed page-by-page near the top. Multi-select
+    // keeps the same window — revealing everything at once would remap every
+    // row's index and drop the reading position.
+    final hiddenRows = _effectiveHiddenRows;
+    final windowRows = hiddenRows > 0
+        ? widget.rows.sublist(hiddenRows)
+        : widget.rows;
     // Multi-select shows every message individually so each can be ticked; the
     // 对比 grouping only applies to the normal (read) view.
-    final hiddenRows = _effectiveHiddenRows;
-    final allRows = isSelecting
+    final rows = isSelecting
         ? <List<String>>[
-            for (final row in widget.rows)
+            for (final row in windowRows)
               for (final id in row) <String>[id],
           ]
-        : widget.rows;
-    // Kelivo-style history window: only the most recent rows are rendered on
-    // entry; older history is revealed page-by-page near the top.
-    final rows = hiddenRows > 0 ? allRows.sublist(hiddenRows) : allRows;
+        : windowRows;
     final headerCount = _headerCount;
     final loaderCount = _loaderCount;
     // Stable row-key → index map for `findChildIndexCallback`: when a history
@@ -643,7 +661,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     // Report the visible message count and live scroll state to the performance
     // monitor, so scroll jank can be attributed to "/chat scrolling". Both are
     // no-ops while the monitor is stopped.
-    PerfMonitor.instance.setMessages(allRows.length);
+    PerfMonitor.instance.setMessages(widget.rows.length);
     // 消息可选中复制: a tap anywhere in the list clears a lingering text
     // selection held by a message's [MessageSelectionArea] (each message wraps
     // its own small SelectionArea, so a tap on another bubble / blank space
@@ -663,7 +681,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
         child: ListViewObserver(
           controller: _observerController,
           child: ChatHistoryList(
-            historyAnchor: isSelecting ? null : _historyAnchor,
+            historyAnchor: _historyAnchor,
             controller: _scrollController,
             // 千问式拦截：禁用焦点 / showOnScreen 驱动的隐式滚动，气泡内
             // 文本选择、可聚焦控件获焦都不再拉动列表。

@@ -128,6 +128,7 @@ class MediaGenerationSendService {
       text: trimmed,
       blocks: userBlocks,
       createdAt: now,
+      branchSiblingIds: await _ctx.branchSiblingIds(userMessageId),
     );
     final assistantView = ChatMessageView(
       id: assistantMessageId,
