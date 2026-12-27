@@ -62,8 +62,6 @@ class TurnFinisher {
     final topicId = forTopicId ?? _topicId;
     if (topicId == null) return;
     try {
-      final topic = await _repo.getTopic(topicId);
-      if (topic == null) return;
       final messages = await _repo.getMessagesByTopicId(topicId);
       final count = messages.length;
       String preview = '';
@@ -80,20 +78,27 @@ class TurnFinisher {
           }
         }
       }
-      if (topic.lastMessagePreview == preview &&
-          topic.messageCount == count &&
-          topic.lastMessageTime == lastTime) {
-        return;
-      }
-      await _repo.saveTopic(
-        topic.copyWith(
-          lastMessagePreview: preview,
-          messageCount: count,
-          lastMessageTime: lastTime,
-          updatedAt: DateTime.now(),
-        ),
-      );
-      ref.invalidate(topicsProvider);
+      // 上面读消息期间用户可能已发出下一条（推进了 activeNodeId）。写回是整行
+      // 覆盖，必须在事务里重读最新话题再合并，否则新一轮会脱离当前分支。
+      final saved = await _repo.runInTransaction(() async {
+        final topic = await _repo.getTopic(topicId);
+        if (topic == null ||
+            (topic.lastMessagePreview == preview &&
+                topic.messageCount == count &&
+                topic.lastMessageTime == lastTime)) {
+          return false;
+        }
+        await _repo.saveTopic(
+          topic.copyWith(
+            lastMessagePreview: preview,
+            messageCount: count,
+            lastMessageTime: lastTime,
+            updatedAt: DateTime.now(),
+          ),
+        );
+        return true;
+      });
+      if (saved) ref.invalidate(topicsProvider);
     } on Object catch (_) {
       // Preview refresh is non-critical; swallow errors.
     }
@@ -210,13 +215,15 @@ class TurnFinisher {
       if (newTitle.isEmpty || newTitle == name) return;
 
       // Re-fetch topic (may have changed during generation).
-      final latest = await _repo.getTopic(topicId);
-      if (latest == null || latest.isNameManuallyEdited) return;
-
-      await _repo.saveTopic(
-        latest.copyWith(name: newTitle, updatedAt: DateTime.now()),
-      );
-      ref.invalidate(topicsProvider);
+      final saved = await _repo.runInTransaction(() async {
+        final latest = await _repo.getTopic(topicId);
+        if (latest == null || latest.isNameManuallyEdited) return false;
+        await _repo.saveTopic(
+          latest.copyWith(name: newTitle, updatedAt: DateTime.now()),
+        );
+        return true;
+      });
+      if (saved) ref.invalidate(topicsProvider);
     } on Object catch (_) {
       // Title generation is non-critical; swallow errors.
     }
