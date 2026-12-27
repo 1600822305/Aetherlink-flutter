@@ -129,64 +129,61 @@ class SidebarSectionLabel extends StatelessWidget {
   }
 }
 
-/// Port of the web `background.paper` + `border: divider`: both follow the
-/// theme so the box blends into the sidebar (light & dark) instead of showing a
-/// hard-coded white block in dark mode.
-BoxDecoration _frameDecoration(ThemeData theme) => BoxDecoration(
-  color: theme.colorScheme.surface,
-  border: Border.all(color: theme.dividerColor),
-  borderRadius: BorderRadius.circular(8),
-);
+/// `scrollbar-width: none`.
+class SidebarNoScrollbar extends StatelessWidget {
+  const SidebarNoScrollbar({super.key, required this.child});
 
-/// Group `Accordion` container (border `divider`, radius 8, `background.paper`
-/// background) around a handful of [children].
-class SidebarListFrame extends StatelessWidget {
-  const SidebarListFrame({super.key, required this.children});
-
-  final List<Widget> children;
+  final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      clipBehavior: Clip.antiAlias,
-      decoration: _frameDecoration(Theme.of(context)),
-      child: Column(
+  Widget build(BuildContext context) => ScrollConfiguration(
+    behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+    child: child,
+  );
+}
+
+/// `VirtualizedList` / group `Accordion` container (border `divider`, radius 8,
+/// `background.paper` background).
+class SidebarListFrame extends StatelessWidget {
+  /// Wraps a handful of [children] at their natural height.
+  SidebarListFrame({super.key, required List<Widget> children})
+    : _content = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: children,
-      ),
-    );
-  }
-}
+      );
 
-/// [SidebarListFrame] as a sliver that builds its rows lazily, for long lists
-/// inside a page-level scroll view.
-class SidebarSliverListFrame extends StatelessWidget {
-  const SidebarSliverListFrame({
+  /// Fills the height handed to it by its parent (an `Expanded`) and scrolls
+  /// internally, building rows lazily.
+  SidebarListFrame.builder({
     super.key,
-    required this.itemCount,
-    required this.itemBuilder,
-  });
+    required int itemCount,
+    required IndexedWidgetBuilder itemBuilder,
+  }) : _content = SidebarNoScrollbar(
+         child: ListView.builder(
+           padding: EdgeInsets.zero,
+           itemCount: itemCount,
+           itemBuilder: itemBuilder,
+         ),
+       );
 
-  final int itemCount;
-  final IndexedWidgetBuilder itemBuilder;
+  final Widget _content;
 
   @override
   Widget build(BuildContext context) {
-    return SliverPadding(
-      padding: const EdgeInsets.only(bottom: 8),
-      sliver: DecoratedSliver(
-        decoration: _frameDecoration(Theme.of(context)),
-        sliver: SliverPadding(
-          // DecoratedSliver 不像 Container 那样给边框留位置。
-          padding: const EdgeInsets.all(1),
-          sliver: SliverList.builder(
-            itemCount: itemCount,
-            itemBuilder: itemBuilder,
-          ),
-        ),
+    final theme = Theme.of(context);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      clipBehavior: Clip.antiAlias,
+      // Port of the web `background.paper` + `border: divider`: both follow the
+      // theme so the box blends into the sidebar (light & dark) instead of
+      // showing a hard-coded white block in dark mode.
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        border: Border.all(color: theme.dividerColor),
+        borderRadius: BorderRadius.circular(8),
       ),
+      child: _content,
     );
   }
 }

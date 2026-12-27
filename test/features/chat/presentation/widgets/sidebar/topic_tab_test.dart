@@ -62,18 +62,47 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('展开的分组超过一屏时，能滚到最后一个未分组话题', (tester) async {
+  Future<void> dragUntil(WidgetTester tester, String from, Finder to) async {
+    final start = tester.getCenter(find.text(from));
+    for (var i = 0; i < 80 && to.hitTestable().evaluate().isEmpty; i++) {
+      await tester.dragFrom(start, const Offset(0, -120));
+      await tester.pumpAndSettle();
+    }
+    expect(to.hitTestable(), findsOneWidget);
+  }
+
+  testWidgets('滑动未分组话题时，分组和底部计数一直留在原处', (tester) async {
+    await pumpTab(tester, grouped: 2, ungrouped: 60);
+    expect(tester.takeException(), isNull);
+    final group = tester.getRect(find.text('大分组'));
+    final label = tester.getRect(find.text('未分组话题'));
+    final count = tester.getRect(find.text('共 62 个话题'));
+
+    await dragUntil(tester, '散话题 1', find.text('散话题 59'));
+    expect(tester.getRect(find.text('大分组').hitTestable()), group);
+    expect(find.text('分组话题 1').hitTestable(), findsOneWidget);
+    expect(tester.getRect(find.text('未分组话题')), label);
+    expect(tester.getRect(find.text('共 62 个话题')), count);
+  });
+
+  testWidgets('分组展开后很高时在自己的区域里滑，不挤掉下面的话题', (tester) async {
     await pumpTab(tester, grouped: 30, ungrouped: 20);
     expect(tester.takeException(), isNull);
-    expect(find.text('散话题 19'), findsNothing);
+    expect(find.text('散话题 0').hitTestable(), findsOneWidget);
+    expect(find.text('共 50 个话题').hitTestable(), findsOneWidget);
 
-    await tester.scrollUntilVisible(
-      find.text('共 50 个话题'),
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('散话题 19').hitTestable(), findsOneWidget);
+    await dragUntil(tester, '分组话题 1', find.text('分组话题 29'));
+    expect(find.text('散话题 0').hitTestable(), findsOneWidget);
+    await dragUntil(tester, '散话题 1', find.text('散话题 19'));
+    expect(find.text('分组话题 29').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('全部话题都在分组里时，分组区可以用满高度', (tester) async {
+    await pumpTab(tester, grouped: 30, ungrouped: 0);
+    expect(tester.takeException(), isNull);
+    expect(tester.getRect(find.text('未分组话题')).top, greaterThan(400));
+    expect(find.text('共 30 个话题').hitTestable(), findsOneWidget);
+    await dragUntil(tester, '分组话题 1', find.text('分组话题 29'));
   });
 
   testWidgets('未分组话题很多时只构建可见的', (tester) async {

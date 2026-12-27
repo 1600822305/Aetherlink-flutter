@@ -159,73 +159,90 @@ class _TopicTabState extends ConsumerState<TopicTab> {
                         itemCount: filtered.length,
                         itemBuilder: (_, i) => item(filtered[i]),
                       )
-              // Groups and ungrouped topics share one scroll view, like the
-              // assistant tab — with a fixed group area, expanded groups taller
-              // than the drawer pushed everything below out of reach.
-              : CustomScrollView(
-                  slivers: [
-                    SliverPadding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      sliver: SliverMainAxisGroup(
-                        slivers: [
-                          SliverList.list(
-                            children: [
-                              if (groups.isEmpty)
-                                SidebarEmptyHint(
-                                  text: '没有话题分组',
-                                  color: textSecondary,
-                                ),
-                              for (final g in groups)
-                                SidebarListFrame(
-                                  children: [
-                                    SidebarGroupHeader(
-                                      group: g,
-                                      count: g.items
-                                          .where(byId.containsKey)
-                                          .length,
-                                      textPrimary: textPrimary,
-                                      textSecondary: textSecondary,
-                                    ),
-                                    if (g.expanded)
-                                      for (final id in g.items)
-                                        if (byId[id] != null)
-                                          _TopicItem(
-                                            key: ValueKey('${g.id}:$id'),
-                                            topic: byId[id]!,
-                                            selected: selectedTopicId == id,
-                                            canMove: multipleAssistants,
-                                            canExportNotion: canExportNotion,
-                                            onSelect: () => _selectTopic(id),
-                                            groupId: g.id,
-                                          ),
-                                  ],
-                                ),
-                              SidebarSectionLabel(
-                                text: '未分组话题',
-                                color: textSecondary,
+              // A non-scrolling column: the groups stay in view while the
+              // ungrouped list box scrolls internally, with the "共 N 个" count
+              // glued directly below it (1:1 with the web).
+              : Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      // 分组按自然高度排，太高时在自己的区域里滑；下面还有
+                      // 未分组话题时最多占一半，否则会把它们挤出屏幕。
+                      final groupList = SidebarNoScrollbar(
+                        child: ListView(
+                          padding: EdgeInsets.zero,
+                          primary: false,
+                          shrinkWrap: true,
+                          children: [
+                            for (final g in groups)
+                              SidebarListFrame(
+                                children: [
+                                  SidebarGroupHeader(
+                                    group: g,
+                                    count: g.items
+                                        .where(byId.containsKey)
+                                        .length,
+                                    textPrimary: textPrimary,
+                                    textSecondary: textSecondary,
+                                  ),
+                                  if (g.expanded)
+                                    for (final id in g.items)
+                                      if (byId[id] != null)
+                                        _TopicItem(
+                                          key: ValueKey('${g.id}:$id'),
+                                          topic: byId[id]!,
+                                          selected: selectedTopicId == id,
+                                          canMove: multipleAssistants,
+                                          canExportNotion: canExportNotion,
+                                          onSelect: () => _selectTopic(id),
+                                          groupId: g.id,
+                                        ),
+                                ],
                               ),
-                              if (ungrouped.isEmpty)
-                                SidebarEmptyHint(
-                                  text: '暂无未分组话题',
-                                  color: textSecondary,
-                                ),
-                            ],
-                          ),
-                          if (ungrouped.isNotEmpty)
-                            SidebarSliverListFrame(
-                              itemCount: ungrouped.length,
-                              itemBuilder: (_, i) => item(ungrouped[i]),
-                            ),
-                          SliverToBoxAdapter(
-                            child: SidebarCountFooter(
-                              text: '共 ${topics.length} 个话题',
+                          ],
+                        ),
+                      );
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (groups.isEmpty)
+                            SidebarEmptyHint(
+                              text: '没有话题分组',
                               color: textSecondary,
+                            )
+                          else if (ungrouped.isEmpty)
+                            Flexible(child: groupList)
+                          else
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxHeight: constraints.maxHeight / 2,
+                              ),
+                              child: groupList,
                             ),
+                          SidebarSectionLabel(
+                            text: '未分组话题',
+                            color: textSecondary,
+                          ),
+                          if (ungrouped.isEmpty)
+                            SidebarEmptyHint(
+                              text: '暂无未分组话题',
+                              color: textSecondary,
+                            )
+                          else
+                            Expanded(
+                              child: SidebarListFrame.builder(
+                                itemCount: ungrouped.length,
+                                itemBuilder: (_, i) => item(ungrouped[i]),
+                              ),
+                            ),
+                          SidebarCountFooter(
+                            text: '共 ${topics.length} 个话题',
+                            color: textSecondary,
                           ),
                         ],
-                      ),
-                    ),
-                  ],
+                      );
+                    },
+                  ),
                 ),
         ),
       ],
