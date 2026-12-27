@@ -1,5 +1,8 @@
+import 'dart:math' as math;
+
 import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/app/di/message_selection_access.dart';
@@ -19,6 +22,7 @@ import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stre
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/agent_followup_panel.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/agent_input_bar.dart';
 import 'package:aetherlink_flutter/shared/widgets/auto_scroll_controller.dart';
+import 'package:aetherlink_flutter/shared/widgets/history_list.dart';
 import 'package:aetherlink_flutter/shared/widgets/list_scroll_state.dart';
 import 'package:aetherlink_flutter/shared/widgets/no_implicit_scroll_physics.dart';
 import 'package:aetherlink_flutter/shared/widgets/llm_retry_notice.dart';
@@ -40,9 +44,67 @@ class EventStreamPage extends ConsumerStatefulWidget {
 }
 
 class _EventStreamPageState extends ConsumerState<EventStreamPage> {
+  /// 打开会话时先排的行数，约一屏多。钉底会把首行到末行全部排版一遍，不限制
+  /// 行数的话，会话越长打开那一帧卡得越久。
+  static const int _kInitialRows = 12;
+
+  /// 往上翻时每次补的行数，与聊天页同一上限。
+  static const int _kRowsPerPage = 8;
+
+  /// 离顶部多近开始补。须小于列表的预排范围，补行时加载提示才已在布局里。
+  static const double _kRevealThreshold = 200;
+
   final AutoFollowScrollController _scrollController =
       AutoFollowScrollController();
   late final AutoScrollController _autoScroll;
+
+  /// 开头还没显示的块数；null = 下次构建时重新只取最近几行。
+  int? _hiddenRows;
+
+  /// 当前显示的第一块的键，补历史时以它为锚。
+  String? _firstRowKey;
+  ValueKey<String>? _historyAnchor;
+  bool _revealScheduled = false;
+
+  int _windowStart(int total) {
+    if (total == 0) return 0;
+    final current = _hiddenRows;
+    // 工作段收拢、回滚都会让块变少，起点越界时重新取最近几行。
+    if (current != null && current < total) return current;
+    return _hiddenRows = math.max(0, total - _kInitialRows);
+  }
+
+  /// 与聊天页同一套做法：记住补之前的第一行，补完它留在原处。
+  void _maybeRevealMore() {
+    if (_revealScheduled || _scrollController.positions.length != 1) return;
+    final hidden = _hiddenRows ?? 0;
+    final position = _scrollController.position;
+    if (hidden == 0 || position.extentBefore > _kRevealThreshold) return;
+    _revealScheduled = true;
+    final anchor = _firstRowKey;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          anchor == null ||
+          _hiddenRows != hidden ||
+          _firstRowKey != anchor ||
+          _scrollController.positions.length != 1 ||
+          _scrollController.position.extentBefore > _kRevealThreshold) {
+        _revealScheduled = false;
+        return;
+      }
+      setState(() {
+        _historyAnchor = ValueKey(anchor);
+        _hiddenRows = math.max(0, hidden - _kRowsPerPage);
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _historyAnchor = null;
+        _revealScheduled = false;
+        // 补的行很矮或快速滑到顶时，可能没有下一次滚动通知。
+        if (mounted) _maybeRevealMore();
+      });
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   /// 「回到最新」按钮可见性（解除跟随时显示），随滚动通知刷新。
   bool _showJumpToLatest = false;
@@ -103,6 +165,8 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
     super.didUpdateWidget(oldWidget);
     if (widget.taskId != oldWidget.taskId) {
       _rowCache.clear();
+      _hiddenRows = null;
+      _historyAnchor = null;
       PerfMonitor.instance.resetPageContext();
       _autoScroll.pinToBottom();
     }
@@ -119,11 +183,26 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
     super.dispose();
   }
 
+  /// 回到最底部。已经翻上去的话先收回到最近几行，否则跳转时要把中间的内容
+  /// 全部重新排一遍。
+  void _returnToLatest() {
+    if (!_autoScroll.isSticking) _hiddenRows = null;
+    _autoScroll.pinToBottom();
+  }
+
   void _syncJumpButton() {
     final show = !_autoScroll.isSticking;
-    if (show != _showJumpToLatest) {
-      setState(() => _showJumpToLatest = show);
+    if (show == _showJumpToLatest) return;
+    // 内容突然变短（切话题、回滚）时，布局途中也会收到滚动通知，那时不能
+    // setState，等这一帧结束再同步。
+    final binding = WidgetsBinding.instance;
+    if (binding.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      binding.addPostFrameCallback((_) {
+        if (mounted) _syncJumpButton();
+      });
+      return;
     }
+    setState(() => _showJumpToLatest = show);
   }
 
   @override
@@ -132,7 +211,7 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
     ref.listen(
       agentTimelineProvider(widget.taskId).select((v) => v.userInputCount),
       (prev, next) {
-        if (prev != null && next > prev) _autoScroll.pinToBottom();
+        if (prev != null && next > prev) _returnToLatest();
       },
     );
 
@@ -172,11 +251,21 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
     // 行身份：块按事件 id 定键。工作段收拢 / 新事件插入时下标整体平移，
     // 不定键的话 Flutter 按下标复用 State，展开态 / 选区 / 延迟物化会
     // 「串」到相邻行上；findChildIndexCallback 让挪了位的行找回原 State。
-    final keys = [for (final b in blocks) _blockKey(b)];
+    final hidden = _windowStart(blocks.length);
+    final visible = hidden > 0 ? blocks.sublist(hidden) : blocks;
+    final loader = hidden > 0 ? 1 : 0;
+    final keys = [for (final b in visible) _blockKey(b)];
+    _firstRowKey = keys.firstOrNull;
     final indexOfKey = <String, int>{
-      for (var i = 0; i < keys.length; i++) keys[i]: i,
-      if (trailing > 0) _kTrailingKey: blocks.length,
+      for (var i = 0; i < keys.length; i++) keys[i]: i + loader,
+      if (trailing > 0) _kTrailingKey: visible.length + loader,
     };
+    if (hidden > 0) {
+      // 最近几行还不够一屏时不会有滚动通知，排完主动查一次。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _maybeRevealMore();
+      });
+    }
     // 已不在时间线里的行（段收拢后被合并的单块等）出缓存，防无界增长。
     if (_rowCache.length > keys.length + 32) {
       _rowCache.removeWhere((k, _) => !indexOfKey.containsKey(k));
@@ -202,38 +291,50 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
                   onNotification: (n) {
                     reportHostScrolling(n);
                     _syncJumpButton();
+                    if (n is ScrollUpdateNotification && n.depth == 0) {
+                      _maybeRevealMore();
+                    }
                     return false;
                   },
-                  child: ListView.builder(
+                  child: HistoryList(
+                    historyAnchor: _historyAnchor,
                     controller: _scrollController,
                     // 拦截焦点 / showOnScreen 驱动的隐式滚动（与聊天页同机制）。
                     physics: const NoImplicitScrollPhysics(),
+                    scrollCacheExtent: null,
                     padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-                    itemCount: blocks.length + trailing,
+                    itemCount: loader + visible.length + trailing,
                     findChildIndexCallback: (key) => key is ValueKey<String>
                         ? indexOfKey[key.value]
                         : null,
-                    itemBuilder: (context, i) => KeyedSubtree(
-                      key: ValueKey<String>(
-                        i >= blocks.length ? _kTrailingKey : keys[i],
-                      ),
-                      child: i >= blocks.length
-                        ? (showPlanReady
-                            ? _TaskBuilder(
-                                taskId: widget.taskId,
-                                watchKey: (t) => (t.status, t.mode),
-                                builder: (task) => PlanReadyCard(task: task),
-                              )
-                            : WorkingIndicatorTile(
-                                label: plan?.items
-                                    .where((it) =>
-                                        it.status ==
-                                        AgentPlanItemStatus.inProgress)
-                                    .firstOrNull
-                                    ?.content,
-                              ))
-                        : _rowFor(keys[i], blocks[i]),
-                    ),
+                    itemBuilder: (context, index) {
+                      if (index < loader) return const _HistoryLoadingRow();
+                      final i = index - loader;
+                      return KeyedSubtree(
+                        key: ValueKey<String>(
+                          i >= visible.length ? _kTrailingKey : keys[i],
+                        ),
+                        child: i >= visible.length
+                            ? (showPlanReady
+                                  ? _TaskBuilder(
+                                      taskId: widget.taskId,
+                                      watchKey: (t) => (t.status, t.mode),
+                                      builder: (task) =>
+                                          PlanReadyCard(task: task),
+                                    )
+                                  : WorkingIndicatorTile(
+                                      label: plan?.items
+                                          .where(
+                                            (it) =>
+                                                it.status ==
+                                                AgentPlanItemStatus.inProgress,
+                                          )
+                                          .firstOrNull
+                                          ?.content,
+                                    ))
+                            : _rowFor(keys[i], visible[i]),
+                      );
+                    },
                   ),
                 ),
               ),
@@ -243,7 +344,7 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
                   bottom: 12,
                   child: _JumpToLatestButton(
                     onTap: () {
-                      _autoScroll.pinToBottom();
+                      setState(_returnToLatest);
                       _syncJumpButton();
                     },
                   ),
@@ -377,6 +478,22 @@ class _CompactionProgressBanner extends ConsumerWidget {
 }
 
 /// 右下角浮动「回到最新」按钮（解除跟随时出现）。
+/// 上面还有更早的内容没显示时的加载提示，往上翻会逐页补出。
+class _HistoryLoadingRow extends StatelessWidget {
+  const _HistoryLoadingRow();
+
+  @override
+  Widget build(BuildContext context) => const Padding(
+    padding: EdgeInsets.symmetric(vertical: 12),
+    child: Center(
+      child: SizedBox.square(
+        dimension: 16,
+        child: CircularProgressIndicator(strokeWidth: 2),
+      ),
+    ),
+  );
+}
+
 class _JumpToLatestButton extends StatelessWidget {
   const _JumpToLatestButton({required this.onTap});
 
