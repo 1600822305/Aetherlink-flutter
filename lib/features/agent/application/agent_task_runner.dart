@@ -194,7 +194,7 @@ class AgentTaskRunner extends _$AgentTaskRunner {
       profileId: profile.id,
       title: '新话题',
       workspaceId: profile.workspaceId ?? '',
-      workspaceName: profile.workspaceName ?? '未绑定工作区',
+      workspaceName: profile.workspaceName ?? kUnboundWorkspaceName,
       status: AgentTaskStatus.draft,
       mode: mode,
       createdAt: now,
