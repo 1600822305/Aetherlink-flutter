@@ -37,6 +37,7 @@ WorldBookTimedResult _run(
     reasons: r.reasons,
     state: WorldBookActivationState.fromJson(r.state.toJson()),
     budgetOverflowed: r.budgetOverflowed,
+    skipped: r.skipped,
   );
 }
 

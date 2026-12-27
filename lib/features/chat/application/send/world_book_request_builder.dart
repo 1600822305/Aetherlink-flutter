@@ -5,6 +5,7 @@ import 'package:aetherlink_flutter/core/utils/id_generator.dart';
 import 'package:aetherlink_flutter/features/chat/application/chat_state.dart';
 import 'package:aetherlink_flutter/features/chat/application/mcp_tools_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/send/llm_history_builder.dart';
+import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_settings_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/user_avatar_controller.dart';
 import 'package:aetherlink_flutter/features/chat/data/datasources/remote/llm/llm_protocol.dart';
 import 'package:aetherlink_flutter/features/chat/domain/entities/message.dart';
@@ -15,6 +16,7 @@ import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_message.dar
 import 'package:aetherlink_flutter/features/chat/domain/gateways/llm_message_segment.dart';
 import 'package:aetherlink_flutter/features/chat/domain/repositories/chat_repository.dart';
 import 'package:aetherlink_flutter/features/chat/domain/token_estimate.dart';
+import 'package:aetherlink_flutter/features/world_book/domain/world_book_entry.dart';
 import 'package:aetherlink_flutter/features/world_book/domain/world_book_macros.dart';
 import 'package:aetherlink_flutter/features/world_book/domain/world_book_turn.dart';
 import 'package:aetherlink_flutter/shared/domain/assistant_regex.dart';
@@ -97,6 +99,9 @@ class WorldBookRequestBuilder {
         includeNames: settings.includeNames,
       ),
       settings: settings,
+      contextTokens: _refOf()
+          .read(sidebarSettingsControllerProvider)
+          .contextWindowSize,
       trigger: trigger,
       clock: clock,
       globalBookIds: globalBookIds,
@@ -173,12 +178,16 @@ class WorldBookRequestBuilder {
   }
 
   /// The 本轮注入 block for an assistant message (empty when nothing fired).
+  /// Entries dropped by the token budget are listed too, so a missing entry is
+  /// not mistaken for one that never matched.
   static List<MessageBlock> injectionBlocks(
     WorldBookTurn turn, {
     required String messageId,
     required DateTime createdAt,
   }) {
-    if (turn.isEmpty) return const <MessageBlock>[];
+    if (turn.isEmpty && turn.skipped.isEmpty) return const <MessageBlock>[];
+    String title(WorldBookEntry e) =>
+        e.displayTitle.isEmpty ? '未命名条目' : e.displayTitle;
     return <MessageBlock>[
       MessageBlock.worldBookInjection(
         id: generateId('block'),
@@ -186,14 +195,12 @@ class WorldBookRequestBuilder {
         status: MessageBlockStatus.success,
         createdAt: createdAt,
         count: turn.triggered.length,
-        entries: [
-          for (final e in turn.triggered)
-            e.displayTitle.isEmpty ? '未命名条目' : e.displayTitle,
-        ],
+        entries: turn.triggered.map(title).toList(),
         estimatedTokens: estimateTokens(worldBookInjectedText(turn)),
         reasons: [
           for (var i = 0; i < turn.triggered.length; i++) turn.reasonAt(i),
         ],
+        skipped: turn.skipped.map(title).toList(),
       ),
     ];
   }

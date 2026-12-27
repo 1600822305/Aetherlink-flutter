@@ -10,7 +10,7 @@ part 'world_books_controller.g.dart';
 
 /// 世界书列表的状态与编辑操作（kelivo `WorldBookProvider` 的 Riverpod 版）。
 ///
-/// 每次修改先写仓库再 [ref.invalidateSelf] 重新加载，与 `KnowledgeBasesController`
+/// 每次修改先写仓库再 [_reload] 重新加载，与 `KnowledgeBasesController`
 /// 一致；整本书一行存储，条目增删改都是「读出整本 → 改 → 整本写回」，天然原子。
 @Riverpod(keepAlive: true)
 class WorldBooksController extends _$WorldBooksController {
@@ -68,8 +68,7 @@ class WorldBooksController extends _$WorldBooksController {
 
   Future<void> deleteBook(String id) async {
     await ref.read(worldBookRepositoryProvider).delete(id);
-    ref.invalidateSelf();
-    await future;
+    await _reload();
   }
 
   /// 把书在完整列表里上移（[delta] = -1）或下移（+1）一位。
@@ -81,8 +80,7 @@ class WorldBooksController extends _$WorldBooksController {
     if (from < 0 || to < 0 || to >= ids.length) return;
     ids.insert(to, ids.removeAt(from));
     await ref.read(worldBookRepositoryProvider).reorder(ids);
-    ref.invalidateSelf();
-    await future;
+    await _reload();
   }
 
   /// 拖动排序：[orderedIds] 是**某一组**书拖动后的新顺序。这些书在完整列表里
@@ -100,26 +98,22 @@ class WorldBooksController extends _$WorldBooksController {
       ids[slots[k]] = orderedIds[k];
     }
     await ref.read(worldBookRepositoryProvider).reorder(ids);
-    ref.invalidateSelf();
-    await future;
+    await _reload();
   }
 
   Future<void> setBookGroup(String id, String? groupName) async {
     await ref.read(worldBookRepositoryProvider).setGroup(id, groupName);
-    ref.invalidateSelf();
-    await future;
+    await _reload();
   }
 
   Future<void> renameGroup(String from, String to) async {
     await ref.read(worldBookRepositoryProvider).renameGroup(from, to);
-    ref.invalidateSelf();
-    await future;
+    await _reload();
   }
 
   Future<void> dissolveGroup(String name) async {
     await ref.read(worldBookRepositoryProvider).dissolveGroup(name);
-    ref.invalidateSelf();
-    await future;
+    await _reload();
   }
 
   /// 新增或覆盖一个条目（按 id 匹配；id 为空时分配下一个数字 uid 并追加到
@@ -187,6 +181,13 @@ class WorldBooksController extends _$WorldBooksController {
 
   Future<void> _save(WorldBook book) async {
     await ref.read(worldBookRepositoryProvider).save(book);
+    await _reload();
+  }
+
+  /// 聊天侧（话题面板、助手绑定、扩展菜单）读的是 [worldBookLibraryProvider]；
+  /// 聊天页一直压在设置页下面、不会重建，所以每次修改都要连它一起失效。
+  Future<void> _reload() async {
+    ref.invalidate(worldBookLibraryProvider);
     ref.invalidateSelf();
     await future;
   }

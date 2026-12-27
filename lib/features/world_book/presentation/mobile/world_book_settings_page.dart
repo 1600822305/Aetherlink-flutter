@@ -277,16 +277,20 @@ class _WorldBookSettingsPageState extends ConsumerState<WorldBookSettingsPage> {
               ),
               _divider(),
               _number(
+                _budgetPercent,
+                '注入上限（上下文 %）',
+                subtitle: '最多占「上下文窗口大小」的百分之几；窗口大小在聊天侧边栏「设置 → 上下文设置」里改',
+                min: 1,
+                max: 100,
+              ),
+              _divider(),
+              _number(
                 _budgetCap,
                 '注入上限（token）',
-                subtitle: '每次最多注入多少 token；0 = 不限',
+                subtitle: '再加一个固定上限，与百分比取较小的；0 = 只按百分比',
                 min: 0,
                 max: 1000000,
               ),
-              if (s.budgetCap == 0)
-                const WorldBookInlineNote(
-                  '不限时，命中的条目会全部注入。条目多的世界书建议设一个上限，例如 2000。',
-                ),
               _divider(),
               _switch(
                 '递归扫描',

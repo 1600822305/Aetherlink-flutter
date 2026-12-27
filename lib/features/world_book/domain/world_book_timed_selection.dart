@@ -13,7 +13,10 @@ import 'package:aetherlink_flutter/features/world_book/domain/world_book_setting
 
 /// [selectTimedWorldBookEntries]'s result: the activated entries in injection
 /// order, the state to persist on this turn's user message, and whether the
-/// token budget stopped activation（ST `world_info_overflow_alert` 用）。
+/// token budget stopped activation.
+///
+/// [skipped] 是命中了、但因超出预算没有注入的条目。预算停止后不再继续递归
+/// 扫描，本来会被递归触发的条目不在其中。
 ///
 /// [reasons] 与 [entries] 一一对应，是给用户看的激活原因（见
 /// [_Candidate.reason]）。
@@ -22,6 +25,7 @@ typedef WorldBookTimedResult = ({
   List<String> reasons,
   WorldBookActivationState state,
   bool budgetOverflowed,
+  List<WorldBookEntry> skipped,
 });
 
 /// ST `scan_state`.
@@ -276,6 +280,7 @@ WorldBookTimedResult selectTimedWorldBookEntries({
   final activated = <_Candidate>[];
   final activatedSet = <_Candidate>{};
   final failedProbability = <_Candidate>{};
+  final skipped = <_Candidate>{};
   final recurseTexts = <String>[];
   var allActivatedText = '';
   var depthSkew = 0;
@@ -380,7 +385,10 @@ WorldBookTimedResult selectTimedWorldBookEntries({
         failedProbability.add(c);
         continue;
       }
-      if (overflowed && !e.ignoreBudget) continue;
+      if (overflowed && !e.ignoreBudget) {
+        skipped.add(c);
+        continue;
+      }
       newContent
         ..write(c.content)
         ..write('\n');
@@ -388,6 +396,7 @@ WorldBookTimedResult selectTimedWorldBookEntries({
           !e.ignoreBudget &&
           baseTokens + tokens(newContent.toString()) >= budget) {
         overflowed = true;
+        skipped.add(c);
         continue;
       }
       accepted.add(c);
@@ -463,6 +472,7 @@ WorldBookTimedResult selectTimedWorldBookEntries({
     ],
     state: WorldBookActivationState(turn: turn, effects: effects),
     budgetOverflowed: overflowed,
+    skipped: [for (final c in skipped) c.entry],
   );
 }
 

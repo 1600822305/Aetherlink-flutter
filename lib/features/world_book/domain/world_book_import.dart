@@ -15,7 +15,8 @@ class WorldBookImportResult {
 /// 读取世界书文件。支持：
 /// - SillyTavern 原生 World Info（`entries` 为以 uid 为键的对象）——也就是
 ///   本应用自己的导出格式；
-/// - 外面包一层 `{ "data": {...} }` 的文件（RikkaHub 等）；
+/// - 外面包一层 `{ "data": {...} }` 的文件（RikkaHub、角色卡 V3 世界书等）；
+/// - 角色卡 V2 / V3 JSON：取内嵌的 `character_book`，没有书名时用角色名；
 /// - kelivo / RikkaHub 旧格式（`entries` 为数组）。
 ///
 /// 所有字段原样读入、条目保持原来的开关状态，不再因为「不支持」而禁用。
@@ -29,6 +30,13 @@ WorldBookImportResult? parseWorldBookImport(
   if (json['entries'] == null && json['data'] is Map<dynamic, dynamic>) {
     json = (json['data'] as Map<dynamic, dynamic>).cast<String, dynamic>();
   }
+  Object? cardName;
+  if (json['entries'] == null &&
+      json['character_book'] is Map<dynamic, dynamic>) {
+    cardName = json['name'];
+    json = (json['character_book'] as Map<dynamic, dynamic>)
+        .cast<String, dynamic>();
+  }
   final entries = json['entries'];
   if (entries is! Map<dynamic, dynamic> && entries is! List<dynamic>) {
     return null;
@@ -37,6 +45,9 @@ WorldBookImportResult? parseWorldBookImport(
   if (values.any((e) => e is! Map<dynamic, dynamic>)) return null;
 
   var book = WorldBook.fromJson(json);
+  if (book.name.trim().isEmpty && cardName is String) {
+    book = book.copyWith(name: cardName);
+  }
   if (book.name.trim().isEmpty) {
     book = book.copyWith(
       name: fileName

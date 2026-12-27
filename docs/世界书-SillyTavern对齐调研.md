@@ -12,10 +12,10 @@
 |---|---|---|
 | P0 数据模型 | ✅ 完成 | 条目改为 ST 原生结构（全部字段 + `extra`）；书的 JSON 就是 ST 文件；新增 `WorldBookSettings`（ST 默认值，尚未持久化）；导入不再禁用条目，改为统计 `pendingEntryCount`；导出即 ST 格式；删除 `world_book_selection.dart`、`world_book_st_export.dart` |
 | P1 匹配层 | ✅ 完成 | 逐关键词 `/正则/flags`、区分大小写 / 全词匹配跟随全局、扫描深度跟随全局、次级关键词四种逻辑、按 `order` 排序；扫描文本同 ST（最近的在前、`\x01` 分隔、`名字: ` 前缀）；宏替换（`world_book_macros.dart`：名字、时间、random / pick / roll、newline / trim / 注释、reverse，关键词匹配前与内容注入前各替换一次）。**未覆盖的宏**：`{{lastMessage}}` 等依赖聊天上下文的、`{{datetimeformat}}`、`{{idle_duration}}`、变量类 `{{getvar}}` / `{{setvar}}`、嵌套宏 |
-| P2 激活控制 | ✅ 完成 | `selectTimedWorldBookEntries` 改为 ST `checkWorldInfo` 的多轮扫描循环：概率（持续中的不重判，失败的本次不再参与）、包含组（持续中胜出 / 评分 / 已激活的组移除 / 组内优先 / 权重随机，支持多组）、预算（百分比 + 上限、不计入预算、`budgetOverflowed`）、递归（阻止 / 不可被递归激活 / 延迟到递归层级 / 最大扫描次数）、最少激活数（全局深度逐次 +1，受深度上限与聊天长度约束）。递归、最少激活数、预算上限在「全局设置」里打开。**限制**：① 上下文长度拿不到（模型上没有这个字段），预算只受上限约束；② token 用 `estimateTokens` 估算；③ 「延迟到递归层级」的层级推进按 ST 逻辑只在开启递归时进行；④ 预算溢出后「不计入预算」条目的处理按源码推断，需对照测试确认 |
+| P2 激活控制 | ✅ 完成 | `selectTimedWorldBookEntries` 改为 ST `checkWorldInfo` 的多轮扫描循环：概率（持续中的不重判，失败的本次不再参与）、包含组（持续中胜出 / 评分 / 已激活的组移除 / 组内优先 / 权重随机，支持多组）、预算（百分比 + 上限、不计入预算、`budgetOverflowed`）、递归（阻止 / 不可被递归激活 / 延迟到递归层级 / 最大扫描次数）、最少激活数（全局深度逐次 +1，受深度上限与聊天长度约束）。递归、最少激活数、预算上限在「全局设置」里打开。**限制**：① 模型上没有上下文长度字段，按聊天侧边栏的「上下文窗口大小」计算百分比，再受上限约束；② token 用 `estimateTokens` 估算；③ 「延迟到递归层级」的层级推进按 ST 逻辑只在开启递归时进行；④ 预算溢出后「不计入预算」条目的处理按源码推断，需对照测试确认 |
 | P3 语义对齐 | ✅ 完成 | ① **计时器按消息条数**（ST `chat.length`）：时钟 `resolveWorldBookClock` 数路径上的用户 + 助手消息（摘要不计）；持续 `turn < C + sticky`；冷却无持续时从激活起算、有持续时从持续到期那条起算（`WorldBookEffect.cooldownFrom`）；延迟 `turn < delay`，且最先判断；状态版本升到 3。② **深度按消息计**：深度 n 插在最后 n 条消息之前。③ **同一深度 assistant → user → system 各一条**，不同深度深的在前（按 ST chat completion `populationInjectionPrompts` 推断）。④ **user 角色原样插入**（不再包 `<system>`）；**system 角色**在 OpenAI 兼容协议下原样发 system 消息，Anthropic / Gemini 降级为 user + `<system>` 包裹；深度 0 的 assistant 按 system 处理，避免末尾助手预填。⑤ **装饰器** `@@activate` / `@@dont_activate`（含 `@@@` 后备写法），注入与递归都用去掉装饰器行的内容。**已知差异**：「继续生成」沿用该用户消息的序号（ST 会多算一条正在续写的助手消息）；多模型组合（思考 + 生成）路径按降级方式发 system |
 | P4 外部概念 | ✅ 完成（除作者注释 / 示例消息） | ① **生成类型**：发送 / 重新发送 / 多模型 = `normal`，重新生成 = `regenerate`，继续 = `continue`；本应用不会产生 `impersonate` / `quiet` / `swipe`。② **角色筛选**：角色 = 当前助手，名字筛选匹配助手名或 id（不区分大小写），标签筛选匹配助手标签（助手没有标签时跳过，同 ST），支持排除模式；编辑页新增「角色筛选」。③ **额外匹配源**：角色描述 = 助手系统提示词，角色性格 = 助手简介，场景 = 话题提示词；人设 / 角色备注 / 作者备注本应用没有对应内容，为空。④ **Outlet**：系统提示词里的 `{{outlet::名字}}` 替换成同名 Outlet 条目内容（名字不区分大小写，没有对应条目替换为空）。⑤ **作者注释、示例消息**：本应用没有这两个概念，仍只保存不注入。新增 `world_book_scan_context.dart`。**仍「暂不生效」的**：作者注释 / 示例消息位置、向量匹配、自动化 ID、人设 / 角色备注 / 作者备注匹配源、只限定代写 / 后台生成的条目 |
-| 设置持久化与界面 | ✅ 完成 | `WorldBookSettingsController`（KV 键 `worldBookSettings`，JSON 键名沿用 ST `world_info_*`）；发送时 `readWorldBookSettings` 直接读存储；世界书页右上角「全局设置」入口（`world_book_settings_page.dart`）：扫描深度、包含名字、区分大小写、全词匹配、递归与最大扫描次数、最少激活数与深度上限（两者互斥）、预算上限与上下文百分比、组评分、超出预算提示（暂不生效）；条目编辑页的「跟随全局」提示读真实设置 |
+| 设置持久化与界面 | ✅ 完成 | `WorldBookSettingsController`（KV 键 `worldBookSettings`，JSON 键名沿用 ST `world_info_*`）；发送时 `readWorldBookSettings` 直接读存储；世界书页右上角「全局设置」入口（`world_book_settings_page.dart`）：扫描深度、包含名字、区分大小写、全词匹配、递归与最大扫描次数、最少激活数与深度上限（两者互斥）、预算上限与上下文百分比、组评分；超出预算的条目不弹提示，列在回复的「本轮注入」块里；条目编辑页的「跟随全局」提示读真实设置 |
 
 「暂未生效」的判定集中在 `worldBookPendingFeatures`（world_book_import.dart），每完成一项就从里面删掉对应规则。
 
@@ -155,7 +155,7 @@ ST 一直在迭代，下面的结论对应获取当天的 release 分支。真�
 
 ### 1.5 角色卡 V2 字段映射（`originalWIDataKeyMap` / `convertCharacterBook`）
 
-角色卡里的字段改名后放在 `extensions` 下，例如 `order ↔ insertion_order`、`key ↔ keys`、`keysecondary ↔ secondary_keys`、`disable ↔ !enabled`、`position ↔ extensions.position`（顶层 `position` 只有 `before_char` / `after_char` 两个值）、`depth ↔ extensions.depth`、`group ↔ extensions.group`、`sticky ↔ extensions.sticky` 等。导入角色卡内嵌世界书时要按这张表转换。
+角色卡里的字段改名后放在 `extensions` 下，例如 `order ↔ insertion_order`、`key ↔ keys`、`keysecondary ↔ secondary_keys`、`disable ↔ !enabled`、`position ↔ extensions.position`（顶层 `position` 只有 `before_char` / `after_char` 两个值）、`depth ↔ extensions.depth`、`group ↔ extensions.group`、`sticky ↔ extensions.sticky` 等。导入角色卡内嵌世界书时要按这张表转换（已实现：`world_book_character_book.dart`）。
 
 ST 还能导入 Agnai、RisuAI、NovelAI 的世界书，各有一个转换函数，字段都映射到上面这一套。
 

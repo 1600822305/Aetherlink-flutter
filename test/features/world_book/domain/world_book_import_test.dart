@@ -218,6 +218,95 @@ void main() {
     });
   });
 
+  group('角色卡世界书（V2 / V3）', () {
+    final entries = [
+      {
+        'keys': ['dragon'],
+        'secondary_keys': ['wing'],
+        'name': 'Dragon',
+        'content': 'D',
+        'enabled': true,
+        'insertion_order': 10,
+        'selective': true,
+        'use_regex': true,
+        'extensions': {
+          'position': 4,
+          'depth': 2,
+          'role': 1,
+          'selectiveLogic': 3,
+          'probability': 50,
+          'sticky': 6,
+          'exclude_recursion': true,
+          'display_index': 5,
+          'custom': 'x',
+        },
+      },
+      {
+        'id': 7,
+        'keys': <String>[],
+        'content': 'C',
+        'constant': true,
+        'enabled': false,
+        'insertion_order': 20,
+        'position': 'before_char',
+      },
+    ];
+
+    test('字段映射到 ST 结构', () {
+      final book = parse({'entries': entries}).book;
+      expect(book.entries.map((e) => e.id), ['7', '0']);
+      final constant = book.entries.first;
+      expect(constant.constant, isTrue);
+      expect(constant.enabled, isFalse);
+      expect(constant.order, 20);
+      expect(constant.position, WorldBookInjectionPosition.beforeSystemPrompt);
+      final dragon = book.entries.last;
+      expect(dragon.name, 'Dragon');
+      expect(dragon.keywords, ['dragon']);
+      expect(dragon.secondaryKeywords, ['wing']);
+      expect(dragon.selective, isTrue);
+      expect(dragon.secondaryLogic, WorldBookSecondaryLogic.andAll);
+      expect(dragon.position, WorldBookInjectionPosition.atDepth);
+      expect(dragon.depth, 2);
+      expect(dragon.role, WorldBookInjectionRole.user);
+      expect(dragon.probability, 50);
+      expect(dragon.sticky, 6);
+      expect(dragon.excludeRecursion, isTrue);
+      expect(dragon.extra['extensions'], containsPair('custom', 'x'));
+    });
+
+    test('完整角色卡取内嵌世界书，没有书名时用角色名', () {
+      final book = parse({
+        'spec': 'chara_card_v2',
+        'data': {
+          'name': 'Alice',
+          'character_book': {'entries': entries},
+        },
+      }).book;
+      expect(book.name, 'Alice');
+      expect(book.entries, hasLength(2));
+    });
+
+    test('V3 独立世界书文件', () {
+      final book = parse({
+        'spec': 'lorebook_v3',
+        'data': {'name': 'Lore', 'entries': entries},
+      }).book;
+      expect(book.name, 'Lore');
+      expect(book.entries.last.keywords, ['dragon']);
+    });
+
+    test('没有世界书的角色卡返回 null', () {
+      expect(
+        parseWorldBookImport({
+          'spec': 'chara_card_v2',
+          'data': {'name': 'Alice'},
+        }, fileName: 'x'),
+        isNull,
+      );
+    });
+  });
+
   group('kelivo / RikkaHub 旧格式', () {
     test('字段映射到 ST 结构', () {
       final book = parse({
