@@ -89,7 +89,8 @@ const _book = WorldBook(
       name: 'Dragon',
       content: 'DRAGON-LORE for {model_name}',
       keywords: ['dragon'],
-      scanDepth: 1,
+      // 深度按消息计：续写时最近一条是没写完的回复，2 才扫得到用户那句。
+      scanDepth: 2,
       sticky: 5,
       position: WorldBookInjectionPosition.beforeSystemPrompt,
     ),
