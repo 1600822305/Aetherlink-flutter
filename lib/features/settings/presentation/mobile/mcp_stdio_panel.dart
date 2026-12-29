@@ -121,7 +121,12 @@ class McpStdioTab extends ConsumerWidget {
 Future<void> openAddStdioServer(BuildContext context, WidgetRef ref) async {
   final draft = await showMcpServerEditPage(context, stdioOnly: true);
   if (draft == null) return;
-  await ref.read(mcpServersProvider.notifier).add(draft);
+  try {
+    await ref.read(mcpServersProvider.notifier).add(draft);
+  } on Object catch (error) {
+    if (context.mounted) AppToast.info(context, '添加失败：$error');
+    return;
+  }
   if (context.mounted) AppToast.info(context, '服务器添加成功');
 }
 
@@ -386,7 +391,12 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
       stdioOnly: true,
     );
     if (updated == null) return;
-    await ref.read(mcpServersProvider.notifier).edit(updated);
+    try {
+      await ref.read(mcpServersProvider.notifier).edit(updated);
+    } on Object catch (error) {
+      if (context.mounted) AppToast.info(context, '保存失败：$error');
+      return;
+    }
     if (context.mounted) AppToast.info(context, '已保存');
   }
 }

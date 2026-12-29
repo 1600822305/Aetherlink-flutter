@@ -76,6 +76,7 @@ import 'package:aetherlink_flutter/shared/mcp_tools/knowledge/knowledge_tools.da
 import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/mcp_bridge_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/pptx/pptx_tools.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_approval.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/skill_manage_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/tool_auth_policy.dart';
@@ -1529,6 +1530,7 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
               fileReads: fileReads,
               isCanceled: () => interrupted.isCompleted,
               invocation: call.invocation,
+              mcpApprovalSnapshot: _catalog.approvalSnapshots.remove(call.id),
               onOutput: route is TerminalToolRoute
                   ? (chunk) {
                       _liveOutput
@@ -2046,6 +2048,12 @@ class _PolicyApprovalGate implements ApprovalGate {
     final registry = _refOf().read(agentApprovalRegistryProvider.notifier);
     final route = _catalog.routes[call.name];
     final args = _decodeArgs(call.argsJson);
+    // 审批前生成目标快照：执行器据此复核，审批等待期间配置被改过就报
+    // CONFIG_CONFLICT，而不是静默按最新配置执行。
+    if (call.name == kMcpManageToolName) {
+      final snapshot = await captureMcpApprovalSnapshot(_refOf(), args);
+      if (snapshot != null) _catalog.approvalSnapshots[call.id] = snapshot;
+    }
     final command = route is TerminalToolRoute
         ? terminalCommandText(call.name, args)
         : null;

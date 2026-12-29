@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:aetherlink_flutter/app/di/app_settings_access.dart';
@@ -39,6 +40,21 @@ McpServer _server(String id, String name, {bool isActive = false}) => McpServer(
   isActive: isActive,
   baseUrl: 'https://example.com/mcp',
 );
+
+/// 对账可控的连接池：用来验证慢对账不阻塞后续配置写入。
+class _SlowManager extends McpConnectionManager {
+  _SlowManager() : super(connectors: const []);
+
+  final gate = Completer<void>();
+  int reconciles = 0;
+
+  @override
+  Future<void> reconcile(List<McpServer> servers) async {
+    reconciles++;
+    // 第一次是 build() 的基线；之后的提交对账全部挂起。
+    if (reconciles > 1) await gate.future;
+  }
+}
 
 void main() {
   late _FakeKvStore store;
@@ -147,5 +163,43 @@ void main() {
     expect(stored().single.isActive, isTrue);
     await notifier().remove('mcp_1');
     expect(stored(), isEmpty);
+  });
+
+  test('设置页入口同样走统一校验', () async {
+    await container.read(mcpServersProvider.future);
+    await expectLater(
+      notifier().add(
+        _server('mcp_bad', 'bad').copyWith(baseUrl: 'ftp://example.com'),
+      ),
+      throwsA(isA<McpConfigInvalidException>()),
+    );
+    expect(stored(), isEmpty);
+  });
+
+  test('慢对账不阻塞后续配置写入', () async {
+    final manager = _SlowManager();
+    final slow = ProviderContainer(
+      overrides: [
+        appSettingsStoreProvider.overrideWithValue(store),
+        mcpConnectionManagerProvider.overrideWithValue(manager),
+      ],
+    );
+    addTearDown(slow.dispose);
+    await slow.read(mcpServersProvider.future);
+
+    final first = slow
+        .read(mcpServersProvider.notifier)
+        .add(_server('mcp_1', 'a'));
+    await Future<void>.delayed(Duration.zero);
+    final second = slow
+        .read(mcpServersProvider.notifier)
+        .add(_server('mcp_2', 'b'));
+    await Future<void>.delayed(Duration.zero);
+
+    // 第一个提交的对账还挂起，第二个提交的配置已经写入。
+    expect(stored().map((s) => s.name).toSet(), {'a', 'b'});
+
+    manager.gate.complete();
+    await Future.wait([first, second]);
   });
 }

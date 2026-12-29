@@ -218,17 +218,31 @@ Map<String, Object?> mcpConfigViewOf(McpServer server) => {
   final urlChanged = !_sameValue(current['url'], next['url']);
   final commandChanged = !_sameValue(current['command'], next['command']);
   final argsChanged = !_sameValue(current['args'], next['args']);
-  if (urlChanged && !patch.containsKey('headers') && next['headers'] != null) {
-    next['headers'] = null;
-    credentialsDropped = true;
+  // 目标变更时旧凭据整体不带入：patch 显式给出的 headers / env 视为新目标的
+  // 全量凭据，不再与旧键合并——否则换了 URL 后旧 token 会被发给新目标。
+  if (urlChanged) {
+    final scoped = targetScopedSecret(patch['headers']);
+    if (scoped == null && current['headers'] != null) credentialsDropped = true;
+    next['headers'] = scoped;
   }
-  if ((commandChanged || argsChanged) &&
-      !patch.containsKey('env') &&
-      next['env'] != null) {
-    next['env'] = null;
-    credentialsDropped = true;
+  if (commandChanged || argsChanged) {
+    final scoped = targetScopedSecret(patch['env']);
+    if (scoped == null && current['env'] != null) credentialsDropped = true;
+    next['env'] = scoped;
   }
   return (config: next, credentialsDropped: credentialsDropped);
+}
+
+/// 目标变更时 patch 提供的凭据：只取显式给出的键（`null` 值视为不提供），
+/// 不与旧值合并。非 Map 原样返回，交给校验层报错。
+Object? targetScopedSecret(Object? provided) {
+  if (provided == null) return null;
+  if (provided is! Map) return provided;
+  final out = <String, Object?>{};
+  for (final entry in provided.entries) {
+    if (entry.value != null) out[entry.key.toString()] = entry.value;
+  }
+  return out.isEmpty ? null : out;
 }
 
 /// 运行环境是否变化（`update` 换工作区等同于换执行目标）。

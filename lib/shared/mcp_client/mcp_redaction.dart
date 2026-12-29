@@ -117,6 +117,68 @@ Map<String, Object?> redactMcpArguments(Map<String, Object?> args) => {
         : _redactAny(entry.value),
 };
 
+/// 工具参数 JSON 的安全视图（落库 / 重放 / 展示共用）。
+///
+/// 完整 JSON 按键脱敏；未闭合的流式片段按工具区分：
+///   * MCP 管理/发现类工具（[kPlaceholderStreamingTools]）的未闭合片段只给占位符，
+///     因为分片里的 headers / env 无法可靠判定；
+///   * 其余工具保留结构与安全字段（path / content / command / result），只隐藏
+///     敏感键的值与文本里的凭据模式，实时预览不退化。
+String safeToolArgsText(String raw, {String? toolName}) {
+  if (raw.isEmpty) return raw;
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is Map) {
+      return jsonEncode(
+        redactMcpArguments(decoded.map((k, v) => MapEntry(k.toString(), v))),
+      );
+    }
+  } on FormatException {
+    // 未闭合片段：走下面的分支。
+  }
+  if (toolName != null && kPlaceholderStreamingTools.contains(toolName)) {
+    return kStreamingArgsPlaceholder;
+  }
+  return redactMcpPartialJson(raw);
+}
+
+/// 未闭合片段里一律给占位符的工具：参数含服务器配置与凭据，分片不可靠。
+const Set<String> kPlaceholderStreamingTools = {
+  'manage_mcp',
+  'mcp_bridge',
+  'load_mcp_tools',
+};
+
+/// 未闭合参数片段的占位内容。字段名不与真实参数同名，UI 不会当成已定稿。
+const String kStreamingArgsPlaceholder = '{"__streaming__":true}';
+
+/// 未闭合 JSON 片段的脱敏：敏感键的值整体隐藏，其余文本做凭据模式脱敏。
+///
+/// 键、括号与数组结构保持不变，UI 的流式预览（`path` / `content` /
+/// `command` / `result`）仍能按字段取值。
+String redactMcpPartialJson(String raw) {
+  final masked = raw.replaceAllMapped(_partialField, (m) {
+    // 值为对象/数组时不替换（保留结构），其内部敏感键由后续扫描继续隐藏。
+    final value = m.group(3);
+    if (value == null) return m.group(0)!;
+    final key = _unquote(m.group(1)!);
+    if (!isSensitiveMcpKey(key)) return m.group(0)!;
+    return '${m.group(1)}${m.group(2)}"$kMcpRedacted"';
+  });
+  return redactMcpText(masked);
+}
+
+final RegExp _partialField = RegExp(
+  r'("(?:[^"\\]|\\.)*")(\s*:\s*)'
+  r'("(?:[^"\\]|\\.)*"?|[^,}\]\s{][^,}\]]*)?',
+);
+
+String _unquote(String raw) {
+  if (raw.length < 2) return raw;
+  final inner = raw.substring(1, raw.length - 1);
+  return inner.replaceAll(r'\"', '"').replaceAll(r'\\', r'\');
+}
+
 /// 工具参数 JSON 的安全视图（落库 / 重放 / 展示用）。
 ///
 /// 可解析时按键脱敏；无法解析（流式半截）时只做文本脱敏，调用方需要更严格

@@ -131,23 +131,29 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     final base = _server;
     if (base == null) return;
     final argsText = _args.text.trim();
+    final isStdio = _type == McpServerType.stdio;
     final updated = base.copyWith(
       name: _name.text.trim(),
       type: _type,
       isActive: _isActive,
-      baseUrl: _isHttp ? _baseUrl.text.trim() : base.baseUrl,
-      command: _type == McpServerType.stdio
-          ? _command.text.trim()
-          : base.command,
-      args: _type == McpServerType.stdio
+      // 切换类型时清掉另一侧的传输字段：统一校验拒绝 command 与 url 并存。
+      baseUrl: _isHttp ? _baseUrl.text.trim() : null,
+      command: isStdio ? _command.text.trim() : null,
+      args: isStdio
           ? (argsText.isEmpty ? <String>[] : splitCommandLine(argsText))
-          : base.args,
+          : null,
       description: _description.text.trim(),
       timeout: int.tryParse(_timeout.text.trim()) ?? 60,
       headers: _mapFrom(_headers),
       env: _mapFrom(_env),
     );
-    await ref.read(mcpServersProvider.notifier).edit(updated);
+    try {
+      await ref.read(mcpServersProvider.notifier).edit(updated);
+    } on Object catch (error) {
+      if (!mounted) return;
+      _toast('保存失败：$error');
+      return;
+    }
     if (!mounted) return;
     setState(() => _server = updated);
     _toast('保存成功');

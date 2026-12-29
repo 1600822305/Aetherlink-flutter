@@ -47,6 +47,28 @@ bool toolNeedsConfirmation(
           _bridgeCallNeedsConfirmation(args, workspaces: workspaces));
 }
 
+/// 免确认授权的隔离键：直接调用按工具名；Bridge 按内层服务器 + 工具 + action；
+/// `manage_mcp` 按 action 细分。授权必须绑定真实目标，不能只按外层工具名放行。
+String approvalGraceKey(
+  ToolRoute route,
+  String toolName,
+  Map<String, Object?> args,
+) {
+  if (route is BridgeToolRoute) {
+    final target = parseMcpBridgeArgs(args);
+    if (target == null) return toolName;
+    if (target.isCall) {
+      return '$toolName::${target.serverName ?? ''}::${target.toolName ?? ''}';
+    }
+    return '$toolName::${target.action}';
+  }
+  if (toolName == kMcpManageToolName) {
+    final action = (args['action'] as String?)?.trim().toLowerCase() ?? '';
+    return '$toolName::$action';
+  }
+  return toolName;
+}
+
 /// Bridge 内层调用按真实目标判定，与直接调用保持一致：内层写操作（如
 /// `manage_mcp add`）不能因为外层是 `mcp_bridge` 就绕过审批。
 bool _bridgeCallNeedsConfirmation(

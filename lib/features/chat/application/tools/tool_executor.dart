@@ -28,6 +28,7 @@ import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/read/file_read_d
 import 'package:aetherlink_flutter/shared/mcp_tools/knowledge/knowledge_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/pptx/pptx_tools.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_approval.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/settings_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/skill_read_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/terminal/terminal_tools.dart';
@@ -74,10 +75,16 @@ class ChatToolExecutor {
     ToolInvocation? invocation,
     FileReadDelivery? fileReads,
     void Function(String chunk)? onOutput,
+    McpApprovalSnapshot? mcpApprovalSnapshot,
   }) async {
     switch (route) {
       case SettingsToolRoute():
-        return await runSettingsTool(_ref, route.toolName, args);
+        return await runSettingsTool(
+          _ref,
+          route.toolName,
+          args,
+          mcpApprovalSnapshot: mcpApprovalSnapshot,
+        );
       case FileEditorToolRoute():
         return await runFileEditorTool(
           _ref,

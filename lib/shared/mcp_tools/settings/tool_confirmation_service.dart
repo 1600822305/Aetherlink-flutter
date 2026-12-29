@@ -18,18 +18,25 @@ class ToolConfirmationRequest {
     required this.toolName,
     required this.summary,
     required this.args,
+    this.graceKey,
   });
 
   /// Matches the tool block's `toolId` so the UI can associate them.
   final String id;
 
   /// The conversation (topic) this request belongs to. A granted 免确认
-  /// window is keyed by this + [toolName] so it never leaks into other
-  /// conversations or other tools.
+  /// window is keyed by this + [effectiveGraceKey] so it never leaks into
+  /// other conversations or other targets.
   final String conversationId;
   final String toolName;
   final String summary;
   final Map<String, Object?> args;
+
+  /// 免确认授权的隔离键：默认按工具名；Bridge 与 manage_mcp 按真实目标
+  /// （服务器 / 工具 / action）细分，避免外层工具名放行内层其它操作。
+  final String? graceKey;
+
+  String get effectiveGraceKey => graceKey ?? toolName;
 }
 
 /// Manages pending tool-confirmation requests.
@@ -96,7 +103,7 @@ class ToolConfirmationNotifier
   }) {
     final req = state[requestId];
     if (approved && grace == ConfirmationGrace.fiveMinutes && req != null) {
-      _grace[_graceKey(req.conversationId, req.toolName)] =
+      _grace[_graceKey(req.conversationId, req.effectiveGraceKey)] =
           DateTime.now().add(const Duration(minutes: 5));
     }
     final completer = _completers[requestId];

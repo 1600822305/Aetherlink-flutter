@@ -36,6 +36,8 @@ import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/model_provider.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/mcp_prompt.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_approval.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/running_commands_service.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/tool_auth_policy.dart'
     show toolAuthPolicyProvider;
@@ -859,6 +861,13 @@ class TurnStreamBinder {
                   workspaces: turnWorkspaces,
                 );
 
+            // 审批前生成目标快照：执行时用它复核，审批等待期间配置被改过就
+            // 报 CONFIG_CONFLICT，而不是静默按最新配置执行。
+            final approvalSnapshot =
+                needsConfirm && call.name == kMcpManageToolName
+                ? await captureMcpApprovalSnapshot(_ref, args)
+                : null;
+
             // `terminal_execute` can be aborted mid-flight:
             // register a cancel signal
             // (keyed by this block) before running so the block's 中断 button
@@ -887,6 +896,7 @@ class TurnStreamBinder {
                   args,
                   cancelSignal: cancelToken.whenCancelled,
                   isCanceled: () => cancelToken.isCancelled,
+                  mcpApprovalSnapshot: approvalSnapshot,
                 );
               } else {
                 final running = _ref.read(runningCommandsProvider.notifier);
@@ -904,6 +914,7 @@ class TurnStreamBinder {
                     args,
                     cancelSignal: cancelSignal,
                     onOutput: (chunk) => liveOutput.append(blockId, chunk),
+                    mcpApprovalSnapshot: approvalSnapshot,
                   );
                 } finally {
                   running.finish(blockId);
@@ -941,11 +952,11 @@ class TurnStreamBinder {
             McpToolResult result;
             if (needsConfirm) {
               final confirm = _ref.read(toolConfirmationProvider.notifier);
-              // A 免确认 window opened earlier for this same tool lets it run
-              // without prompting again (per-tool, per-conversation)。高危
-              // 终端命令不受免确认窗口覆盖，必须逐条审批。
+              // 免确认窗口按真实目标隔离：Bridge 内层服务器/工具与 manage_mcp
+              // 的 action 各自记账，外层工具名不能放行内层其它操作。
+              final graceKey = approvalGraceKey(route, call.name, args);
               final graceUsable =
-                  confirm.isGraceActive(turnTopicId, call.name) &&
+                  confirm.isGraceActive(turnTopicId, graceKey) &&
                   !(route is TerminalToolRoute &&
                       terminalCommandIsHighRisk(call.name, args));
               if (!graceUsable) {
@@ -966,6 +977,7 @@ class TurnStreamBinder {
                         toolName: call.name,
                         summary: toolConfirmSummary(call.name, safeArgs),
                         args: safeArgs,
+                        graceKey: graceKey,
                       ),
                     ),
                   );
@@ -1084,7 +1096,10 @@ class TurnStreamBinder {
                     LlmToolCall(
                       id: call.id,
                       name: call.name,
-                      arguments: redactMcpArgumentsJson(call.arguments),
+                      arguments: safeToolArgsText(
+                        call.arguments,
+                        toolName: call.name,
+                      ),
                     ),
                 ],
               ),

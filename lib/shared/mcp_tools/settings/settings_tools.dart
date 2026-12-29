@@ -8,6 +8,7 @@ import 'package:aetherlink_flutter/features/models/domain/current_model.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/model_provider.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_approval.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/skill_manage_tool.dart';
 
@@ -135,8 +136,9 @@ SettingsToolPermission inferSettingsPermission(String toolName) {
 Future<McpToolResult> runSettingsTool(
   Ref ref,
   String toolName,
-  Map<String, Object?> args,
-) async {
+  Map<String, Object?> args, {
+  McpApprovalSnapshot? mcpApprovalSnapshot,
+}) async {
   switch (toolName) {
     case 'list_providers':
       return _listProviders(ref);
@@ -163,7 +165,7 @@ Future<McpToolResult> runSettingsTool(
     case 'delete_model':
       return _deleteModel(ref, args);
     case kMcpManageToolName:
-      return runMcpManageTool(ref, args);
+      return runMcpManageTool(ref, args, approvalSnapshot: mcpApprovalSnapshot);
     case kSkillManageToolName:
       return runSkillManageTool(ref, args);
     default:

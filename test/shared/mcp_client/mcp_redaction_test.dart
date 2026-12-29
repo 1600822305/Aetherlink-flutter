@@ -74,6 +74,43 @@ void main() {
     });
   });
 
+  group('流式参数策略', () {
+    test('普通工具未闭合片段保留安全字段', () {
+      final out = safeToolArgsText(
+        '{"path":"/root/a.txt","content":"hello',
+        toolName: 'write',
+      );
+      expect(out, contains('/root/a.txt'));
+      expect(out, contains('hello'));
+    });
+
+    test('普通工具未闭合片段隐藏敏感键的值', () {
+      final out = safeToolArgsText(
+        '{"command":"npx","env":{"TOKEN":"abc',
+        toolName: 'terminal_execute',
+      );
+      expect(out, contains('npx'));
+      expect(out, isNot(contains('abc')));
+    });
+
+    test('MCP 管理类工具未闭合片段只给占位符', () {
+      final out = safeToolArgsText(
+        '{"action":"add","config":{"headers":{"A":"b',
+        toolName: 'manage_mcp',
+      );
+      expect(out, kStreamingArgsPlaceholder);
+    });
+
+    test('完整 JSON 一律按键脱敏（不论工具）', () {
+      final out = safeToolArgsText(
+        '{"headers":{"Authorization":"Bearer x"},"path":"/root"}',
+        toolName: 'manage_mcp',
+      );
+      expect(out, isNot(contains('Bearer x')));
+      expect(out, contains('/root'));
+    });
+  });
+
   group('参数 JSON 安全视图', () {
     test('完整 JSON 按键脱敏', () {
       final out = redactMcpArgumentsJson(

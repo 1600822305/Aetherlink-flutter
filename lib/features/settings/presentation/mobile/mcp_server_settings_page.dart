@@ -238,7 +238,12 @@ Future<void> _openAddBuiltinPicker(
 Future<void> _openAddServer(BuildContext context, WidgetRef ref) async {
   final draft = await showMcpServerEditPage(context);
   if (draft == null) return;
-  await ref.read(mcpServersProvider.notifier).add(draft);
+  try {
+    await ref.read(mcpServersProvider.notifier).add(draft);
+  } on Object catch (error) {
+    if (context.mounted) _toast(context, '添加失败：$error');
+    return;
+  }
   if (context.mounted) _toast(context, '服务器添加成功');
 }
 
@@ -368,8 +373,7 @@ class _ExternalTab extends ConsumerWidget {
     final external = servers
         .where(
           (s) =>
-              !isBuiltinMcpServerName(s.name) &&
-              s.type != McpServerType.stdio,
+              !isBuiltinMcpServerName(s.name) && s.type != McpServerType.stdio,
         )
         .toList();
 
@@ -726,8 +730,9 @@ class _AddedBuiltinRow extends ConsumerWidget {
           ? const EdgeInsets.fromLTRB(14, 8, 10, 8)
           : const EdgeInsets.fromLTRB(16, 12, 12, 12),
       child: Row(
-        crossAxisAlignment:
-            compact ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+        crossAxisAlignment: compact
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
         children: [
           Expanded(
             child: InkWell(
@@ -739,8 +744,9 @@ class _AddedBuiltinRow extends ConsumerWidget {
                 }
               },
               child: Row(
-                crossAxisAlignment:
-                    compact ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+                crossAxisAlignment: compact
+                    ? CrossAxisAlignment.center
+                    : CrossAxisAlignment.start,
                 children: [
                   Container(
                     width: avatar,

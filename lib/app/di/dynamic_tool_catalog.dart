@@ -7,6 +7,7 @@ import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/skill.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_approval.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/skill_read_tool.dart';
 
 /// 技能 → 延迟工具组绑定：read_skill 成功读取该技能后，下一轮请求
@@ -70,6 +71,10 @@ class AgentRunCatalog {
 
   DynamicToolCatalog _current;
   final Future<DynamicToolCatalog> Function(AgentSessionMode mode) _forMode;
+
+  /// 审批前生成的目标快照：callId → 快照。审批门挂起前写入，执行器执行时
+  /// 读取并移除，执行前据此复核目标（管理工具重构方案 §6.1）。
+  final Map<String, McpApprovalSnapshot> approvalSnapshots = {};
 
   DynamicToolCatalog get current => _current;
 

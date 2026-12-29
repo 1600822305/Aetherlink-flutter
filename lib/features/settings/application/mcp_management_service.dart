@@ -156,13 +156,13 @@ class McpManagementService {
     final merged = mergeMcpConfigView(mcpConfigViewOf(current), patch);
     var config = merged.config;
     var credentialsDropped = merged.credentialsDropped;
-    // 换执行环境等同于换目标：旧 env 不应自动发给新主机。
+    // 换执行环境等同于换目标：旧 env 不应自动发给新主机，patch 给出的 env
+    // 视为新环境的全量凭据，不与旧键合并。
     final nextWorkspaceId = applyWorkspace ? workspaceId : current.workspaceId;
-    if (mcpRunEnvironmentChanged(current, nextWorkspaceId) &&
-        !patch.containsKey('env') &&
-        config['env'] != null) {
-      config = Map<String, Object?>.of(config)..['env'] = null;
-      credentialsDropped = true;
+    if (mcpRunEnvironmentChanged(current, nextWorkspaceId)) {
+      final scoped = targetScopedSecret(patch['env']);
+      if (scoped == null && config['env'] != null) credentialsDropped = true;
+      config = Map<String, Object?>.of(config)..['env'] = scoped;
     }
 
     final validation = validateMcpServerConfig(

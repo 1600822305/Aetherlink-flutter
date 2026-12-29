@@ -6,6 +6,7 @@ import 'package:aetherlink_flutter/app/di/app_settings_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/core/utils/id_generator.dart';
 import 'package:aetherlink_flutter/features/settings/domain/mcp_config_validator.dart';
+import 'package:aetherlink_flutter/shared/config/builtin_mcp_servers.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 
 part 'mcp_servers_controller.g.dart';
@@ -39,6 +40,16 @@ class McpNameConflictException implements Exception {
   String toString() => message;
 }
 
+/// 配置未通过统一校验（设置页表单、JSON 导入与管理工具共用同一套规则）。
+class McpConfigInvalidException implements Exception {
+  const McpConfigInvalidException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// The configured MCP servers, persisted through the app-level key/value store
 /// as a JSON list — the Phase A port of the web `MCPServerStore` + the
 /// configuration slice of `MCPService` (add / update / remove / toggle / import
@@ -60,6 +71,10 @@ class McpServers extends _$McpServers {
 
   /// 串行化短时的读-改-写：并发新增不同服务器都要保留，不能后写覆盖先写。
   Future<void> _queue = Future<void>.value();
+
+  /// 对账与启动的独立串行链：按提交顺序交付配置快照，但不在写入队列里，
+  /// 慢连接或进程启动不会拖住后续配置写入。
+  Future<void> _reconcileQueue = Future<void>.value();
 
   Future<List<McpServer>> _readPersisted() async {
     final raw = await ref
@@ -96,29 +111,59 @@ class McpServers extends _$McpServers {
           .saveSetting(kMcpServersSettingKey, _encode(next));
       // 提交成功后才发布状态：事务失败时界面不能显示成功。
       state = AsyncData<List<McpServer>>(next);
-      // 配置变更到连接变更的唯一出口：删除 / 停用 / 改配置后的关闭与重启都由
-      // 连接池对账完成，上面的增删改方法不直接碰连接。
-      await ref.read(mcpConnectionManagerProvider).reconcile(next);
-      for (final id in startIds) {
-        await ref.read(mcpConnectionManagerProvider).ensureStarted(id);
-      }
       return next;
     });
     _queue = run.then<void>((_) {}, onError: (_) {});
-    return run;
+
+    // 连接生命周期在写入队列之外按提交顺序串行：配置变更到连接变更的唯一
+    // 出口仍是 reconcile，但慢服务器不会阻塞其它配置操作。
+    return run.then((next) {
+      final settled = _reconcileQueue.then((_) async {
+        final manager = ref.read(mcpConnectionManagerProvider);
+        await manager.reconcile(next);
+        for (final id in startIds) {
+          await manager.ensureStarted(id);
+        }
+      });
+      _reconcileQueue = settled.then<void>((_) {}, onError: (_) {});
+      return settled.then((_) => next);
+    });
   }
 
   /// Appends a freshly-built server and persists (port of `MCPService.addServer`).
   Future<void> add(McpServer server) async {
-    await commit((latest) => <McpServer>[...latest, server]);
+    final validated = _validated(server);
+    await commit((latest) => <McpServer>[...latest, validated]);
   }
 
   /// Replaces the server sharing [server.id] and persists (port of
   /// `MCPService.updateServer`). Named [edit] to avoid `AsyncNotifier.update`.
   Future<void> edit(McpServer server) async {
+    final validated = _validated(server);
     await commit(
-      (latest) => latest.map((s) => s.id == server.id ? server : s).toList(),
+      (latest) =>
+          latest.map((s) => s.id == validated.id ? validated : s).toList(),
     );
+  }
+
+  /// 外部服务器统一走 [validateMcpServerConfig]：设置页表单、导入与管理工具
+  /// 不再各写一套规则。内置/助手（inMemory 与 `@aether/*`）沿用原有宽松路径。
+  McpServer _validated(McpServer server) {
+    if (server.type == McpServerType.inMemory ||
+        isBuiltinMcpServerName(server.name)) {
+      return server;
+    }
+    final validation = validateMcpServerConfig(
+      id: server.id,
+      name: server.name,
+      config: mcpConfigViewOf(server),
+      base: server,
+      isActive: server.isActive,
+      workspaceId: server.workspaceId,
+    );
+    final ok = validation.server;
+    if (ok == null) throw McpConfigInvalidException(validation.summary);
+    return ok;
   }
 
   /// Removes the server with [id] and persists (port of `MCPService.removeServer`).

@@ -14,6 +14,7 @@ import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runti
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_approval.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_request.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_result.dart';
 
@@ -141,8 +142,9 @@ String _confirmDetail(Map<String, Object?> args) {
 
 Future<McpToolResult> runMcpManageTool(
   Ref ref,
-  Map<String, Object?> args,
-) async {
+  Map<String, Object?> args, {
+  McpApprovalSnapshot? approvalSnapshot,
+}) async {
   final parsed = McpManageRequest.parse(args);
   final request = parsed.request;
   if (request == null) return mcpManageError(parsed.error!);
@@ -172,11 +174,11 @@ Future<McpToolResult> runMcpManageTool(
       case McpManageActions.add:
         return await _add(ref, service, request);
       case McpManageActions.update:
-        return await _update(ref, service, request);
+        return await _update(ref, service, request, approvalSnapshot);
       case McpManageActions.toggle:
-        return await _toggle(ref, service, request);
+        return await _toggle(ref, service, request, approvalSnapshot);
       case McpManageActions.remove:
-        return await _remove(ref, service, request);
+        return await _remove(ref, service, request, approvalSnapshot);
     }
     return mcpManageError(
       McpManageError(
@@ -447,6 +449,7 @@ Future<McpToolResult> _update(
   Ref ref,
   McpManagementService service,
   McpManageRequest request,
+  McpApprovalSnapshot? approvalSnapshot,
 ) async {
   final servers = await service.listExternal();
   final located = McpManagementService.locate(
@@ -454,8 +457,13 @@ Future<McpToolResult> _update(
     id: request.id,
     name: request.name,
   );
-  final current = located.server;
-  if (current == null) return mcpManageError(located.error!);
+  // 审批快照优先：执行前用审批时看到的目标复核，配置在等待期间被改过或
+  // 目标已被删除时由 commit 报 CONFIG_CONFLICT，而不是静默按最新配置执行。
+  final approved = approvalSnapshot?.server;
+  if (approved == null && located.server == null) {
+    return mcpManageError(located.error!);
+  }
+  final current = approved ?? located.server!;
 
   final patch = request.config ?? const <String, Object?>{};
   if (patch.isEmpty && request.name == null && request.workspace == null) {
@@ -507,6 +515,7 @@ Future<McpToolResult> _toggle(
   Ref ref,
   McpManagementService service,
   McpManageRequest request,
+  McpApprovalSnapshot? approvalSnapshot,
 ) async {
   final enabled = request.enabled;
   if (enabled == null) {
@@ -524,8 +533,11 @@ Future<McpToolResult> _toggle(
     id: request.id,
     name: request.name,
   );
-  final current = located.server;
-  if (current == null) return mcpManageError(located.error!);
+  final approved = approvalSnapshot?.server;
+  if (approved == null && located.server == null) {
+    return mcpManageError(located.error!);
+  }
+  final current = approved ?? located.server!;
 
   final result = await service.setActive(current, isActive: enabled);
   final saved = result.server;
@@ -546,6 +558,7 @@ Future<McpToolResult> _remove(
   Ref ref,
   McpManagementService service,
   McpManageRequest request,
+  McpApprovalSnapshot? approvalSnapshot,
 ) async {
   final servers = await service.listExternal();
   final located = McpManagementService.locate(
@@ -553,8 +566,11 @@ Future<McpToolResult> _remove(
     id: request.id,
     name: request.name,
   );
-  final current = located.server;
-  if (current == null) return mcpManageError(located.error!);
+  final approved = approvalSnapshot?.server;
+  if (approved == null && located.server == null) {
+    return mcpManageError(located.error!);
+  }
+  final current = approved ?? located.server!;
 
   final result = await service.remove(current);
   final removed = result.server;

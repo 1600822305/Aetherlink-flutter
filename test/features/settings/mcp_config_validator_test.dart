@@ -156,13 +156,23 @@ void main() {
       expect(merged.config['headers'], isNull);
     });
 
-    test('目标变更但显式提供凭据时保留新凭据', () {
+    test('目标变更时 patch 的凭据视为新目标全量，不继承旧键', () {
       final merged = mergeMcpConfigView(current, {
         'url': 'https://b.example.com/mcp',
         'headers': {'A': '9'},
       });
       expect(merged.credentialsDropped, isFalse);
-      expect(merged.config['headers'], {'A': '9', 'B': '2'});
+      // 旧键 B 不能跟到新目标：否则旧凭据会被发给新的远程主机。
+      expect(merged.config['headers'], {'A': '9'});
+    });
+
+    test('目标变更时 null 值的凭据键视为不提供', () {
+      final merged = mergeMcpConfigView(current, {
+        'url': 'https://b.example.com/mcp',
+        'headers': {'A': null},
+      });
+      expect(merged.config['headers'], isNull);
+      expect(merged.credentialsDropped, isTrue);
     });
 
     test('baseUrl 别名归一到 url', () {

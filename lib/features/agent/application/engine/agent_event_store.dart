@@ -350,7 +350,7 @@ class DriftAgentEventStore implements AgentEventStore {
       toolName: call.name,
       argSummary: redactMcpText(call.argSummary),
       state: state,
-      argsDetail: redactMcpArgumentsJson(call.argsJson),
+      argsDetail: safeToolArgsText(call.argsJson, toolName: call.name),
     );
     await _dao.upsertEvents(taskId, [event]);
     return event;
@@ -384,7 +384,7 @@ class DriftAgentEventStore implements AgentEventStore {
       elapsed: elapsed ?? event.elapsed,
       argsDetail: argsDetail == null
           ? event.argsDetail
-          : redactMcpArgumentsJson(argsDetail),
+          : safeToolArgsText(argsDetail, toolName: event.toolName),
       resultDetail: resultDetail ?? event.resultDetail,
       resultOverflowPath: resultOverflowPath ?? event.resultOverflowPath,
       imagePath: imagePath ?? event.imagePath,

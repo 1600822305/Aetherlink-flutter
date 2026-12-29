@@ -1,6 +1,6 @@
 # MCP 管理工具重构与优化方案
 
-> **状态**　阶段 1 已实施并通过定向测试；阶段 2–5 待实施。现状基于 2026-12-29 的仓库版本 `ed339fad` 静态核对。下文的接口、错误码与验收清单描述计划交付的行为，未勾选的项目尚未验证。
+> **状态**　阶段 1 已实施（含代码复核后的补充修复）并通过定向测试；阶段 2–5 待实施。现状基于 2026-12-29 的仓库版本 `ed339fad` 静态核对。下文的接口、错误码与验收清单描述计划交付的行为，未勾选的项目尚未验证。
 
 ## 1. 交付目标与范围
 
@@ -462,8 +462,15 @@
 - 实施位置：请求/结果与脱敏在 `lib/shared/mcp_tools/settings/` 与 `lib/shared/mcp_client/mcp_redaction.dart`；配置解析与校验在 `lib/features/settings/domain/`；统一写入入口在 `mcp_servers_controller.dart`，管理用例在 `mcp_management_service.dart`（经 `lib/app/di/mcp_management_access.dart` 暴露给工具层）；审批判定在 `tool_confirmation.dart`、`tool_routes.dart`、`tool_executor.dart` 与 `agent_runtime_access.dart`；历史与流式参数安全视图在 `turn_stream_binder.dart`、`agent_tool_stream.dart`、`agent_event_store.dart`。内置技能版本升至 `1.5.0`。
 - 验证入口与结果：`flutter test test/shared/mcp_tools`、`test/shared/mcp_client`、`test/features/settings`、`test/features/chat/application/tools`、`test/features/agent` 全部通过。新增 `mcp_redaction_test.dart`、`mcp_config_validator_test.dart`、`mcp_servers_controller_test.dart` 覆盖脱敏、校验/合并与写入入口（一次保存、并发保留、同名唯一成功、审批后冲突、读取失败不写入）。
 - 行为变化：外部 MCP 工具与 Bridge 内层调用在智能体侧不再被通用只读判断提前放行，显式拒绝优先；非 auto 模式且无 allow 规则时需要审批。
+- 补充修复（代码复核后）：
+  - 流式参数按工具区分：MCP 管理类（`manage_mcp` / `mcp_bridge` / `load_mcp_tools`）未闭合片段给占位符；其余工具保留结构与安全字段（`path` / `content` / `command` / `result`），只隐藏敏感键的值与文本里的凭据模式，实时预览不再退化。展示、落库与重放统一走 `safeToolArgsText`。
+  - 审批目标快照：审批前捕获目标（`captureMcpApprovalSnapshot`），执行前据此复核；等待审批期间配置被改或目标被删时返回 `CONFIG_CONFLICT`，不再静默按最新配置执行。
+  - 凭据不继承：目标（url / command / args / workspace）变更时，patch 给出的 `headers` / `env` 视为新目标全量，不再与旧键合并。
+  - 免确认授权按真实目标隔离：Bridge 按内层服务器 + 工具 + action，`manage_mcp` 按 action。
+  - 设置页、JSON 导入与管理工具共用校验与写入入口：控制器的 `add` / `edit` 统一校验，设置页捕获失败并提示；详情页切换类型时清理另一侧的传输字段。
+  - `apply_patch` 的审批与预览继续使用原始参数；脱敏只替换值，不改变 JSON 结构。
+  - 写入队列与对账队列分离：慢连接或进程启动不再占用配置写入队列。
 - 未解决问题：
-  - 流式参数未闭合时改为占位符，智能体实时参数预览（终端命令、文件路径、完成结果）在参数生成期间不可用，参数流完后恢复。
   - `remove` 的跨档案关联清理与影响范围展示留阶段 2。
   - `add` / `update` 的 `nextAction` 暂为 `validate`，阶段 4 交付 `test` / `status` 后改为 `test`。
   - `test/architecture` 存在 6 条存量跨 feature 违规（`context_breakdown`、`media_generation_api`、`terminal_keep_alive`、`workspace_terminal_page`），本次未新增。
