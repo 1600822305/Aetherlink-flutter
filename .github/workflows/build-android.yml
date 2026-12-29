@@ -1,0 +1,57 @@
+name: Build Android
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/build-android.yml'
+      - '.github/actions/prepare-flutter/**'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Prepare Flutter
+        uses: ./.github/actions/prepare-flutter
+
+      - name: Build universal release APK
+        run: flutter build apk --release --no-pub
+
+      - name: Check APK signature and native libraries
+        working-directory: build/app/outputs/flutter-apk
+        run: |
+          apk=app-release.apk
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$apksigner" verify --verbose "$apk"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -tq "$apk" "lib/$abi/"{libapp,libflutter,libsqlite_vec,libaether_rg,libaether_pty,libproot}.so
+          done
+          sha256sum "$apk" > "$apk.sha256"
+          echo '通用 APK 使用临时调试签名，跨构建可能无法覆盖安装。' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Aetherlink-Android-universal-${{ github.sha }}
+          path: |
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/flutter-apk/app-release.apk.sha256
+          compression-level: 0
+          if-no-files-found: error
