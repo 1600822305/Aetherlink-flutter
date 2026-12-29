@@ -73,8 +73,10 @@ Map<String, Object?> decodeToolArgsJson(String argsJson) {
 /// 规则/hook 可用 `terminal_*` 这类通配整组）；外部 MCP 工具用
 /// `mcp:<server>/<tool>`（可用 `mcp:*` 整体管控）。审批门与 hooks 共用。
 String permissionOfToolRoute(ToolRoute route, String toolName) {
-  if (route is RemoteToolRoute) return 'mcp:${route.server.name}/$toolName';
-  if (route is StdioToolRoute) return 'mcp:${route.server.name}/$toolName';
+  if (route
+      case RemoteToolRoute(:final server) || StdioToolRoute(:final server)) {
+    return 'mcp:${server.name}/${route.toolName}';
+  }
   return toolName;
 }
 

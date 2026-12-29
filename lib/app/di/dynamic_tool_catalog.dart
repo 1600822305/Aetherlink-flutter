@@ -51,6 +51,23 @@ class DynamicToolCatalog {
   final Map<String, String> deferredMcpLabels;
   final List<McpServer> mcpServers = [];
   final Map<String, int> mcpVersions = {};
+  final Set<String> discoveredMcpIds = {};
+
+  List<String> mcpSummary() {
+    if (deferredMcpLabels.isEmpty) return const [];
+    return [
+      '外部 MCP 服务器（按 ID 调用 load_mcp_tools，完整清单用 manage_mcp tools）：',
+      for (final s in mcpServers) '- ${s.name} [${s.id}] ${_toolSummary(s.id)}',
+    ];
+  }
+
+  String _toolSummary(String id) {
+    if (!discoveredMcpIds.contains(id)) return '待发现，查 status';
+    final tools = deferred[mcpDeferredKey(id)]!;
+    if (tools.isEmpty) return '无可用工具';
+    final preview = tools.take(3).map((d) => d.name).join('、');
+    return '${tools.length} 个：$preview${tools.length > 3 ? '…' : ''}';
+  }
 
   /// 本轮发送给模型的定义：常驻 + 已激活延迟组（技能 id 或 mcp: key）。
   List<McpToolDefinition> definitionsFor(Set<String> activatedSkillIds) => [
@@ -114,7 +131,7 @@ Set<String> activatedSkillIdsFromEvents(
 }
 
 /// 从原始事件流扫描已装载的外部 MCP 延迟组（load_mcp_tools 成功事件）。
-/// 服务器定位复用 [matchMcpServerByName]（与执行侧同款宽松匹配），
+/// 旧事件仅恢复唯一的 ID 或完整名称，不能把历史子串交给新接入的服务器。
 /// 扫描约束与 [activatedSkillIdsFromEvents] 同：只认成功事件、
 /// 只扫原始事件而非压缩视图、重复装载幂等（集合语义）。
 Set<String> activatedMcpServerKeysFromEvents(
@@ -127,7 +144,7 @@ Set<String> activatedMcpServerKeysFromEvents(
     if (event.toolName != kLoadMcpToolsToolName) continue;
     if (event.state != AgentToolCallState.success) continue;
     final detail = event.resultDetail;
-    if (detail != null && detail.startsWith('{')) {
+    if (detail != null && detail.trimLeft().startsWith('{')) {
       try {
         final decoded = jsonDecode(detail);
         final id = decoded is Map ? decoded['serverId'] : null;
@@ -141,14 +158,39 @@ Set<String> activatedMcpServerKeysFromEvents(
     }
     final requested = _requestedServerName(event);
     if (requested == null) continue;
-    final server = matchMcpServerByName(servers, requested);
-    if (server == null || !server.isActive) continue;
+    final matches = servers.where(
+      (s) => s.id == requested || s.name == requested,
+    );
+    if (matches.length != 1 || !matches.single.isActive) continue;
+    final server = matches.single;
+    final generated = RegExp(
+      r'^mcp-([0-9a-z]+)-[0-9a-z]+$',
+    ).firstMatch(server.id);
+    final created = generated == null
+        ? null
+        : int.tryParse(generated[1]!, radix: 36);
+    final createdMs = created == null
+        ? (RegExp(r'^\d{13}$').hasMatch(server.id)
+              ? int.tryParse(server.id)
+              : null)
+        : created ~/ Duration.microsecondsPerMillisecond;
+    if (createdMs != null && createdMs > event.at.millisecondsSinceEpoch) {
+      continue;
+    }
     activated.add(mcpDeferredKey(server.id));
   }
   return activated;
 }
 
 String? _requestedServerName(ToolCallEvent event) {
+  // 优先采用旧执行结果中解析后的完整名称，成功结果固定以「已装载服务器「<名称>」…」开头。
+  final detail = event.resultDetail ?? event.resultSummary;
+  const prefix = '已装载服务器「';
+  if (detail.startsWith(prefix)) {
+    final rest = detail.substring(prefix.length);
+    final end = rest.indexOf('」');
+    if (end > 0) return rest.substring(0, end);
+  }
   final args = event.argsDetail;
   if (args != null) {
     try {
@@ -158,14 +200,6 @@ String? _requestedServerName(ToolCallEvent event) {
         if (name is String && name.trim().isNotEmpty) return name.trim();
       }
     } catch (_) {}
-  }
-  // 兜底：执行侧成功结果固定以「已装载服务器「<名称>」…」开头。
-  final detail = event.resultDetail;
-  const prefix = '已装载服务器「';
-  if (detail != null && detail.startsWith(prefix)) {
-    final rest = detail.substring(prefix.length);
-    final end = rest.indexOf('」');
-    if (end > 0) return rest.substring(0, end);
   }
   return null;
 }

@@ -1,18 +1,16 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/app/di/workspace_access.dart';
 import 'package:aetherlink_flutter/core/platform/platform_providers.dart';
 import 'package:aetherlink_flutter/features/settings/application/mcp_servers_controller.dart';
+import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_credential_dialog.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_server_delete_dialog.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_server_edit_page.dart';
-import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
+import 'package:aetherlink_flutter/features/settings/presentation/widgets/mcp_server_switch.dart';
+import 'package:aetherlink_flutter/shared/widgets/mcp_server_status.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
-import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
@@ -171,43 +169,13 @@ class _StdioEmptyState extends ConsumerWidget {
   }
 }
 
-/// A configured stdio server row: status dot + name + command, 运行状态 chip,
-/// active switch, and an actions menu (重启 / 停止 / 日志 / 编辑 / 删除).
-class _StdioServerRow extends ConsumerStatefulWidget {
+class _StdioServerRow extends ConsumerWidget {
   const _StdioServerRow({required this.server});
-
   final McpServer server;
 
   @override
-  ConsumerState<_StdioServerRow> createState() => _StdioServerRowState();
-}
-
-class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
-  StreamSubscription<String>? _sub;
-  bool _busy = false;
-  Completer<void>? _cancelTest;
-
-  @override
-  void initState() {
-    super.initState();
-    _sub = ref.read(mcpConnectionManagerProvider).changes.listen((id) {
-      if (id == widget.server.id && mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _cancelTest?.complete();
-    _sub?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final server = widget.server;
-    final manager = ref.read(mcpConnectionManagerProvider);
-    final state = manager.stateOf(server.id);
     final workspaces = ref.watch(recentWorkspacesViewProvider);
     final workspaceName = workspaces
         .where((w) => w.id == server.workspaceId)
@@ -220,7 +188,7 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
     final runEnvironment = workspaceName ?? (isLocal ? '本机' : null);
 
     final commandLine = [
-      server.command ?? '',
+      redactMcpText(server.command ?? ''),
       ...?redactMcpCommandArgs(server.args),
     ].join(' ').trim();
 
@@ -230,7 +198,7 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
         children: [
           Expanded(
             child: InkWell(
-              onTap: () => _openEdit(context),
+              onTap: () => _openEdit(context, ref),
               child: Row(
                 children: [
                   Container(
@@ -251,20 +219,13 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Text(
-                              server.name,
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            _StatusChip(status: state.status),
-                          ],
+                        Text(
+                          server.name,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
+                        McpStatusLine(server),
                         if (commandLine.isNotEmpty) ...[
                           const SizedBox(height: 4),
                           Text(
@@ -296,305 +257,43 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
             ),
           ),
           const SizedBox(width: 4),
-          CustomSwitch(
-            value: server.isActive,
-            // toggleActive 内部启停真实进程（开 = 拉起 / 关 = 结束）。
-            onChanged: (v) => ref
-                .read(mcpServersProvider.notifier)
-                .toggleActive(server.id, isActive: v),
+          McpServerSwitch(server),
+          McpServerActions(
+            server,
+            onEdit: () => _openEdit(context, ref),
+            onDelete: () async {
+              final deleted = await confirmMcpServerDeletion(
+                context,
+                ref.read(mcpServersProvider.notifier),
+                server,
+              );
+              if (deleted && context.mounted) AppToast.info(context, '已删除');
+            },
           ),
-          _busy
-              ? const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 12),
-                  child: SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                )
-              : PopupMenuButton<String>(
-                  popUpAnimationStyle: AnimationStyle.noAnimation,
-                  icon: Icon(
-                    LucideIcons.ellipsisVertical,
-                    size: 18,
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                  onSelected: (action) => _onAction(context, action),
-                  itemBuilder: (_) => [
-                    if (server.isActive)
-                      const PopupMenuItem(
-                        value: 'restart',
-                        child: Text('启动 / 重启'),
-                      ),
-                    if (server.isActive)
-                      const PopupMenuItem(value: 'stop', child: Text('停止')),
-                    const PopupMenuItem(
-                      value: 'test',
-                      child: Text('测试连接（独立进程）'),
-                    ),
-                    const PopupMenuItem(value: 'logs', child: Text('查看日志')),
-                    const PopupMenuItem(value: 'edit', child: Text('编辑')),
-                    const PopupMenuItem(value: 'delete', child: Text('删除')),
-                  ],
-                ),
         ],
       ),
     );
   }
 
-  Future<void> _onAction(BuildContext context, String action) async {
-    final manager = ref.read(mcpConnectionManagerProvider);
-    final server = widget.server;
-    switch (action) {
-      case 'test':
-        setState(() => _busy = true);
-        try {
-          _cancelTest = Completer<void>();
-          final result = await manager.probe(
-            server,
-            isolated: true,
-            cancelSignal: _cancelTest!.future,
-          );
-          if (context.mounted) {
-            AppToast.info(context, '连接成功，发现 ${result.tools.length} 个工具');
-          }
-        } on Object {
-          if (context.mounted) AppToast.info(context, '测试失败，请检查运行环境和启动参数');
-        } finally {
-          _cancelTest = null;
-          if (mounted) setState(() => _busy = false);
-        }
-      case 'restart':
-        setState(() => _busy = true);
-        try {
-          await manager.restartServer(server);
-          if (context.mounted) AppToast.info(context, '${server.name} 已启动');
-        } catch (e) {
-          if (context.mounted) {
-            AppToast.info(
-              context,
-              '启动失败：${redactMcpDiagnostic(server, e.toString())}',
-            );
-          }
-        } finally {
-          if (mounted) setState(() => _busy = false);
-        }
-      case 'stop':
-        await manager.closeServer(server);
-        if (context.mounted) AppToast.info(context, '${server.name} 已停止');
-      case 'logs':
-        if (context.mounted) {
-          await showModalBottomSheet<void>(
-            context: context,
-            isScrollControlled: true,
-            backgroundColor: Colors.transparent,
-            builder: (_) => _StdioLogSheet(server: server),
-          );
-        }
-      case 'edit':
-        await _openEdit(context);
-      case 'delete':
-        final deleted = await confirmMcpServerDeletion(
-          context,
-          ref.read(mcpServersProvider.notifier),
-          server,
-        );
-        if (deleted && context.mounted) AppToast.info(context, '已删除');
-    }
-  }
-
-  Future<void> _openEdit(BuildContext context) async {
+  Future<void> _openEdit(BuildContext context, WidgetRef ref) async {
     final updated = await showMcpServerEditPage(
       context,
-      initial: widget.server,
+      initial: server,
       stdioOnly: true,
     );
-    if (updated == null) return;
+    if (updated == null || !context.mounted) return;
+    if (!await confirmMcpCredentialTransfer(context, server, updated) ||
+        !context.mounted) {
+      return;
+    }
     try {
-      await ref.read(mcpServersProvider.notifier).edit(updated);
+      await ref
+          .read(mcpServersProvider.notifier)
+          .edit(updated, expected: server);
     } on Object catch (error) {
       if (context.mounted) AppToast.info(context, '保存失败：$error');
       return;
     }
     if (context.mounted) AppToast.info(context, '已保存');
-  }
-}
-
-/// 运行状态小圆点 chip：已停止（灰）/ 启动中（橙）/ 运行中（绿）/ 错误（红）。
-class _StatusChip extends StatelessWidget {
-  const _StatusChip({required this.status});
-
-  final McpServerStatus status;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final (label, color) = switch (status) {
-      McpServerStatus.stopped => ('已停止', theme.colorScheme.onSurfaceVariant),
-      McpServerStatus.starting => ('启动中', kStdioAccent),
-      McpServerStatus.running => ('运行中', const Color(0xFF22C55E)),
-      McpServerStatus.error => ('错误', theme.colorScheme.error),
-    };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: theme.textTheme.labelSmall?.copyWith(
-              fontSize: 11,
-              fontWeight: FontWeight.w500,
-              color: color,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// stdio server 的进程日志（stderr + 非 JSON stdout）底部弹层，实时追加。
-class _StdioLogSheet extends ConsumerStatefulWidget {
-  const _StdioLogSheet({required this.server});
-
-  final McpServer server;
-
-  @override
-  ConsumerState<_StdioLogSheet> createState() => _StdioLogSheetState();
-}
-
-class _StdioLogSheetState extends ConsumerState<_StdioLogSheet> {
-  StreamSubscription<String>? _sub;
-
-  @override
-  void initState() {
-    super.initState();
-    _sub = ref.read(mcpConnectionManagerProvider).changes.listen((id) {
-      if (id == widget.server.id && mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _sub?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final state = ref
-        .read(mcpConnectionManagerProvider)
-        .stateOf(widget.server.id);
-
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.7,
-      ),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 12, bottom: 8),
-            child: Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: theme.colorScheme.onSurfaceVariant.withValues(
-                  alpha: 0.3,
-                ),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-            child: Row(
-              children: [
-                const Icon(
-                  LucideIcons.scrollText,
-                  size: 20,
-                  color: kStdioAccent,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '${widget.server.name} · 进程日志',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                _StatusChip(status: state.status),
-              ],
-            ),
-          ),
-          Divider(height: 1, color: theme.dividerColor),
-          Flexible(
-            child: state.logs.isEmpty && state.error == null
-                ? Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      32,
-                      32,
-                      32,
-                      32 + MediaQuery.viewPaddingOf(context).bottom,
-                    ),
-                    child: Text(
-                      '暂无日志（进程尚未启动或没有输出）',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  )
-                : ListView(
-                    shrinkWrap: true,
-                    reverse: true,
-                    // 弹层内 paddingOf 的 bottom 已被消耗为 0，用 viewPaddingOf
-                    // 才能避开底部手势条（安全区）。
-                    padding: EdgeInsets.fromLTRB(
-                      16,
-                      12,
-                      16,
-                      MediaQuery.viewPaddingOf(context).bottom + 16,
-                    ),
-                    children: [
-                      if (state.error != null)
-                        Text(
-                          state.error!,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            fontFamily: 'monospace',
-                            height: 1.5,
-                            color: theme.colorScheme.error,
-                          ),
-                        ),
-                      for (final line in state.logs.reversed)
-                        Text(
-                          line,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            fontFamily: 'monospace',
-                            height: 1.5,
-                          ),
-                        ),
-                    ],
-                  ),
-          ),
-        ],
-      ),
-    );
   }
 }

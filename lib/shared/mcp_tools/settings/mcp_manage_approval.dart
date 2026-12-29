@@ -60,9 +60,24 @@ class McpApprovalSnapshot {
     this.scopeKey,
     this.profileId,
     this.profileName,
-    this.references,
-  );
+    this.references, {
+    this.externalTool,
+  });
 
+  factory McpApprovalSnapshot.external(McpServer server, String tool) {
+    final key = jsonEncode([server.toJson(), tool]);
+    return McpApprovalSnapshot._(
+      server,
+      null,
+      'external::${sha256.convert(utf8.encode(key))}',
+      null,
+      null,
+      const {},
+      externalTool: tool,
+    );
+  }
+
+  final String? externalTool;
   final McpServer server;
   final Workspace? workspace;
   final String scopeKey;

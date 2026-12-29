@@ -90,6 +90,38 @@ void main() {
         .toList();
   }
 
+  test('旧配置无迁移读取，修改另一台服务器不丢失旧绑定、权限或 httpStream', () async {
+    final old = _server('old', 'legacy', isActive: true).copyWith(
+      type: McpServerType.httpStream,
+      workspaceId: 'ws',
+      disabledTools: ['private'],
+      toolPermissionOverrides: {'echo': 'confirm'},
+    );
+    store.values[kMcpServersSettingKey] = jsonEncode([old.toJson()]);
+    expect(await container.read(mcpServersProvider.future), [old]);
+    expect(store.saves, 0);
+    await notifier().add(_server('new', 'new'));
+    expect(stored().first, old);
+  });
+
+  test('损坏列表和重复 ID 不得在下一次写入时静默丢失', () async {
+    final old = _server('dup', 'legacy').toJson();
+    for (final raw in [
+      jsonEncode([old, null]),
+      jsonEncode([old, old]),
+      '{}',
+    ]) {
+      store.values[kMcpServersSettingKey] = raw;
+      container.invalidate(mcpServersProvider);
+      await expectLater(
+        notifier().add(_server('new', 'new')),
+        throwsA(isA<FormatException>()),
+      );
+      expect(store.values[kMcpServersSettingKey], raw);
+    }
+    expect(store.saves, 0);
+  });
+
   test('一次提交只保存一次配置', () async {
     await container.read(mcpServersProvider.future);
     final before = store.saves;

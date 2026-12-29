@@ -8,21 +8,13 @@ import 'package:aetherlink_flutter/features/settings/application/mcp_servers_con
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_server_detail_page.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_server_edit_page.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_stdio_panel.dart';
-import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
+import 'package:aetherlink_flutter/features/settings/presentation/widgets/mcp_server_switch.dart';
 import 'package:aetherlink_flutter/shared/config/builtin_mcp_servers.dart';
+import 'package:aetherlink_flutter/shared/widgets/mcp_server_status.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 import 'package:aetherlink_flutter/shared/widgets/instant_switch_tab_view.dart';
 
-/// The "MCP 服务器" settings page (提示词与工具 → this page), a port of the
-/// original `src/pages/Settings/MCPServerSettings.tsx`.
-///
-/// Reproduces the original's three-tab layout (外部服务器 / 内置工具 / 智能助手)
-/// and wires it to the persisted [McpServers] store (Phase A): external servers
-/// can be added / imported (JSON) / toggled / opened for editing, and built-in /
-/// assistant templates can be added & toggled. Opening or running a connection
-/// (tool discovery, execution, chat integration) needs the request layer
-/// (Phase C); until then the 测试 / 工具发现 surfaces stay 「即将支持」.
 class McpServerSettingsPage extends ConsumerStatefulWidget {
   const McpServerSettingsPage({super.key});
 
@@ -64,6 +56,7 @@ class _McpServerSettingsPageState extends ConsumerState<McpServerSettingsPage>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final failed = ref.watch(mcpServersProvider.select((s) => s.hasError));
     return Scaffold(
       appBar: AppBar(
         backgroundColor: theme.colorScheme.surface,
@@ -136,22 +129,35 @@ class _McpServerSettingsPageState extends ConsumerState<McpServerSettingsPage>
             ),
         ],
       ),
-      body: Column(
-        children: [
-          _TabBarHeader(controller: _tabController),
-          Expanded(
-            child: InstantSwitchTabView(
-              controller: _tabController,
-              children: const [
-                _ExternalTab(),
-                _BuiltinTab(),
-                _AssistantTab(),
-                McpStdioTab(),
+      body: failed
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('MCP 配置读取失败，已保留原始数据'),
+                  TextButton(
+                    onPressed: () => ref.invalidate(mcpServersProvider),
+                    child: const Text('重新读取'),
+                  ),
+                ],
+              ),
+            )
+          : Column(
+              children: [
+                _TabBarHeader(controller: _tabController),
+                Expanded(
+                  child: InstantSwitchTabView(
+                    controller: _tabController,
+                    children: const [
+                      _ExternalTab(),
+                      _BuiltinTab(),
+                      _AssistantTab(),
+                      McpStdioTab(),
+                    ],
+                  ),
+                ),
               ],
             ),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -527,6 +533,7 @@ class _ExternalServerRow extends ConsumerWidget {
                             ),
                           ],
                         ),
+                        McpStatusLine(server),
                         if ((server.description ?? '').isNotEmpty) ...[
                           const SizedBox(height: 6),
                           Text(
@@ -547,12 +554,8 @@ class _ExternalServerRow extends ConsumerWidget {
             ),
           ),
           const SizedBox(width: 8),
-          CustomSwitch(
-            value: server.isActive,
-            onChanged: (v) => ref
-                .read(mcpServersProvider.notifier)
-                .toggleActive(server.id, isActive: v),
-          ),
+          McpServerActions(server),
+          McpServerSwitch(server),
         ],
       ),
     );
@@ -819,12 +822,7 @@ class _AddedBuiltinRow extends ConsumerWidget {
             ),
           ),
           const SizedBox(width: 8),
-          CustomSwitch(
-            value: server.isActive,
-            onChanged: (v) => ref
-                .read(mcpServersProvider.notifier)
-                .toggleActive(server.id, isActive: v),
-          ),
+          McpServerSwitch(server),
         ],
       ),
     );

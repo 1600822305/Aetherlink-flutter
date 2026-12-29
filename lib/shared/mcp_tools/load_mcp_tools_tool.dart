@@ -3,17 +3,14 @@ import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 
 /// `load_mcp_tools`：外部 MCP 工具的渐进披露发现入口（对标 CC 的
 /// ToolSearchTool）。外部 MCP 服务器的工具定义默认不进 tools 列表，
-/// 系统提示只列服务器名 + 工具名清单；模型调用本工具装载某服务器后，
+/// 系统提示只列服务器摘要；模型调用本工具装载某服务器后，
 /// 下一轮起该服务器全部工具定义注入。装载成功事件即激活记录
 /// （与 read_skill 激活同款事件流扫描恢复）。
 const String kLoadMcpToolsToolName = 'load_mcp_tools';
 
 const McpToolDefinition kLoadMcpToolsToolDefinition = McpToolDefinition(
   name: kLoadMcpToolsToolName,
-  description:
-      '装载一个外部 MCP 服务器的工具：调用后该服务器全部工具定义自下一轮起'
-      '可直接调用。可装载的服务器与其工具名清单见系统提示'
-      '「外部 MCP 服务器」；重复装载无副作用。',
+  description: '用服务器 ID 装载已接入的 MCP 工具，下一轮可调用。重复装载幂等。',
   inputSchema: {
     'type': 'object',
     'properties': {

@@ -78,6 +78,27 @@ void main() {
     expect(saved.version, catalog.version);
   });
 
+  test('MCP 管理从 1.6.0 升到 2.0.0，持久层与启用状态同步', () async {
+    final shipped = kBuiltinSkills.singleWhere(
+      (s) => s.id == 'builtin-mcp-manage',
+    );
+    store.values[kSkillsSettingKey] = jsonEncode([
+      shipped.copyWith(
+        version: '1.6.0',
+        content: '旧正文',
+        enabled: false,
+        usageCount: 4,
+      ),
+    ]);
+    final current = (await load()).singleWhere((s) => s.id == shipped.id);
+    expect(current.version, '2.0.0');
+    expect(current.content, shipped.content);
+    expect(current.enabled, isFalse);
+    expect(current.usageCount, 4);
+    container.invalidate(skillsProvider);
+    expect((await load()).singleWhere((s) => s.id == shipped.id), current);
+  });
+
   test('version 未变时不改写存储，用户技能不受影响', () async {
     const user = Skill(
       id: 'skill-user-1',

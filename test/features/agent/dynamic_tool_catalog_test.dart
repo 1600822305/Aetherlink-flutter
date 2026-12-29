@@ -308,6 +308,77 @@ void main() {
       expect(activatedMcpServerKeysFromEvents(events, servers), isEmpty);
     });
 
+    test('压缩后从稳定 ID 恢复，重命名与同名重建不混淆', () {
+      final event = loadEvent(
+        state: AgentToolCallState.success,
+        argsDetail: '{"server":"my-tools"}',
+        resultDetail: '{"serverId":"srv-1"}',
+      );
+      final compact = CompactionEvent(
+        id: 'compact',
+        seq: 3,
+        at: DateTime(2026),
+        coveredCount: 1,
+        summary: '已接入工具',
+      );
+      final renamed = server.copyWith(name: 'renamed');
+      final replacement = server.copyWith(id: 'other');
+      expect(
+        activatedMcpServerKeysFromEvents(
+          [event, compact],
+          [renamed, replacement],
+        ),
+        {mcpDeferredKey(server.id)},
+      );
+      expect(
+        activatedMcpServerKeysFromEvents([event, compact], [replacement]),
+        isEmpty,
+      );
+      expect(
+        activatedMcpServerKeysFromEvents(
+          [event, compact],
+          [renamed.copyWith(isActive: false)],
+        ),
+        isEmpty,
+      );
+    });
+
+    test('旧事件不能按子串、歧义名或创建时间晚于事件的新服务器恢复', () {
+      final event = loadEvent(
+        state: AgentToolCallState.success,
+        argsDetail: '{"server":"my-tools"}',
+      );
+      for (final candidates in [
+        [server.copyWith(name: 'my-tools-other')],
+        [server, server.copyWith(id: 'other')],
+        [
+          server.copyWith(
+            id: 'mcp-${DateTime(2100).microsecondsSinceEpoch.toRadixString(36)}-test',
+          ),
+        ],
+      ]) {
+        expect(activatedMcpServerKeysFromEvents([event], candidates), isEmpty);
+      }
+    });
+
+    test('大清单只预览三个短名，装载后仍保留完整定义', () {
+      final c = catalog();
+      final key = mcpDeferredKey(server.id);
+      c.mcpServers.add(server);
+      c.deferredMcpLabels[key] = server.name;
+      c.discoveredMcpIds.add(server.id);
+      c.deferred[key] = [
+        for (var i = 0; i < 100; i++)
+          McpToolDefinition(name: 'list_repo_$i', description: 'desc'),
+      ];
+      final summary = c.mcpSummary().join();
+      expect(summary, contains('100 个'));
+      expect(summary, contains('list_repo_2'));
+      expect(summary, isNot(contains('list_repo_3')));
+      expect(summary.length, lessThan(160));
+      expect(c.definitionsFor({key}), hasLength(c.resident.length + 100));
+    });
+
     test('definitionsFor 接受 mcp: key 激活组', () {
       const extTool = McpToolDefinition(name: 'ext_tool', description: '');
       final c = DynamicToolCatalog(

@@ -121,6 +121,38 @@ void main() {
     });
   });
 
+  test('配置查重不泄露凭据，目标改变时提示复用的键', () {
+    const server = McpServer(
+      id: 's',
+      name: 'service',
+      type: McpServerType.sse,
+      baseUrl: 'https://a.example/mcp',
+      headers: {'X-Custom': 'private-value'},
+    );
+    final same = server.copyWith(timeout: 120, type: McpServerType.httpStream);
+    expect(mcpSameLaunchTarget(server, same), isTrue);
+    expect(reusedMcpCredentialKeys(server, same), isEmpty);
+    final other = server.copyWith(baseUrl: 'https://b.example/mcp');
+    expect(reusedMcpCredentialKeys(server, other), ['X-Custom']);
+    expect(
+      reusedMcpCredentialKeys(
+        server,
+        other.copyWith(headers: {'X-Custom': 'new'}),
+      ),
+      isEmpty,
+    );
+    final merged = mergeMcpConfigView(
+      {
+        'command': 'node',
+        'cwd': 'a',
+        'env': {'TOKEN': 'private-value'},
+      },
+      {'cwd': 'b'},
+    );
+    expect(merged.credentialsDropped, isTrue);
+    expect(merged.config['env'], isNull);
+  });
+
   group('局部合并', () {
     const current = <String, Object?>{
       'type': 'streamableHttp',

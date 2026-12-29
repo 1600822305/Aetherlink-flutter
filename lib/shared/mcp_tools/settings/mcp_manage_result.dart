@@ -112,9 +112,8 @@ class McpManageError {
 }
 
 /// 成功结果：与旧调用方保持同一形状（`success` + `data`）。
-McpToolResult mcpManageOk(Object? data) => McpToolResult(
-  const JsonEncoder.withIndent('  ').convert({'success': true, 'data': data}),
-);
+McpToolResult mcpManageOk(Object? data) =>
+    McpToolResult(jsonEncode({'success': true, 'data': data}));
 
 /// 失败结果：保留 `success: false`、字符串 `error` 与工具层 `isError`，
 /// 新增结构化 `errorInfo`（旧调用方读 `error` 仍可用）。
