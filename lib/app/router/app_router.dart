@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import 'package:aetherlink_flutter/shared/utils/haptics.dart';
+import 'package:aetherlink_flutter/shared/services/windows_desktop.dart';
+import 'package:aetherlink_flutter/features/settings/presentation/desktop/windows_desktop_settings_page.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/agent_home_page.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/mobile/chat_page/chat_page.dart';
 import 'package:aetherlink_flutter/features/buddy/presentation/buddy_page.dart';
@@ -435,8 +437,12 @@ abstract final class AppRouter {
       GoRoute(
         path: backgroundExecutionPath,
         name: 'background-execution',
-        pageBuilder: (context, state) =>
-            _instant(state, const BackgroundExecutionSettingsPage()),
+        pageBuilder: (context, state) => _instant(
+          state,
+          WindowsDesktop.isSupported
+              ? const WindowsDesktopSettingsPage()
+              : const BackgroundExecutionSettingsPage(),
+        ),
       ),
       GoRoute(
         path: knowledgeBasePath,

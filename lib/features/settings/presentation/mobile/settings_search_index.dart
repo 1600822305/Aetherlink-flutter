@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/router/app_router.dart';
+import 'package:aetherlink_flutter/shared/services/windows_desktop.dart';
 
 /// A single searchable settings entry.
 @immutable
@@ -38,7 +39,36 @@ class SettingsSearchEntry {
 
 /// The flat search index covering all navigable settings entries.
 /// Each entry has a direct route so the search result can navigate there.
-const List<SettingsSearchEntry> kSettingsSearchIndex = <SettingsSearchEntry>[
+final List<SettingsSearchEntry> kSettingsSearchIndex = [
+  for (final entry in _kSettingsEntries)
+    if (WindowsDesktop.isSupported &&
+        entry.route == AppRouter.backgroundExecutionPath)
+      _kDesktopEntry
+    else
+      entry,
+];
+
+const _kDesktopEntry = SettingsSearchEntry(
+  icon: LucideIcons.monitor,
+  title: '桌面与后台',
+  description: '窗口记忆、系统托盘、开机自启动和聊天重试',
+  route: AppRouter.backgroundExecutionPath,
+  group: '基本设置',
+  keywords: [
+    'Windows',
+    '后台执行',
+    '最小化',
+    '最大化',
+    '窗口大小',
+    '位置',
+    '关闭',
+    '退出',
+    '登录',
+    'tray',
+  ],
+);
+
+const _kSettingsEntries = <SettingsSearchEntry>[
   // ── 基本设置 ──
   SettingsSearchEntry(
     icon: LucideIcons.palette,

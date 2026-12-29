@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/router/app_router.dart';
+import 'package:aetherlink_flutter/shared/services/windows_desktop.dart';
 
 /// Static navigation catalog for the settings hub — the grouped list of rows
 /// the original renders (`src/pages/Settings/index.tsx` `settingsGroups`).
@@ -61,31 +62,39 @@ class SettingGroupData {
 }
 
 /// The hub's groups, in the original's order. Only "关于我们" is wired.
-const List<SettingGroupData> kSettingsGroups = <SettingGroupData>[
+final List<SettingGroupData> kSettingsGroups = <SettingGroupData>[
   SettingGroupData(
     title: '基本设置',
     items: <SettingItemData>[
-      SettingItemData(
+      const SettingItemData(
         icon: LucideIcons.palette,
         title: '外观',
         description: '主题、字体大小和语言设置',
         route: AppRouter.appearancePath,
       ),
-      SettingItemData(
+      const SettingItemData(
         icon: LucideIcons.settings,
         title: '行为',
         description: '消息发送和通知设置',
         route: AppRouter.behaviorPath,
       ),
-      SettingItemData(
-        icon: LucideIcons.activity,
-        title: '后台执行',
-        description: '切后台/息屏继续生成、完成通知与悬浮窗',
-        route: AppRouter.backgroundExecutionPath,
-      ),
+      if (WindowsDesktop.isSupported)
+        const SettingItemData(
+          icon: LucideIcons.monitor,
+          title: '桌面与后台',
+          description: '窗口记忆、系统托盘、开机自启动和聊天重试',
+          route: AppRouter.backgroundExecutionPath,
+        )
+      else
+        const SettingItemData(
+          icon: LucideIcons.activity,
+          title: '后台执行',
+          description: '切后台/息屏继续生成、完成通知与悬浮窗',
+          route: AppRouter.backgroundExecutionPath,
+        ),
     ],
   ),
-  SettingGroupData(
+  const SettingGroupData(
     title: '模型服务',
     items: <SettingItemData>[
       SettingItemData(
@@ -114,7 +123,7 @@ const List<SettingGroupData> kSettingsGroups = <SettingGroupData>[
       ),
     ],
   ),
-  SettingGroupData(
+  const SettingGroupData(
     title: '提示词与工具',
     items: <SettingItemData>[
       SettingItemData(
@@ -143,7 +152,7 @@ const List<SettingGroupData> kSettingsGroups = <SettingGroupData>[
       ),
     ],
   ),
-  SettingGroupData(
+  const SettingGroupData(
     title: '快捷方式',
     items: <SettingItemData>[
       SettingItemData(
@@ -154,7 +163,7 @@ const List<SettingGroupData> kSettingsGroups = <SettingGroupData>[
       ),
     ],
   ),
-  SettingGroupData(
+  const SettingGroupData(
     title: '数据与知识',
     items: <SettingItemData>[
       SettingItemData(
@@ -201,7 +210,7 @@ const List<SettingGroupData> kSettingsGroups = <SettingGroupData>[
       ),
     ],
   ),
-  SettingGroupData(
+  const SettingGroupData(
     title: '系统',
     items: <SettingItemData>[
       SettingItemData(

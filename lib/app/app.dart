@@ -11,11 +11,13 @@ import 'package:aetherlink_flutter/app/di/agent_browser_access.dart';
 import 'package:aetherlink_flutter/app/di/app_main_mode.dart';
 import 'package:aetherlink_flutter/app/di/behavior_settings_access.dart';
 import 'package:aetherlink_flutter/app/di/mobile_background_access.dart';
+import 'package:aetherlink_flutter/app/di/windows_desktop_access.dart';
 import 'package:aetherlink_flutter/app/devtools/perf_report_exporter.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/app/theme/app_theme.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
 import 'package:aetherlink_flutter/shared/services/mobile_background.dart';
+import 'package:aetherlink_flutter/shared/services/windows_desktop.dart';
 import 'package:aetherlink_flutter/shared/utils/haptics.dart';
 import 'package:aetherlink_flutter/shared/widgets/ime_editing_panel_support.dart';
 import 'package:aetherlink_flutter/features/settings/application/font_settings_controller.dart';
@@ -130,6 +132,17 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
     // death on the platform side).
     ref.read(displayRefreshRateControllerProvider);
     WidgetsBinding.instance.addObserver(this);
+    if (WindowsDesktop.isSupported) {
+      ref.listenManual(windowsActivityProvider, (_, activity) {
+        unawaited(
+          WindowsDesktop.setActivity(
+            chats: activity.chats,
+            agents: activity.agents,
+            approvals: activity.approvals,
+          ),
+        );
+      }, fireImmediately: true);
+    }
     MobileBackgroundCoordinator.instance.batteryPromptRequests.addListener(
       _showBatteryPrompt,
     );
@@ -198,6 +211,7 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
 
   @override
   void dispose() {
+    if (WindowsDesktop.isSupported) WindowsDesktop.setSettingsOpener(null);
     MobileBackgroundCoordinator.instance.batteryPromptRequests.removeListener(
       _showBatteryPrompt,
     );
@@ -286,10 +300,17 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
         startAtWelcome: onboarding.value ?? false,
         startAtAgent: mainMode.value == AppMainMode.agent,
       );
+      final router = _router!;
+      if (WindowsDesktop.isSupported) {
+        WindowsDesktop.setSettingsOpener(() {
+          if (_topUri(router).path != AppRouter.backgroundExecutionPath) {
+            unawaited(router.push(AppRouter.backgroundExecutionPath));
+          }
+        });
+      }
       // Feed the active route to the performance monitor so jank events can be
       // attributed to a screen (e.g. "/chat"). Only the context is updated
       // while the monitor is stopped, so this is harmless when the overlay is off.
-      final router = _router!;
       void report() =>
           PerfMonitor.instance.setRoute(_topUri(router).path);
 
