@@ -182,9 +182,9 @@ String _action(ManagementTool tool, String? action, _Json args) =>
       McpManageActions.attach => '接入当前档案',
       McpManageActions.detach => '移出当前档案',
       McpManageActions.tools => args['refresh'] == true ? '刷新工具' : '工具清单',
-      McpManageActions.test => args['config'] is Map ? '测试草稿' : '测试连接',
+      McpManageActions.test => args['config'] is Map ? '测试新配置' : '测试连接',
       McpManageActions.logs => '查看日志',
-      McpManageActions.restart => '重启连接',
+      McpManageActions.restart => '重新连接',
       _ => '',
     };
 
@@ -344,9 +344,9 @@ String? _skillChanges(_Json args) {
 String? _nextStep(_Json data) => switch (data['nextAction']) {
   'attach' => '可接入当前档案',
   'load_mcp_tools' => '可装载到当前任务',
-  'test' => '可测试连接并发现工具',
+  'test' => '可测试连接',
   'update' => '请核对配置和凭据',
-  'logs' => '可查看脱敏日志排查',
+  'logs' => '可查看日志排查',
   'workspaces' => '请检查运行环境与依赖',
   'status' => '请先核对当前状态',
   'validate' => '请重新校验配置',
@@ -488,10 +488,10 @@ ManagementToolView _mcpView(
       final logs = data['logs'];
       if (logs is String) {
         final lines = const LineSplitter().convert(logs).length;
-        outcome = lines == 0 ? '暂无进程日志' : '最近 $lines 行脱敏日志';
+        outcome = lines == 0 ? '暂无日志' : '最近 $lines 行日志';
         description = lines == 0
-            ? '暂无进程日志'
-            : '详情中有 $lines 行脱敏日志${data['truncated'] == true ? '（已截断）' : ''}';
+            ? '暂无日志'
+            : '详情中有 $lines 行日志${data['truncated'] == true ? '（已截断）' : ''}';
       }
     case McpManageActions.get:
       final config = data['config'];

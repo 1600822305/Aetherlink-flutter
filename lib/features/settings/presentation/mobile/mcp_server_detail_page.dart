@@ -27,10 +27,10 @@ import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 /// `getServerTypeLabel` / `serverTypes` i18n. Shared by the settings list rows
 /// and this detail page.
 String mcpServerTypeLabel(McpServerType type) => switch (type) {
-  McpServerType.sse => '服务器发送事件 (sse)',
-  McpServerType.streamableHttp => '可流式传输的 HTTP (streamableHttp)',
-  McpServerType.httpStream => 'HTTP Stream (已废弃)',
-  McpServerType.stdio => '标准输入/输出 (stdio)',
+  McpServerType.sse => 'SSE',
+  McpServerType.streamableHttp => 'Streamable HTTP',
+  McpServerType.httpStream => 'HTTP Stream（旧版）',
+  McpServerType.stdio => 'stdio',
   McpServerType.inMemory => '内置服务器',
 };
 
@@ -254,20 +254,18 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
         ];
         _cancelTest = null;
       });
-      _toast('草稿验证成功，发现 ${tools.length} 个工具');
+      _toast('连接成功，找到 ${tools.length} 个工具');
     } on Object catch (error) {
       if (!mounted || cancel.isCompleted) return;
       final issue = error is McpProbeFailure
           ? mcpDiagnosticError(error.cause, error.stage)
           : null;
-      final message = issue == null
-          ? '测试未完成'
-          : '${issue.code} · ${issue.message}。${mcpRecoveryHint(issue)}';
+      final message = issue?.message ?? '测试未完成，请检查服务器配置';
       setState(() {
         _cancelTest = null;
         _testError = message;
       });
-      _toast('连接失败: $message');
+      _toast(message);
     }
   }
 
@@ -606,7 +604,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
 
   Widget _toolsCard(BuildContext context, McpServer server) {
     final external = server.type != McpServerType.inMemory;
-    if (external) ref.watch(mcpStatusProvider(server));
+    final status = external ? ref.watch(mcpStatusProvider(server)) : null;
     final cached = external
         ? ref.read(mcpConnectionManagerProvider).cachedTools(server)
         : null;
@@ -632,7 +630,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(LucideIcons.plug, size: 16),
-                  label: Text(_testing ? '取消' : '测试草稿'),
+                  label: Text(_testing ? '取消' : '测试连接'),
                 ),
             ],
           ),
@@ -643,17 +641,23 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
             if (cached != null && cached.isNotEmpty)
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
-                title: Text('正式连接 · ${cached.length} 个工具'),
+                title: Text('当前可用 ${cached.length} 个工具'),
+                subtitle: status?.loaded == true ? const Text('当前对话已加载') : null,
                 children: [
                   for (final tool in cached)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
-                      child: _toolRow(context, tool.definition),
+                      child: _toolRow(
+                        context,
+                        tool.withName(tool.toolName).definition,
+                      ),
                     ),
                 ],
               )
-            else
-              Text(cached == null ? '正式连接尚无清单，可在上方菜单测试连接。' : '正式连接没有可用工具。'),
+            else if (cached != null)
+              const Text('暂无可用工具')
+            else if (!_isHttp)
+              const Text('请从上方菜单测试连接'),
             if (_isHttp) ...[const SizedBox(height: 8), _remoteTools(context)],
           ],
         ],
@@ -669,7 +673,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     final error = _testError;
     if (error != null) {
       return Text(
-        '草稿连接失败：$error',
+        error,
         style: theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.error,
         ),
@@ -678,7 +682,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     final tools = _discovered;
     if (tools == null) {
       return Text(
-        '测试使用当前表单，临时连接不会改变已保存的运行状态。',
+        '测试使用上方填写的配置，无需保存。',
         style: theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.onSurfaceVariant,
         ),
@@ -686,7 +690,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     }
     if (tools.isEmpty) {
       return Text(
-        '草稿连接成功，但没有可用工具。请检查清单和禁用状态。',
+        '连接成功，但没有可用工具。',
         style: theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.onSurfaceVariant,
         ),
@@ -695,7 +699,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('草稿验证结果（原始工具名）'),
+        Text('测试结果 · ${tools.length} 个工具'),
         for (final tool in tools) ...[
           const SizedBox(height: 12),
           _toolRow(context, tool),
