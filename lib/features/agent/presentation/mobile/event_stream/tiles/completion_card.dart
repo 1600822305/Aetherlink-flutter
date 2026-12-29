@@ -74,12 +74,14 @@ class CompletionCard extends ConsumerWidget {
         ? '正在生成结果…'
         : '任务完成${ok && event.resultSummary.isNotEmpty ? ' · ${event.resultSummary}' : ''}';
     final style = theme.textTheme.bodyMedium?.copyWith(height: 1.5);
+    final canCopy = !generating && result.isNotEmpty;
+    List<CopyEntry> resultEntries() => [CopyEntry('结果', result)];
 
     return Padding(
       padding: const EdgeInsets.only(top: 4, bottom: 12),
       child: Container(
         width: double.infinity,
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        padding: EdgeInsets.fromLTRB(12, canCopy ? 2 : 10, 12, 12),
         decoration: BoxDecoration(
           color: accent.withValues(alpha: 0.06),
           border: Border.all(color: accent.withValues(alpha: 0.35)),
@@ -88,27 +90,47 @@ class CompletionCard extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // 头部长按复制整段结果（正文本身可选区复制，生成中不可选）。
-            LongPressCopy(
-              entries: () => [CopyEntry('结果', result)],
-              child: Row(
-                children: [
-                  Icon(LucideIcons.circleCheck, size: 14, color: accent),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      title,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: accent,
-                        fontWeight: FontWeight.w600,
-                      ),
+            Row(
+              children: [
+                Expanded(
+                  child: LongPressCopy(
+                    entries: resultEntries,
+                    child: Row(
+                      children: [
+                        Icon(LucideIcons.circleCheck, size: 14, color: accent),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            title,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: accent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+                ),
+                if (canCopy)
+                  Tooltip(
+                    message: '复制完整结果',
+                    child: TextButton.icon(
+                      onPressed: () => showCopyMenu(context, resultEntries()),
+                      style: TextButton.styleFrom(
+                        foregroundColor: cs.onSurfaceVariant,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        textStyle: theme.textTheme.labelMedium,
+                      ),
+                      icon: const Icon(LucideIcons.copy, size: 15),
+                      label: const Text('复制'),
+                    ),
+                  ),
+              ],
             ),
             if (result.isNotEmpty || generating) ...[
-              const SizedBox(height: 6),
+              if (!canCopy) const SizedBox(height: 6),
               AgentResponseMarkdown(
                 content: result,
                 style: style,

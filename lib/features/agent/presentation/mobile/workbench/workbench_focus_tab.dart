@@ -13,6 +13,8 @@ import 'package:aetherlink_flutter/features/agent/application/engine/agent_appro
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/approval_card.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_tool_detail.dart';
+import 'package:aetherlink_flutter/features/agent/application/management_tool_view.dart';
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/management_tool_card.dart';
 import 'package:aetherlink_flutter/features/workspace/presentation/mobile/session_terminal.dart';
 
 import 'package:aetherlink_flutter/features/agent/application/engine/loop/finish_guards.dart';
@@ -284,7 +286,8 @@ bool _matchesFilter(AgentEvent e, _HistoryFilter f) {
 (IconData, String) _historyLabel(AgentEvent e) => switch (e) {
   final ToolCallEvent t => (
     _toolIcon(t.toolName),
-    toolCommandText(t.toolName, t.argsDetail ?? '')?.trim() ??
+    managementToolView(t)?.headline ??
+        toolCommandText(t.toolName, t.argsDetail ?? '')?.trim() ??
         (t.argSummary.isEmpty ? t.toolName : '${t.toolName}  ${t.argSummary}'),
   ),
   final ReasoningEvent r => (
@@ -492,6 +495,7 @@ class _EmptyFocus extends StatelessWidget {
 }
 
 IconData _toolIcon(String toolName) {
+  if (ManagementTool.of(toolName) case final tool?) return tool.icon;
   final n = toolName.toLowerCase();
   if (n.contains('terminal') || n.contains('command')) {
     return LucideIcons.terminal;
@@ -740,6 +744,15 @@ class _FocusView extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = event;
     return switch (e) {
+      final ToolCallEvent t when ManagementTool.of(t.toolName) != null =>
+        SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: ManagementToolCard(
+            event: t,
+            taskId: taskId,
+            inWorkbench: true,
+          ),
+        ),
       final ToolCallEvent t => _ToolFocus(
         event: t,
         taskId: taskId,
@@ -1331,7 +1344,8 @@ class _FocusActionDock extends ConsumerWidget {
             pending.summary ??
             (waiting == null
                 ? pending.call.name
-                : '${waiting.toolName} ${waiting.argSummary}'),
+                : managementToolView(waiting)?.approvalSummary ??
+                      '${waiting.toolName} ${waiting.argSummary}'),
         patterns: pending.alwaysPatterns,
         patchArgs: pending.call.name == 'apply_patch'
             ? pending.call.argsJson

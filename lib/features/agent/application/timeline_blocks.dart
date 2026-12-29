@@ -6,6 +6,7 @@ import 'dart:convert';
 
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_engine.dart'
     show kToolAttemptCompletion;
+import 'package:aetherlink_flutter/features/agent/application/management_tool_view.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 
 /// attempt_completion 卡片：单独成块，不折进工作段。
@@ -35,12 +36,19 @@ class SegmentBlock extends TimelineBlock {
 }
 
 /// 段头动词摘要：按段内占主导的工具类别给一句「在做什么」。
-String segmentSummary(SegmentBlock block) => block._summary ??=
-    _segmentSummary(block);
+String segmentSummary(SegmentBlock block) =>
+    block._summary ??= _segmentSummary(block);
 
 String _segmentSummary(SegmentBlock block) {
   var read = 0, write = 0, exec = 0, other = 0, previews = 0;
+  final management = <ManagementTool>{};
+  var managed = 0;
   for (final e in block.toolCalls) {
+    if (ManagementTool.of(e.toolName) case final tool?) {
+      management.add(tool);
+      managed++;
+      continue;
+    }
     final name = e.toolName.toLowerCase();
     if (name.contains('terminal') || name.contains('execute')) {
       exec++;
@@ -69,6 +77,9 @@ String _segmentSummary(SegmentBlock block) {
     }
   }
   final max = [read, write, exec, other].reduce((a, b) => a > b ? a : b);
+  if (managed > 0 && managed >= max && managed >= previews) {
+    return management.length == 1 ? management.first.label : 'MCP 与技能管理';
+  }
   if (max == 0) return previews > 0 ? '预演补丁' : '思考';
   if (max == exec) return '执行命令';
   if (max == write) return '修改文件';
@@ -127,6 +138,8 @@ final Map<String, ({int added, int removed})> _lineStatsCache = {};
 
 /// 单条工具调用的增删行数（工具行右侧 +N −N）；仅成功的调用。
 ({int added, int removed}) toolLineStats(ToolCallEvent e) {
+  // skill_manage 的 content 是技能正文，不能计入工作区代码变更。
+  if (ManagementTool.of(e.toolName) != null) return (added: 0, removed: 0);
   final raw = e.argsDetail;
   if (e.state != AgentToolCallState.success || raw == null || raw.isEmpty) {
     return (added: 0, removed: 0);
@@ -192,6 +205,25 @@ PlanUpdateEvent? latestPlan(List<AgentEvent> events) {
   return plan;
 }
 
+/// 单次管理操作直接展示结果，多次操作仍遵守用户的自动折叠设置。
+void appendTimelineSegment(
+  List<TimelineBlock> blocks,
+  List<AgentEvent> run,
+  int runTools, {
+  required bool collapse,
+  required bool closed,
+}) {
+  if (run.isEmpty) return;
+  final singleManagement =
+      runTools == 1 &&
+      ManagementTool.of(run.whereType<ToolCallEvent>().first.toolName) != null;
+  if (collapse && closed && runTools > 0 && !singleManagement) {
+    blocks.add(SegmentBlock(run));
+  } else {
+    blocks.addAll(run.map(SingleBlock.new));
+  }
+}
+
 /// 工作段折叠（UI 稿 §4.1，段边界对标 Claude Code
 /// collapseReadSearchGroups）：连续的**已完结**（success/failure/denied）
 /// 工具调用及夹在其间的已定稿思考构成一个工作段；段只在被正文
@@ -211,11 +243,13 @@ List<TimelineBlock> buildTimelineBlocks(
   var runTools = 0;
 
   void flush({required bool closed}) {
-    if (collapse && closed && runTools >= 1) {
-      blocks.add(SegmentBlock(run));
-    } else {
-      blocks.addAll(run.map(SingleBlock.new));
-    }
+    appendTimelineSegment(
+      blocks,
+      run,
+      runTools,
+      collapse: collapse,
+      closed: closed,
+    );
     run = [];
     runTools = 0;
   }
@@ -237,7 +271,8 @@ List<TimelineBlock> buildTimelineBlocks(
     } else {
       // 正文/用户消息/状态变化收尾段 → 折叠；执行中工具、流式
       // 文本等实况事件只是暂断，段保持展开。
-      final closes = (e is AssistantTextEvent && !e.streaming) ||
+      final closes =
+          (e is AssistantTextEvent && !e.streaming) ||
           (isCompletionCard(e) &&
               (e as ToolCallEvent).state != AgentToolCallState.running) ||
           e is UserMessageEvent ||

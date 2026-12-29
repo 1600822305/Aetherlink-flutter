@@ -25,7 +25,12 @@ class CopyEntry {
 }
 
 Future<void> _copyText(BuildContext context, CopyEntry entry) async {
-  await Clipboard.setData(ClipboardData(text: entry.text));
+  try {
+    await Clipboard.setData(ClipboardData(text: entry.text));
+  } on PlatformException {
+    if (context.mounted) AppToast.error(context, '复制失败，请稍后重试');
+    return;
+  }
   if (context.mounted) AppToast.success(context, '已复制${entry.label}');
 }
 
@@ -138,7 +143,13 @@ String readableToolResult(String? raw) {
       } else if (data is String) {
         text = data;
       } else if (data is Map) {
-        for (final key in const ['stdout', 'content', 'output', 'text', 'message']) {
+        for (final key in const [
+          'stdout',
+          'content',
+          'output',
+          'text',
+          'message',
+        ]) {
           final v = data[key];
           if (v is String && v.isNotEmpty) {
             final stderr = data['stderr'];
@@ -175,7 +186,13 @@ List<CopyEntry> toolCopyEntries(ToolCallEvent e) {
     try {
       final m = jsonDecode(args);
       if (m is Map) {
-        for (final k in const ['path', 'file_path', 'file', 'directory', 'url']) {
+        for (final k in const [
+          'path',
+          'file_path',
+          'file',
+          'directory',
+          'url',
+        ]) {
           final v = m[k];
           if (v is String && v.trim().isNotEmpty) paths.add(v.trim());
         }

@@ -3,12 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_engine.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/loop/finish_guards.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_subagent.dart';
+import 'package:aetherlink_flutter/features/agent/application/management_tool_view.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/approval_card.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/assistant_text_tile.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/checkpoint_tile.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/completion_card.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/compaction_divider.dart';
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/management_tool_card.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/plan_approval_card.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/plan_update_tile.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/reasoning_tile.dart';
@@ -52,6 +54,8 @@ class AgentEventTile extends StatelessWidget {
         ),
       final ToolCallEvent e when e.toolName == kToolSpawnSubagent =>
         SubagentTile(event: e),
+      final ToolCallEvent e when ManagementTool.of(e.toolName) != null =>
+        ManagementToolCard(event: e, taskId: taskId),
       final ToolCallEvent e => ToolRow(event: e, taskId: taskId),
       final CompactionEvent e => CompactionDivider(event: e, taskId: taskId),
       final CheckpointEvent e => CheckpointTile(event: e, taskId: taskId),
