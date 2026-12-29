@@ -238,7 +238,7 @@ class _SidebarTab extends StatelessWidget {
   }
 }
 
-/// Bottom action row: 工作区 + 翻译 + 宠物 + 智能体 入口，并排居中。整行随
+/// Bottom action row: 工作区 + 浏览器 + 翻译 + 宠物 + 智能体 入口，并排居中。整行随
 /// [showTranslate] 一起在设置 tab 时隐藏。
 class _BottomActionRow extends StatelessWidget {
   const _BottomActionRow();
@@ -253,6 +253,11 @@ class _BottomActionRow extends StatelessWidget {
           _BottomIconButton(
             icon: LucideIcons.folderTree,
             destination: AppRouter.workspacePath,
+          ),
+          SizedBox(width: 8),
+          _BottomIconButton(
+            icon: LucideIcons.globe,
+            destination: AppRouter.browserCoDrivePath,
           ),
           SizedBox(width: 8),
           _BottomIconButton(

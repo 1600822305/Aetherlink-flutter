@@ -57,9 +57,45 @@ abstract final class SshKeygen {
         privateKey: privateKey,
         comment: comment,
       ),
-      authorizedKeyLine:
-          '$_keyType ${base64.encode(publicBlob)} $comment',
+      authorizedKeyLine: '$_keyType ${base64.encode(publicBlob)} $comment',
     );
+  }
+
+  /// Rebuilds the pair from a PEM previously emitted by [generateEd25519], so a
+  /// stored private key is enough to show the matching public key again.
+  /// Returns null when [pem] is not an unencrypted Ed25519 OpenSSH key.
+  static SshGeneratedKeyPair? fromPrivateKeyPem(
+    String pem, {
+    String comment = 'aetherlink@termux',
+  }) {
+    try {
+      final bytes = base64.decode(
+        LineSplitter.split(pem).where((l) => !l.startsWith('-----')).join(),
+      );
+      final data = ByteData.sublistView(bytes);
+      var offset = 'openssh-key-v1'.length + 1;
+      Uint8List readString() {
+        final start = offset + 4;
+        offset = start + data.getUint32(offset);
+        return Uint8List.sublistView(bytes, start, offset);
+      }
+
+      readString(); // cipher
+      readString(); // kdf
+      readString(); // kdf options
+      offset += 4; // number of keys
+      final publicBlob = readString();
+      final type = utf8.decode(publicBlob.sublist(4, 4 + _keyType.length));
+      if (type != _keyType) return null;
+      return SshGeneratedKeyPair(
+        privateKeyPem: pem,
+        authorizedKeyLine: '$_keyType ${base64.encode(publicBlob)} $comment',
+      );
+    } on FormatException {
+      return null;
+    } on RangeError {
+      return null;
+    }
   }
 
   // The SSH public key blob: string("ssh-ed25519") + string(pubkey). This is

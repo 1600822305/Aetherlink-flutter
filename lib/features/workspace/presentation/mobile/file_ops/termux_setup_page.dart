@@ -56,23 +56,34 @@ class TermuxSetupPage extends ConsumerStatefulWidget {
 }
 
 class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
-  // Generated once and held for the page's lifetime: the displayed command and
-  // the stored private key must come from the same pair.
+  // The displayed command and the stored private key must come from the same
+  // pair, across page openings too.
   late final SshGeneratedKeyPair _keys;
-  late final String _oneLiner;
+  String _oneLiner = '';
 
   TermuxInstallStatus? _status;
   bool _detecting = true;
-  bool _busy = false;
+  bool _busy = true; // until the key pair is loaded
 
   @override
   void initState() {
     super.initState();
-    _keys = SshKeygen.generateEd25519();
-    _oneLiner = TermuxSetup.buildOneLiner(
-      authorizedKey: _keys.authorizedKeyLine,
-    );
+    _loadKeys();
     _detect();
+  }
+
+  Future<void> _loadKeys() async {
+    final keys = await loadOrCreateTermuxKeyPair(
+      ref.read(sshCredentialStoreProvider.notifier),
+    );
+    if (!mounted) return;
+    setState(() {
+      _keys = keys;
+      _oneLiner = TermuxSetup.buildOneLiner(
+        authorizedKey: keys.authorizedKeyLine,
+      );
+      _busy = false;
+    });
   }
 
   Future<void> _detect() async {
@@ -180,7 +191,13 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
         .probe(params, rootToStat: rootToStat);
     if (!mounted) return null;
     if (!result.ok) {
-      _snack('${result.error ?? '未知错误'}\n$failureHint');
+      final error = result.error ?? '未知错误';
+      // 认证失败说明 sshd 通着，只是 Termux 里没有本机的公钥。
+      _snack(
+        error.contains('SSHAuthFailError')
+            ? 'Termux 拒绝了登录密钥。请重新复制命令到 Termux 执行一次，再回来连接。'
+            : '$error\n$failureHint',
+      );
       return null;
     }
     final connection = await persistSshConnection(
@@ -190,7 +207,7 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
       params: params,
       fingerprint: result.fingerprint, // localhost: auto-trust on first use.
     );
-    // 同 endpoint 复用时私钥已换新（每次打开都重新生成密钥对），
+    // 同 endpoint 复用时凭据可能已更新，
     // 丢掉连接池里的旧通道让下次访问用新钥重连。
     await ref.read(sshBackendPoolProvider).invalidate(connection.id);
     return connection;
@@ -379,10 +396,11 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
       color: theme.colorScheme.primary,
       icon: LucideIcons.circleCheck,
       text: label,
+      inlineAction: true,
       action: TextButton.icon(
         onPressed: _openTermux,
         icon: const Icon(LucideIcons.externalLink, size: 16),
-        label: const Text('打开 Termux'),
+        label: const Text('打开'),
       ),
     );
   }
@@ -394,6 +412,7 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
     required String text,
     Widget? action,
     Widget? secondaryAction,
+    bool inlineAction = false,
   }) {
     return ModelSettingsCard(
       padding: const EdgeInsets.all(14),
@@ -405,9 +424,10 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
               SetupIconTile(icon, color: color),
               const SizedBox(width: 12),
               Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
+              if (inlineAction && action != null) action,
             ],
           ),
-          if (action != null || secondaryAction != null)
+          if (!inlineAction && (action != null || secondaryAction != null))
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
@@ -540,7 +560,7 @@ class _TermuxSetupPageState extends ConsumerState<TermuxSetupPage> {
       '必须用 F-Droid / GitHub 版 Termux，Play 版已废弃跑不通。',
       '请关闭 Termux 的电池优化，并装 Termux:Boot 以便开机自启保活。',
       '首次 pkg install 需联网；国内慢可先执行 termux-change-repo 换源。',
-      '命令里已内置一次性公钥，私钥仅留在本机（不会导出/备份）。',
+      '命令里已内置本机公钥，私钥仅留在本机（不会导出/备份）。',
       '脚本会执行 termux-setup-storage 申请存储权限，同意后才能用'
           '「浏览手机存储」查看相册/下载等；拒绝只影响 /sdcard，不影响连接。',
     ];

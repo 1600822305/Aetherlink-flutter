@@ -5,7 +5,27 @@ import 'package:aetherlink_flutter/features/workspace/application/ssh_credential
 import 'package:aetherlink_flutter/features/workspace/application/workspace_store.dart';
 import 'package:aetherlink_flutter/features/workspace/application/workspace_view_providers.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/ssh_connection.dart';
+import 'package:aetherlink_flutter/features/workspace/domain/ssh_keygen.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
+
+/// Termux 接入脚本所用私钥在凭据 KV 里的固定条目。
+const String kTermuxSetupKeyId = 'termux_setup_key';
+
+/// 取回上次生成的 Termux 接入密钥对，没有才新生成并落库。用户在 Termux 里跑过
+/// 的命令授权的是那把公钥，每次进页面换新钥会让「测试连接」认证失败。
+Future<SshGeneratedKeyPair> loadOrCreateTermuxKeyPair(
+  SshCredentialStore credentials,
+) async {
+  final pem = (await credentials.read(kTermuxSetupKeyId))?.privateKeyPem;
+  final saved = pem == null ? null : SshKeygen.fromPrivateKeyPem(pem);
+  if (saved != null) return saved;
+  final keys = SshKeygen.generateEd25519();
+  await credentials.save(
+    kTermuxSetupKeyId,
+    SshCredential(privateKeyPem: keys.privateKeyPem),
+  );
+  return keys;
+}
 
 /// Shared "create an SSH connection + its workspace" helpers, factored out of
 /// the SSH connection form so the Termux one-tap flow (设计文档 §10.5 / Termux-A)
