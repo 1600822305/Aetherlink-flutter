@@ -11,6 +11,25 @@ void main() {
         .single;
     expect(skill.name, 'MCP 服务器管理');
     expect(skill.enabled, isTrue);
+    expect(skill.version, '2.0.0');
+    expect(McpManageActions.all.toSet(), hasLength(15));
+    for (final action in McpManageActions.all) {
+      expect(skill.content, contains('`$action`'));
+    }
+    for (final keyword in [
+      'possibleDuplicateIds',
+      'COMMAND_NOT_FOUND',
+      'AUTH_FAILED',
+      'DISCOVERY_FAILED',
+      'load_mcp_tools',
+      'current_profile',
+      'CONFIG_CONFLICT',
+      'PERMISSION_DENIED',
+      'credentialsDropped',
+      'exposedNames',
+    ]) {
+      expect(skill.content, contains(keyword));
+    }
     expect(skill.content, contains('manage_mcp'));
     expect(skill.content, contains('stdio'));
     expect(skill.content, contains('mcpServers 条目'));
@@ -39,7 +58,13 @@ void main() {
     for (final action in McpManageActions.readOnly) {
       expect(mcpManageNeedsConfirmation({'action': action}), isFalse);
     }
-    for (final action in ['add', 'update', 'toggle', 'remove']) {
+    expect(
+      mcpManageNeedsConfirmation({'action': 'tools', 'refresh': true}),
+      isTrue,
+    );
+    for (final action in McpManageActions.all.where(
+      (a) => !McpManageActions.readOnly.contains(a),
+    )) {
       expect(mcpManageNeedsConfirmation({'action': action}), isTrue);
     }
     expect(mcpManageNeedsConfirmation({}), isTrue);

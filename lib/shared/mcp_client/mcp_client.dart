@@ -82,6 +82,7 @@ class McpClient {
   /// the original wire name is preserved for dispatch.
   Future<List<McpDiscoveredTool>> listTools(String serverName) async {
     final out = <McpDiscoveredTool>[];
+    final seen = <String>{};
     String? cursor;
     for (var page = 0; page < _kMaxToolListPages; page++) {
       final result = await _request(
@@ -95,7 +96,7 @@ class McpClient {
       for (final raw in tools) {
         if (raw is! Map) continue;
         final name = raw['name'];
-        if (name is! String || name.isEmpty) continue;
+        if (name is! String || name.trim().isEmpty || !seen.add(name)) continue;
         final schema = raw['inputSchema'];
         out.add(
           McpDiscoveredTool(

@@ -1,5 +1,5 @@
 // MCP 服务器添加 / 编辑独立页：替代原先的 AlertDialog 表单，外部服务器与
-// stdio（移动端）两个入口复用本页 —— 外部入口可选类型（SSE / HTTP / 内存 /
+// stdio（移动端）两个入口复用本页 —— 外部入口可选类型（SSE / HTTP /
 // stdio），stdio 入口锁定类型并带运行环境（工作区）/ 环境变量 / 工作目录等
 // 字段。页面风格对齐设置页：顶栏返回 + 标题 + 右侧提交按钮，正文单卡片
 // 紧凑表单。确认后通过 Navigator.pop 返回 McpServer 草稿，由调用方持久化。
@@ -10,6 +10,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/di/workspace_access.dart';
 import 'package:aetherlink_flutter/core/platform/platform_providers.dart';
+import 'package:aetherlink_flutter/core/utils/id_generator.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_server_detail_page.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
@@ -102,11 +103,7 @@ class _McpServerEditPageState extends ConsumerState<McpServerEditPage> {
     if (_isHttp) return _baseUrl.text.trim().isNotEmpty;
     if (_isStdio) {
       if (_command.text.trim().isEmpty) return false;
-      // stdio tab 入口要求选运行环境；外部入口保持旧对话框的宽松校验。
-      // 桌面端可在本机直启，不必选工作区。
-      if (widget.stdioOnly &&
-          _workspaceId == null &&
-          !ref.read(deviceInfoApiProvider).isDesktop) {
+      if (_workspaceId == null && !ref.read(deviceInfoApiProvider).isDesktop) {
         return false;
       }
     }
@@ -132,7 +129,7 @@ class _McpServerEditPageState extends ConsumerState<McpServerEditPage> {
     final base =
         widget.initial ??
         McpServer(
-          id: DateTime.now().millisecondsSinceEpoch.toString(),
+          id: generateId('mcp'),
           name: '',
           type: _type,
           headers: const {},
@@ -247,7 +244,6 @@ class _McpServerEditPageState extends ConsumerState<McpServerEditPage> {
                       for (final t in const [
                         McpServerType.sse,
                         McpServerType.streamableHttp,
-                        McpServerType.inMemory,
                         McpServerType.stdio,
                       ])
                         AppSelectOption<McpServerType>(

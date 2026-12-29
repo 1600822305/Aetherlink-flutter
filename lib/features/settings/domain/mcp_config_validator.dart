@@ -105,12 +105,7 @@ McpConfigValidation validateMcpServerConfig({
         !uri.hasScheme ||
         (uri.scheme != 'http' && uri.scheme != 'https') ||
         uri.host.isEmpty) {
-      issues.add(
-        McpConfigIssue(
-          'url',
-          '远程服务器需要有效的 HTTP(S) URL（当前：${url.isEmpty ? '空' : url}）',
-        ),
-      );
+      issues.add(const McpConfigIssue('url', '远程服务器需要有效的 HTTP(S) URL'));
     }
   }
 
@@ -225,7 +220,7 @@ Map<String, Object?> mcpConfigViewOf(McpServer server) => {
     if (scoped == null && current['headers'] != null) credentialsDropped = true;
     next['headers'] = scoped;
   }
-  if (commandChanged || argsChanged) {
+  if (commandChanged || argsChanged || current['cwd'] != next['cwd']) {
     final scoped = targetScopedSecret(patch['env']);
     if (scoped == null && current['env'] != null) credentialsDropped = true;
     next['env'] = scoped;
@@ -248,6 +243,33 @@ Object? targetScopedSecret(Object? provided) {
 /// 运行环境是否变化（`update` 换工作区等同于换执行目标）。
 bool mcpRunEnvironmentChanged(McpServer current, String? workspaceId) =>
     (workspaceId ?? '') != (current.workspaceId ?? '');
+
+/// 查重只提示候选，不比较或公开凭据，也不自动合并不同账号。
+bool mcpSameLaunchTarget(McpServer a, McpServer b) {
+  if (a.isHttp && b.isHttp) {
+    return (a.type == McpServerType.streamableHttp) ==
+            (b.type == McpServerType.streamableHttp) &&
+        Uri.tryParse(a.baseUrl ?? '') == Uri.tryParse(b.baseUrl ?? '');
+  }
+  return a.isStdio &&
+      b.isStdio &&
+      a.workspaceId == b.workspaceId &&
+      a.command == b.command &&
+      a.cwd == b.cwd &&
+      _sameValue(a.args ?? const [], b.args ?? const []);
+}
+
+List<String> reusedMcpCredentialKeys(McpServer old, McpServer next) {
+  if (!next.isExternal || mcpSameLaunchTarget(old, next)) return const [];
+  final previous = next.isHttp ? old.headers : old.env;
+  final current = next.isHttp ? next.headers : next.env;
+  if (previous == null || current == null) return const [];
+  return [
+    for (final entry in current.entries)
+      if (entry.value.isNotEmpty && previous.containsValue(entry.value))
+        entry.key,
+  ];
+}
 
 /// 合并后的配置是否仍指向同一台外部服务器（供执行前复核目标用）。
 bool mcpServerTargetsSameConnection(McpServer a, McpServer b) =>

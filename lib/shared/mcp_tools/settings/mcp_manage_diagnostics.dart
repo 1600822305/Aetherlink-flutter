@@ -6,6 +6,7 @@ import 'package:aetherlink_flutter/app/di/mcp_management_access.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_connection_manager.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_exceptions.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_approval.dart';
@@ -24,7 +25,7 @@ McpManageError mcpDiagnosticError(Object error, String stage) {
     ),
     _
         when RegExp(
-          'command not found|executable file not found|no such file or directory|找不到指定的文件|enoent',
+          'command not found|executable file not found|no such file or directory|找不到指定的文件|enoent|退出码 127',
         ).hasMatch(message) =>
       (McpManageErrorCode.commandNotFound, '找不到启动程序或所需文件，请核对路径和依赖', false),
     _
@@ -56,6 +57,51 @@ McpManageError mcpDiagnosticError(Object error, String stage) {
   );
 }
 
+String mcpRecoveryHint(McpManageError error) => switch (error.code) {
+  McpManageErrorCode.authFailed => '在设置中更新凭据并核对访问权限，再测试连接。',
+  McpManageErrorCode.commandNotFound => '在所选环境检查程序路径和依赖，修复后再测试。',
+  McpManageErrorCode.workspaceUnavailable => '重新选择可执行的工作区，检查终端或 SSH 连接。',
+  McpManageErrorCode.connectTimeout ||
+  McpManageErrorCode.connectionLost => '检查网络或进程日志，服务恢复后再测试。',
+  McpManageErrorCode.handshakeFailed => '检查服务地址、传输类型和 MCP 协议支持。',
+  McpManageErrorCode.discoveryFailed => '检查服务端 tools/list 响应，再测试刷新清单。',
+  _ => '核对配置与最近日志，确认原因后再试。',
+};
+
+class McpServerSnapshot {
+  McpServerSnapshot(
+    McpConnectionManager manager,
+    McpServer server, {
+    required this.attached,
+    required bool? activated,
+  }) : state = manager.stateOf(server.id, includeLogs: false),
+       toolCount = manager.cachedTools(server)?.length,
+       failure = manager.discoveryError(server.id) {
+    loaded = activated == null
+        ? null
+        : activated &&
+              attached == true &&
+              server.isActive &&
+              (toolCount ?? 0) > 0;
+  }
+
+  final McpServerRuntimeState state;
+  final int? toolCount;
+  final String? failure;
+  final bool? attached;
+  late final bool? loaded;
+  bool? get discovered => toolCount != null
+      ? true
+      : failure != null
+      ? false
+      : null;
+  McpManageError? get error => state.error != null
+      ? mcpDiagnosticError(state.error!, McpManageStage.connect)
+      : failure != null
+      ? mcpDiagnosticError(failure!, McpManageStage.discovery)
+      : null;
+}
+
 class McpDiagnostics {
   McpDiagnostics(this.ref, this.task);
   final Ref ref;
@@ -74,22 +120,14 @@ class McpDiagnostics {
   }
 
   Map<String, Object?> summary(McpServer s, Set<String>? ids) {
-    final state = manager.stateOf(s.id);
-    final cached = manager.cachedTools(s);
-    final failure = manager.discoveryError(s.id);
     final attached = ids?.contains(s.id);
-    final loaded = task == null
-        ? null
-        : attached == true &&
-              s.isActive &&
-              cached != null &&
-              cached.isNotEmpty &&
-              task!.loadedServerIds.contains(s.id);
-    final error = state.error != null
-        ? mcpDiagnosticError(state.error!, McpManageStage.connect)
-        : failure != null
-        ? mcpDiagnosticError(failure, McpManageStage.discovery)
-        : null;
+    final view = McpServerSnapshot(
+      manager,
+      s,
+      attached: attached,
+      activated: task?.loadedServerIds.contains(s.id),
+    );
+    final error = view.error;
     return {
       'id': s.id,
       'name': s.name,
@@ -98,14 +136,10 @@ class McpDiagnostics {
       'enabled': s.isActive,
       'isActive': s.isActive,
       'attached': attached,
-      'runtime': state.status.name,
-      'loaded': loaded,
-      'discovered': cached != null
-          ? true
-          : failure != null
-          ? false
-          : null,
-      'toolCount': cached?.length,
+      'runtime': view.state.status.name,
+      'loaded': view.loaded,
+      'discovered': view.discovered,
+      'toolCount': view.toolCount,
       if (s.workspaceId != null) 'workspaceId': s.workspaceId,
       if (error != null) 'error': error.toJson(),
       if (!s.isActive)
@@ -114,9 +148,11 @@ class McpDiagnostics {
         'nextAction': _next(error)
       else if (attached == false)
         'nextAction': 'attach'
-      else if (cached == null)
+      else if (view.toolCount == null)
         'nextAction': 'test'
-      else if (cached.isNotEmpty && loaded == false)
+      else if (view.toolCount == 0)
+        'nextAction': 'tools'
+      else if (view.loaded == false)
         'nextAction': 'load_mcp_tools',
     };
   }

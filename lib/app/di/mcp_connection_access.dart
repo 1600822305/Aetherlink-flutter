@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart' show StreamProvider;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -12,11 +13,47 @@ import 'package:aetherlink_flutter/shared/mcp_client/connection/stdio_mcp_connec
 import 'package:aetherlink_flutter/shared/mcp_client/process/local_process_launcher.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
 
+import 'package:aetherlink_flutter/app/di/app_settings_access.dart';
+import 'package:aetherlink_flutter/app/di/memory_access.dart';
+import 'package:aetherlink_flutter/features/agent/application/engine/agent_control_tools.dart';
+import 'package:aetherlink_flutter/features/agent/application/engine/agent_subagent.dart';
+import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/agent_file_tool_definitions.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/mcp_bridge_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/skill_read_tool.dart';
+
 part 'mcp_connection_access.g.dart';
 
-final mcpCatalogChangesProvider = StreamProvider.autoDispose<String>(
-  (ref) => ref.watch(mcpConnectionManagerProvider).catalogChanges,
-);
+const _kConflictKey = 'mcp_tool_name_conflicts_v1';
+
+final _reservedNames = {
+  for (final group in kBuiltinMcpTools.values)
+    for (final tool in group) tool.name,
+  for (final tool in [
+    ...kAgentControlToolDefinitions,
+    ...kAgentFileToolDefinitions,
+  ])
+    tool.name,
+  kSpawnSubagentToolDefinition.name,
+  kEnterPlanModeToolDefinition.name,
+  kExitPlanModeToolDefinition.name,
+  kReadSkillToolName,
+  kLoadMcpToolsToolName,
+  kMcpBridgeToolName,
+  kBuiltinWebSearchToolName,
+  kGenerateImageToolName,
+  kGenerateVideoToolName,
+  kSearchMemoryToolName,
+};
+
+final mcpCatalogChangesProvider = StreamProvider.autoDispose<(String, int)>((
+  ref,
+) {
+  final pool = ref.watch(mcpConnectionManagerProvider);
+  return pool.catalogChanges.map((id) => (id, pool.catalogVersion(id)));
+});
 
 /// The live connection pool for every external MCP server (HTTP + stdio),
 /// shared by the whole app: the chat / agent tool-call loops dispatch through
@@ -32,6 +69,18 @@ McpConnectionManager mcpConnectionManager(Ref ref) {
   Dio? dio;
   NetworkProxyConfig? dioProxy;
   final manager = McpConnectionManager(
+    reservedToolNames: _reservedNames,
+    readConflicts: () async {
+      final value = await ref
+          .read(appSettingsStoreProvider)
+          .getSetting(_kConflictKey);
+      if (value == null) return {};
+      final decoded = jsonDecode(value);
+      return (decoded as List).whereType<String>().toSet();
+    },
+    saveConflicts: (names) => ref
+        .read(appSettingsStoreProvider)
+        .saveSetting(_kConflictKey, jsonEncode(names.toList()..sort())),
     connectors: [
       HttpMcpConnector(
         dio: () {

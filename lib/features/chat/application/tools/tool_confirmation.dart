@@ -1,6 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/app/di/mcp_binding_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_servers_access.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
@@ -27,7 +30,9 @@ bool toolNeedsConfirmation(
 }) {
   final management = mcpManagementArgs(route, args);
   if (management != null) return mcpManageNeedsConfirmation(management);
-  return (route is SettingsToolRoute &&
+  return route is RemoteToolRoute ||
+      route is StdioToolRoute ||
+      (route is SettingsToolRoute &&
           inferSettingsPermission(toolName) ==
               SettingsToolPermission.confirm) ||
       (route is SettingsToolRoute &&
@@ -77,8 +82,44 @@ Future<McpApprovalCheck> prepareMcpApproval(
   McpTaskContext? task,
 }) async {
   final inner = mcpManagementArgs(route, args);
-  if (inner == null) return (snapshot: null, error: null);
-  return captureMcpApprovalSnapshot(ref, inner, task: task);
+  if (inner != null) return captureMcpApprovalSnapshot(ref, inner, task: task);
+  if (route
+      case RemoteToolRoute(:final server) || StdioToolRoute(:final server)) {
+    return (
+      snapshot: McpApprovalSnapshot.external(server, route.toolName),
+      error: null,
+    );
+  }
+  if (route is BridgeToolRoute) {
+    final target = parseMcpBridgeArgs(args);
+    if (target != null &&
+        target.isCall &&
+        builtinToolRouteOf(target.serverName, target.toolName ?? '') == null) {
+      try {
+        final matches = (await ref.read(
+          mcpServersProvider.future,
+        )).where((s) => s.name == target.serverName);
+        if (matches.length == 1 &&
+            matches.single.isExternal &&
+            matches.single.isActive &&
+            target.toolName != null &&
+            !(matches.single.disabledTools?.contains(target.toolName) ??
+                false)) {
+          return (
+            snapshot: McpApprovalSnapshot.external(
+              matches.single,
+              target.toolName!,
+            ),
+            error: null,
+          );
+        }
+      } on Object {
+        return (snapshot: null, error: kMcpApprovalConflict);
+      }
+      return (snapshot: null, error: kMcpApprovalConflict);
+    }
+  }
+  return (snapshot: null, error: null);
 }
 
 String approvalGraceKey(
@@ -87,6 +128,7 @@ String approvalGraceKey(
   Map<String, Object?> args, {
   McpApprovalSnapshot? snapshot,
 }) {
+  if (snapshot?.externalTool != null) return snapshot!.scopeKey;
   final inner = mcpManagementArgs(route, args);
   if (inner != null) return snapshot?.scopeKey ?? mcpManageScopeKey(inner);
   if (route is BridgeToolRoute) {
@@ -159,6 +201,12 @@ String toolConfirmSummary(
   McpApprovalSnapshot? snapshot,
 }) {
   if (snapshot != null) {
+    if (snapshot.externalTool != null) {
+      final s = snapshot.server;
+      return redactMcpText(
+        '调用外部 MCP「${s.name}」 · ${snapshot.externalTool}\n服务器 ID    ${s.id}',
+      );
+    }
     final inner = toolName == kMcpBridgeToolName
         ? parseMcpBridgeArgs(args)?.arguments ?? const <String, Object?>{}
         : args;

@@ -65,10 +65,20 @@ class SseClientTransport implements McpTransport {
       throw const McpTransportException('SSE 连接未返回数据流');
     }
 
-    _subscription = decodeSse(body.stream).listen(
+    // 取消 HTTP 时 Dio 会向仍被 async* 解码器等待的流投递取消异常。
+    // 在解码前只吸收本连接主动关闭产生的取消，保留真实的断线错误。
+    final bytes = body.stream.handleError(
+      (Object _) {},
+      test: (error) =>
+          _cancel.isCancelled &&
+          error is DioException &&
+          CancelToken.isCancel(error),
+    );
+    _subscription = decodeSse(bytes).listen(
       _onEvent,
       onError: _onStreamError,
       onDone: () {
+        if (_cancel.isCancelled) return;
         if (!_endpointReady.isCompleted) {
           _endpointReady.completeError(
             const McpTransportException('SSE 流在握手前关闭'),
@@ -99,6 +109,7 @@ class SseClientTransport implements McpTransport {
       await _dio.postUri<void>(
         endpoint,
         data: jsonEncode(message),
+        cancelToken: _cancel,
         options: Options(
           validateStatus: (status) => status != null && status < 400,
           headers: {
@@ -114,6 +125,9 @@ class SseClientTransport implements McpTransport {
 
   @override
   Future<void> close() async {
+    if (_subscription != null && !_endpointReady.isCompleted) {
+      _endpointReady.completeError(const McpCancelledException());
+    }
     _cancel.cancel('closed');
     await _subscription?.cancel();
     if (!_controller.isClosed) await _controller.close();
@@ -122,8 +136,21 @@ class SseClientTransport implements McpTransport {
   void _onEvent(SseEvent event) {
     if (event.event == 'endpoint') {
       final raw = event.data.trim();
-      _endpoint = raw.isEmpty ? _url : _url.resolve(raw);
-      if (!_endpointReady.isCompleted) _endpointReady.complete();
+      if (_endpointReady.isCompleted) return;
+      final endpoint = Uri.tryParse(raw);
+      final resolved = endpoint == null ? null : _url.resolveUri(endpoint);
+      if (resolved == null ||
+          resolved.scheme != _url.scheme ||
+          resolved.host != _url.host ||
+          resolved.port != _url.port ||
+          resolved.userInfo != _url.userInfo) {
+        _endpointReady.completeError(
+          const McpTransportException('SSE endpoint 无效或与配置目标不同源'),
+        );
+        return;
+      }
+      _endpoint = resolved;
+      _endpointReady.complete();
       return;
     }
     if (_controller.isClosed) return;

@@ -18,6 +18,10 @@ class McpBindings {
   Future<AgentProfile?> profile(String id) =>
       ref.read(agentDaoProvider).getProfile(id);
 
+  bool isAttached(String profileId, String serverId) => ref
+      .read(agentProfilesProvider)
+      .any((p) => p.id == profileId && p.mcpServerIds.contains(serverId));
+
   Future<Set<String>> references(String serverId) async => {
     for (final p in await ref.read(agentDaoProvider).getAllProfiles())
       if (p.mcpServerIds.contains(serverId)) p.id,

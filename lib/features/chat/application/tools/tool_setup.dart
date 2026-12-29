@@ -7,6 +7,7 @@ import 'package:aetherlink_flutter/app/di/memory_access.dart';
 import 'package:aetherlink_flutter/features/chat/application/input_modes_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/mcp_tools_controller.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
+import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/skill.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
@@ -111,8 +112,14 @@ Future<McpSetup> buildMcpSetup(
     return McpSetup(mode: toolsState.mode, tools: tools, routes: routes);
   }
 
-  final servers = await ref.read(mcpServersProvider.future);
-  // 外部服务器先并行发现完，再按配置顺序合并，重名时的先到先得不受影响。
+  List<McpServer> servers;
+  try {
+    servers = await ref.read(mcpServersProvider.future);
+  } on Object {
+    // 设置页负责提示读取失败。无法确认授权时跳过配置中的工具，普通对话仍可继续。
+    servers = const [];
+  }
+  // 整批发现结束后从连接池取同一份消歧快照。
   final discoveredByServer = await ref
       .read(mcpConnectionManagerProvider)
       .discoverTools(
@@ -157,7 +164,7 @@ Future<McpSetup> buildMcpSetup(
 
     // External (HTTP / stdio) servers: discover tools live; the manager
     // already filters out `disabledTools` and prefixes names for collision
-    // safety. First-wins on duplicate exposed names.
+    // safety.
     // An unreachable or slow server is absent: skipped for this turn, with
     // the reason visible in the settings status panel.
     for (final tool

@@ -7,7 +7,6 @@ import 'package:aetherlink_flutter/app/di/mcp_binding_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/core/utils/id_generator.dart';
 import 'package:aetherlink_flutter/features/settings/domain/mcp_config_validator.dart';
-import 'package:aetherlink_flutter/shared/config/builtin_mcp_servers.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 
 part 'mcp_servers_controller.g.dart';
@@ -58,16 +57,14 @@ class McpConfigInvalidException implements Exception {
   String toString() => message;
 }
 
-/// The configured MCP servers, persisted through the app-level key/value store
-/// as a JSON list — the Phase A port of the web `MCPServerStore` + the
-/// configuration slice of `MCPService` (add / update / remove / toggle / import
-/// / addBuiltin). No connections are opened and no tools run yet; those depend
-/// on the request layer (Phase C). The 外部服务器 tab is everything whose name is
-/// not a built-in; the 内置工具 / 智能助手 tabs are driven by `kBuiltinMcpServers`.
-///
-/// 全部写入都走 [commit]：串行执行、重新读取最新配置、核对审批时的目标、
-/// 提交后再发布状态并对账（管理工具重构方案 §5.1）。
-@Riverpod(keepAlive: true)
+// 数据损坏时等待用户修复，框架默认的连续重试会让每次发现都等待数十秒。
+Duration? _retryRead(int count, Object error) =>
+    error is FormatException || error is Error || count > 0
+    ? null
+    : const Duration(milliseconds: 200);
+
+/// 全局配置沿用 mcp_servers JSON。所有变更由 commit 串行写入，提交后再对账。
+@Riverpod(keepAlive: true, retry: _retryRead)
 class McpServers extends _$McpServers {
   @override
   Future<List<McpServer>> build() async {
@@ -113,7 +110,7 @@ class McpServers extends _$McpServers {
       Future<List<McpServer>> persist() async {
         if (isCanceled?.call() == true) throw const McpWriteCancelled();
         // 读取失败时直接抛错：不能用空列表覆盖已有配置。
-        final latest = await _readPersisted();
+        final latest = List<McpServer>.unmodifiable(await _readPersisted());
         if (expected != null) {
           final current = latest.where((s) => s.id == expected.id).firstOrNull;
           if (current == null || current != expected) {
@@ -123,7 +120,8 @@ class McpServers extends _$McpServers {
           }
         }
         final next = change(latest);
-        if (bindingOnly) return next;
+        if (bindingOnly || identical(next, latest)) return next;
+        _checkIds(next);
         if (isCanceled?.call() == true) throw const McpWriteCancelled();
         await ref
             .read(appSettingsStoreProvider)
@@ -170,26 +168,34 @@ class McpServers extends _$McpServers {
   /// Appends a freshly-built server and persists (port of `MCPService.addServer`).
   Future<void> add(McpServer server) async {
     final validated = _validated(server);
-    await commit((latest) => <McpServer>[...latest, validated]);
+    await commit((latest) {
+      if (latest.any((s) => s.name == validated.name)) {
+        throw const McpNameConflictException('已有同名服务器，请编辑已有配置或更换名称');
+      }
+      return [...latest, validated];
+    });
   }
 
   /// Replaces the server sharing [server.id] and persists (port of
   /// `MCPService.updateServer`). Named [edit] to avoid `AsyncNotifier.update`.
-  Future<void> edit(McpServer server) async {
+  Future<void> edit(McpServer server, {McpServer? expected}) async {
     final validated = _validated(server);
-    await commit(
-      (latest) =>
-          latest.map((s) => s.id == validated.id ? validated : s).toList(),
-    );
+    await commit((latest) {
+      final old = latest.where((s) => s.id == validated.id).firstOrNull;
+      if (old == null) {
+        throw const McpConfigConflictException('服务器已删除，请重新选择');
+      }
+      if (old.name != validated.name &&
+          latest.any((s) => s.name == validated.name)) {
+        throw const McpNameConflictException('已有同名服务器，请更换名称');
+      }
+      return [for (final s in latest) s.id == validated.id ? validated : s];
+    }, expected: expected);
   }
 
-  /// 外部服务器统一走 [validateMcpServerConfig]：设置页表单、导入与管理工具
-  /// 不再各写一套规则。内置/助手（inMemory 与 `@aether/*`）沿用原有宽松路径。
+  /// 外部服务器不能通过改成内置名称绕过配置校验。
   McpServer _validated(McpServer server) {
-    if (server.type == McpServerType.inMemory ||
-        isBuiltinMcpServerName(server.name)) {
-      return server;
-    }
+    if (server.type == McpServerType.inMemory) return server;
     final validation = validateMcpServerConfig(
       id: server.id,
       name: server.name,
@@ -240,11 +246,16 @@ class McpServers extends _$McpServers {
   /// 开关直接驱动真实运行状态（见 [commit]）：stdio 启用即拉起子进程、
   /// 停用即结束进程；远程服务器停用时关掉活连接，启用后按需重连。
   /// 启动失败不回滚开关：状态/日志面板会显示 error，便于排查。
-  Future<void> toggleActive(String id, {required bool isActive}) async {
+  Future<void> toggleActive(
+    String id, {
+    required bool isActive,
+    McpServer? expected,
+  }) async {
     await commit(
       (latest) => latest
           .map((s) => s.id == id ? s.copyWith(isActive: isActive) : s)
           .toList(),
+      expected: expected,
     );
   }
 
@@ -256,10 +267,7 @@ class McpServers extends _$McpServers {
       if (latest.any((s) => s.name == builtin.name)) return latest;
       return <McpServer>[
         ...latest,
-        builtin.copyWith(
-          id: 'builtin-${DateTime.now().millisecondsSinceEpoch}',
-          isActive: true,
-        ),
+        builtin.copyWith(id: generateId('builtin'), isActive: true),
       ];
     });
   }
@@ -299,10 +307,23 @@ class McpServers extends _$McpServers {
       }
     });
 
+    var imported = 0;
     if (added.isNotEmpty) {
-      await commit((latest) => <McpServer>[...latest, ...added]);
+      await commit((latest) {
+        final names = latest.map((s) => s.name).toSet();
+        final next = [...latest];
+        for (final server in added) {
+          if (!names.add(server.name)) {
+            errors.add('${server.name}: 已有同名服务器');
+            continue;
+          }
+          next.add(server);
+          imported++;
+        }
+        return imported == 0 ? latest : next;
+      });
     }
-    return (imported: added.length, errors: errors);
+    return (imported: imported, errors: errors);
   }
 
   static String _encode(List<McpServer> servers) =>
@@ -311,10 +332,21 @@ class McpServers extends _$McpServers {
   static List<McpServer> _decode(String? raw) {
     if (raw == null || raw.isEmpty) return const <McpServer>[];
     final decoded = jsonDecode(raw);
-    if (decoded is! List) return const <McpServer>[];
-    return decoded
-        .whereType<Map<String, dynamic>>()
+    if (decoded is! List || decoded.any((s) => s is! Map<String, dynamic>)) {
+      throw const FormatException('MCP 配置格式异常，已保留原始数据');
+    }
+    final servers = decoded
+        .cast<Map<String, dynamic>>()
         .map(McpServer.fromJson)
         .toList();
+    _checkIds(servers);
+    return servers;
+  }
+
+  static void _checkIds(List<McpServer> servers) {
+    final ids = <String>{};
+    if (servers.any((s) => s.id.trim().isEmpty || !ids.add(s.id))) {
+      throw const FormatException('MCP 服务器 ID 为空或重复，已保留原始数据');
+    }
   }
 }

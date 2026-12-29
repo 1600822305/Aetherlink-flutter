@@ -65,6 +65,7 @@ import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/skill.dart';
 import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_discovered_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
@@ -202,6 +203,7 @@ Future<AgentRunCatalog> createAgentRunCatalog(
   final catalogsByMode = <AgentSessionMode, DynamicToolCatalog>{};
   Future<DynamicToolCatalog> catalogForMode(AgentSessionMode m) async {
     final ref = refOf();
+    if (task != null) await ref.read(agentProfilesProvider.notifier).hydrated;
     final latest = task == null
         ? profile
         : ref
@@ -219,6 +221,14 @@ Future<AgentRunCatalog> createAgentRunCatalog(
               previous.mcpVersions[entry.$2.id] ==
                   pool.catalogVersion(entry.$2.id),
         )) {
+      if (previous.discoveredMcpIds.length < eligible.length) {
+        unawaited(
+          pool.discoverTools(
+            eligible.where((s) => !previous.discoveredMcpIds.contains(s.id)),
+            deadline: Duration.zero,
+          ),
+        );
+      }
       return previous;
     }
     final c = _catalogFor(
@@ -227,7 +237,10 @@ Future<AgentRunCatalog> createAgentRunCatalog(
       enableSubagents: enableSubagents,
     );
     if (eligible.isNotEmpty) {
-      await pool.discoverTools(eligible, deadline: kMcpDiscoveryDeadline);
+      await pool.discoverTools(
+        eligible,
+        deadline: previous == null ? kMcpDiscoveryDeadline : Duration.zero,
+      );
       final current = task == null
           ? profile
           : ref
@@ -496,7 +509,7 @@ Future<Set<String>> _activatedDeferredKeys(
     activated.addAll(
       activatedMcpServerKeysFromEvents(
         events,
-        catalog.mcpServers,
+        ref.read(mcpServersProvider).asData?.value ?? const [],
       ).where((key) => catalog.deferred[key]?.isNotEmpty == true),
     );
   }
@@ -540,9 +553,10 @@ void _addMcpServerTools(
   for (final server in eligible) {
     catalog.mcpServers.add(server);
     catalog.mcpVersions[server.id] = pool.catalogVersion(server.id);
-    final discovered = pool.cachedTools(server) ?? const [];
+    final discovered = pool.cachedTools(server);
+    if (discovered != null) catalog.discoveredMcpIds.add(server.id);
     final defs = <McpToolDefinition>[];
-    for (final tool in discovered) {
+    for (final tool in discovered ?? const <McpDiscoveredTool>[]) {
       final exposed = tool.definition.name;
       if (catalog.routes.containsKey(exposed)) continue;
       defs.add(tool.definition);
@@ -946,22 +960,7 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
     ].join('\n');
   }
 
-  /// 外部 MCP 延迟组清单：只列服务器名 + 工具名（对标 CC 的
-  /// available-deferred-tools），完整定义经 load_mcp_tools 装载后
-  /// 下一轮注入。
-  List<String> _deferredMcpSection() {
-    final entries = _catalog.current.deferred.entries
-        .where((e) => e.key.startsWith(kMcpDeferredKeyPrefix))
-        .toList();
-    if (entries.isEmpty) return const [];
-    return [
-      '外部 MCP 服务器（未装载的组先调用 load_mcp_tools，优先传服务器 ID，'
-          '下一轮起可直接调用；重复装载无副作用）：',
-      for (final e in entries)
-        '- ${_catalog.current.deferredMcpLabels[e.key] ?? e.key} [${e.key.substring(kMcpDeferredKeyPrefix.length)}]：'
-            '${e.value.isEmpty ? '暂无工具，可用 manage_mcp status 查询' : [for (final d in e.value) d.name].join('、')}',
-    ];
-  }
+  List<String> _deferredMcpSection() => _catalog.current.mcpSummary();
 
   /// 已启用技能清单：read_skill 可读的技能名 + 一句话描述，
   /// 模型按需读取正文（决策 29 skills 联动 / 决策 30）。
@@ -1836,7 +1835,10 @@ class _PolicyApprovalGate implements ApprovalGate {
     final eventId = call.invocation?.eventId;
     final route = _catalog.routes[call.name];
     if (eventId != null &&
-        (route is SettingsToolRoute || route is BridgeToolRoute)) {
+        (route is SettingsToolRoute ||
+            route is BridgeToolRoute ||
+            route is RemoteToolRoute ||
+            route is StdioToolRoute)) {
       final check = await prepareMcpApproval(
         _refOf(),
         route!,
@@ -1942,12 +1944,19 @@ class _PolicyApprovalGate implements ApprovalGate {
       }
       return ApprovalRequirement.needsUser;
     }
+    final isMcpCall =
+        route is RemoteToolRoute ||
+        route is StdioToolRoute ||
+        route is BridgeToolRoute ||
+        mcpManagementArgs(route, args) != null;
     switch (hookVerdict?.outcome) {
       case AgentHookOutcome.block:
         return ApprovalRequirement.allow;
       case AgentHookOutcome.ask:
+        if (isMcpCall) break;
         return ApprovalRequirement.needsUser;
       case AgentHookOutcome.allow:
+        if (isMcpCall) break;
         if (route is TerminalToolRoute &&
             terminalCommandIsHighRisk(call.name, args)) {
           return ApprovalRequirement.needsUser;
@@ -1978,21 +1987,50 @@ class _PolicyApprovalGate implements ApprovalGate {
       return ApprovalRequirement.allow;
     }
 
+    final snapshot = _catalog.mcpApprovals[call.invocation?.eventId];
     final target = await _approvalTarget(
       ref,
       route,
       call.name,
       args,
       bridgeTarget,
-      _catalog.mcpApprovals[call.invocation?.eventId],
+      snapshot,
     );
+    final layers = await _ruleLayers(ref, task, workspaces);
     final decision = evaluatePermissionRequest(
       target.permission,
       target.patterns,
-      await _ruleLayers(ref, task, workspaces),
+      layers,
     );
+    final external = switch (route) {
+      RemoteToolRoute(:final server) ||
+      StdioToolRoute(:final server) => (server.name, route.toolName),
+      BridgeToolRoute() when snapshot?.externalTool != null => (
+        snapshot!.server.name,
+        snapshot.externalTool!,
+      ),
+      _ => null,
+    };
+    if (external case (final serverName, final toolName)) {
+      // 旧展示名只用于核对拒绝规则，不能将旧授权转给同前缀的新工具。
+      final legacy = buildFunctionCallToolName(serverName, toolName);
+      if (evaluatePermissionRequest(
+            'mcp:$serverName/$legacy',
+            target.patterns,
+            layers,
+          ).action ==
+          PermissionAction.deny) {
+        return ApprovalRequirement.forbid;
+      }
+    }
     if (decision.action == PermissionAction.deny) {
       return ApprovalRequirement.forbid;
+    }
+    if (hookVerdict?.outcome == AgentHookOutcome.ask) {
+      return ApprovalRequirement.needsUser;
+    }
+    if (hookVerdict?.outcome == AgentHookOutcome.allow) {
+      return ApprovalRequirement.allow;
     }
     // 硬约束：高危终端命令（提权/换根、黑名单、递归强删）强制
     // 审批，任何 allow 规则 / auto 模式均不覆盖。
@@ -2028,6 +2066,13 @@ class _PolicyApprovalGate implements ApprovalGate {
     McpBridgeTarget? bridge,
     McpApprovalSnapshot? snapshot,
   ) async {
+    if (snapshot?.externalTool != null) {
+      return (
+        permission: 'mcp:${snapshot!.server.name}/${snapshot.externalTool}',
+        patterns: [snapshot.scopeKey],
+        isExternal: true,
+      );
+    }
     if (snapshot != null) {
       return (
         permission: kMcpManageToolName,

@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 
 /// A tool discovered on an external server: the model-facing [definition] (with
@@ -7,6 +11,30 @@ class McpDiscoveredTool {
 
   final String toolName;
   final McpToolDefinition definition;
+
+  McpDiscoveredTool withName(String name) => name == definition.name
+      ? this
+      : McpDiscoveredTool(
+          toolName: toolName,
+          definition: McpToolDefinition(
+            name: name,
+            description: definition.description,
+            inputSchema: definition.inputSchema,
+          ),
+        );
+}
+
+/// 旧名称会折叠连续分隔符，双连字符因此不会占用任何未冲突的旧名称。
+String disambiguateMcpToolName(
+  String base,
+  String serverId,
+  String toolName, {
+  int attempt = 0,
+}) {
+  final key = jsonEncode([serverId, toolName, if (attempt > 0) attempt]);
+  final suffix = sha256.convert(utf8.encode(key)).toString().substring(0, 12);
+  final prefix = base.length > 49 ? base.substring(0, 49) : base;
+  return '${prefix.replaceFirst(RegExp(r'[_-]+$'), '')}--$suffix';
 }
 
 /// Port of the web `buildFunctionCallToolName`: derives a function-call-safe,

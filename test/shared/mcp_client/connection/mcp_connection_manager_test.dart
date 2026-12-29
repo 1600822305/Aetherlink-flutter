@@ -105,6 +105,17 @@ class _FakeTransport implements McpTransport {
   bool failNextRequest = false;
   bool isMute = false;
   int listRequests = 0;
+  List<String> toolNames = ['tool'];
+
+  void replyToList() => push({
+    'jsonrpc': '2.0',
+    'id': sent.lastWhere((m) => m['method'] == 'tools/list')['id'],
+    'result': {
+      'tools': [
+        for (final name in toolNames) {'name': name},
+      ],
+    },
+  });
   final sent = <Map<String, Object?>>[];
 
   /// Delivers a server-initiated [message].
@@ -133,7 +144,7 @@ class _FakeTransport implements McpTransport {
     final result = switch (message['method']) {
       'tools/list' => {
         'tools': [
-          {'name': 'tool'},
+          for (final name in toolNames) {'name': name},
         ],
       },
       'tools/call' => {
@@ -285,6 +296,25 @@ void main() {
       expect(server.initializeCount, 2);
     });
 
+    test('会话过期重试前先恢复真实清单再复核授权', () async {
+      final s = serverConfig();
+      await manager.listTools(s);
+      server.expireSession();
+      var checks = 0;
+      final result = await manager.callTool(
+        s,
+        'echo',
+        {'value': 42},
+        canCall: () {
+          checks++;
+          return manager.cachedTools(s)?.single.toolName == 'echo';
+        },
+      );
+      expect(checks, 2);
+      expect(result.text, 'echo: 42');
+      expect(server.initializeCount, 2);
+    });
+
     test('an unreachable server surfaces a transport error', () async {
       final dead = serverConfig().copyWith(baseUrl: 'http://localhost:1/mcp');
 
@@ -294,6 +324,55 @@ void main() {
       );
       expect(manager.stateOf(dead.id).status, McpServerStatus.error);
     });
+  });
+
+  test('旧 httpStream 经真实 SSE 发现并主动关闭时没有未处理的取消异常', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    late HttpResponse stream;
+    server.listen((request) async {
+      if (request.method == 'GET') {
+        stream = request.response;
+        stream.bufferOutput = false;
+        stream.headers.contentType = ContentType('text', 'event-stream');
+        stream.write('event: endpoint\ndata: /rpc\n\n');
+        await stream.flush();
+        return;
+      }
+      final msg = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      if (msg['id'] != null) {
+        final data = jsonEncode({
+          'jsonrpc': '2.0',
+          'id': msg['id'],
+          'result': {
+            if (msg['method'] == 'tools/list')
+              'tools': [
+                {'name': 'echo'},
+              ],
+          },
+        });
+        stream.write('event: message\ndata: $data\n\n');
+        await stream.flush();
+      }
+      request.response.statusCode = 202;
+      await request.response.close();
+    });
+    final dio = buildMcpDio();
+    final pool = McpConnectionManager(
+      connectors: [HttpMcpConnector(dio: () => dio)],
+    );
+    final cfg = McpServer(
+      id: 'legacy',
+      name: 'old',
+      isActive: true,
+      type: McpServerType.httpStream,
+      baseUrl: 'http://127.0.0.1:${server.port}/sse',
+    );
+    expect((await pool.listTools(cfg)).single.toolName, 'echo');
+    await pool.closeServer(cfg);
+    await pool.dispose();
+    dio.close(force: true);
+    await pumpEventQueue();
   });
 
   group('连接生命周期', () {
@@ -427,6 +506,158 @@ void main() {
     });
 
     tearDown(() => manager.dispose());
+
+    test('慢发现只等一次，主动刷新合并，清单不变不刷新目录', () async {
+      connector.muteDiscovery = true;
+      final cold = await manager.discoverTools([
+        config,
+        config,
+      ], deadline: const Duration(milliseconds: 40));
+      expect(cold, isEmpty);
+      final pending = connector.transports.single;
+      final next = await manager
+          .discoverTools([config], deadline: const Duration(seconds: 10))
+          .timeout(const Duration(seconds: 1));
+      expect(next, isEmpty);
+      final forced = manager.listTools(config, refresh: true);
+      final probe = manager.probe(config, isolated: false);
+      await pumpEventQueue();
+      expect(pending.listRequests, 1);
+      pending.replyToList();
+      expect((await forced).single.toolName, 'tool');
+      expect((await probe).tools.single.toolName, 'tool');
+      final version = manager.catalogVersion(config.id);
+      expect(version, greaterThan(0));
+      pending.isMute = false;
+      await Future.wait([
+        for (var i = 0; i < 12; i++) manager.listTools(config, refresh: true),
+      ]);
+      expect(pending.listRequests, 2);
+      expect(manager.catalogVersion(config.id), version);
+      expect((await manager.discoverTools([config]))[config.id], hasLength(1));
+      expect(pending.listRequests, 2);
+    });
+
+    test('同前缀工具跨档案和重建连接池保持映射，真实调用仍用原名', () async {
+      final first = config.copyWith(name: 'github-personal');
+      final second = first.copyWith(id: 'other', name: 'github-company');
+      Set<String> persisted = {};
+      McpConnectionManager create() => McpConnectionManager(
+        connectors: [connector],
+        readConflicts: () async => persisted,
+        saveConflicts: (names) async {
+          persisted = names;
+        },
+      );
+      final pool = create();
+      final old = (await pool.listTools(first)).single.definition.name;
+      final version = pool.catalogVersion(first.id);
+      final found = await pool.discoverTools([second, first]);
+      final names = found.map(
+        (id, tools) => MapEntry(id, tools.single.definition.name),
+      );
+      expect(names.values.toSet(), hasLength(2));
+      expect(names.values, isNot(contains(old)));
+      expect(pool.catalogVersion(first.id), greaterThan(version));
+      for (final s in [first, second]) {
+        final t = pool.cachedTools(s)!.single;
+        expect(t.definition.name, names[s.id]);
+        expect(t.definition.name, startsWith('$old--'));
+        await pool.callTool(s, t.toolName, {'id': s.id});
+      }
+      for (final (i, t) in connector.transports.indexed) {
+        final params = t.sent.last['params'] as Map;
+        expect(params['name'], 'tool');
+        expect(params['arguments'], {
+          'id': [first.id, second.id][i],
+        });
+      }
+      await pool.dispose();
+      expect(persisted, {old});
+      final restored = create();
+      addTearDown(restored.dispose);
+      for (final s in [second, first]) {
+        expect(
+          (await restored.listTools(s)).single.definition.name,
+          names[s.id],
+        );
+      }
+    });
+
+    test('同一服务清洗、截断和内置名冲突均消歧，原始重复项只保留一次', () async {
+      final pool = McpConnectionManager(
+        connectors: [connector],
+        reservedToolNames: {'local-reserved'},
+      );
+      addTearDown(pool.dispose);
+      await pool.listTools(config);
+      final long = 'x' * 80;
+      connector.transports.single.toolNames = [
+        'tool',
+        'tool',
+        'a-b',
+        'a_b',
+        'reserved',
+        '${long}1',
+        '${long}2',
+      ];
+      final result = await pool.listTools(config, refresh: true);
+      final names = result.map((t) => t.definition.name).toSet();
+      expect(result, hasLength(6));
+      expect(names, hasLength(6));
+      expect(names, contains('local-tool'));
+      expect(names, isNot(contains('local-reserved')));
+      for (final n in names) {
+        expect(n, matches(RegExp(r'^[a-zA-Z][a-zA-Z0-9_-]{0,62}$')));
+        expect(n, isNot(startsWith('mcp_')));
+      }
+    });
+
+    for (final change in ['delete', 'disable', 'blockTool', 'rename']) {
+      test('在途发现后$change：拒绝旧结果，不覆盖新清单或重新授权', () async {
+        manager.setDesiredServers([config]);
+        await manager.reconcile([config]);
+        connector.muteDiscovery = true;
+        final stale = manager.listTools(config);
+        final rejected = expectLater(stale, throwsA(isA<Exception>()));
+        await pumpEventQueue();
+        final transport = connector.transports.single;
+        final next = switch (change) {
+          'delete' => null,
+          'disable' => config.copyWith(isActive: false),
+          'blockTool' => config.copyWith(disabledTools: ['tool']),
+          _ => config.copyWith(name: 'renamed'),
+        };
+        final desired = [?next];
+        manager.setDesiredServers(desired);
+        transport.replyToList();
+        await rejected;
+        expect(manager.cachedTools(config), isNull);
+        await expectLater(
+          manager.callTool(config, 'tool', {}),
+          throwsA(isA<McpTransportException>()),
+        );
+        await manager.reconcile(desired);
+        if (next != null && next.isActive) {
+          transport.isMute = false;
+          final fresh = await manager.listTools(next);
+          if (change == 'blockTool') {
+            expect(fresh, isEmpty);
+            await expectLater(
+              manager.callTool(next, 'tool', {}),
+              throwsA(isA<McpTransportException>()),
+            );
+          } else {
+            expect(fresh.single.definition.name, 'renamed-tool');
+          }
+          expect(connector.transports, hasLength(1));
+        }
+        expect(
+          transport.sent.where((m) => m['method'] == 'tools/call'),
+          isEmpty,
+        );
+      });
+    }
 
     test('工具列表每条连接只拉一次，refresh 才重新拉', () async {
       await manager.listTools(config);

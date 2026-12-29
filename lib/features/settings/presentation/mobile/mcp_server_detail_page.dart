@@ -5,13 +5,17 @@ import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_status_access.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/settings/application/mcp_servers_controller.dart';
+import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_credential_dialog.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_server_delete_dialog.dart';
 import 'package:aetherlink_flutter/features/settings/domain/mcp_config_validator.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_diagnostics.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_connection_manager.dart';
+import 'package:aetherlink_flutter/features/settings/presentation/widgets/mcp_server_switch.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
+import 'package:aetherlink_flutter/shared/widgets/mcp_server_status.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/process/command_line.dart';
@@ -61,15 +65,28 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
   final _timeout = TextEditingController();
 
   McpServerType _type = McpServerType.sse;
-  bool _isActive = false;
   List<_KvPair> _headers = const [];
   List<_KvPair> _env = const [];
 
   // 测试连接 (remote servers): the tools discovered on the last successful run,
   // the in-flight flag, and the last error.
   List<McpToolDefinition>? _discovered;
-  bool _testing = false;
   Completer<void>? _cancelTest;
+  bool get _testing => _cancelTest != null;
+
+  void _clearDraftResult() {
+    _cancelTest?.complete();
+    _cancelTest = null;
+    _testError = null;
+    _discovered = null;
+  }
+
+  void _onDraftChanged(String _) {
+    if (_testing || _testError != null || _discovered != null) {
+      setState(_clearDraftResult);
+    }
+  }
+
   String? _testError;
 
   @override
@@ -91,7 +108,6 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     _description.text = server.description ?? '';
     _timeout.text = (server.timeout ?? 60).toString();
     _type = server.type;
-    _isActive = server.isActive;
     _headers = _pairsFrom(server.headers);
     _env = _pairsFrom(server.env);
   }
@@ -142,7 +158,6 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     final updated = base.copyWith(
       name: _name.text.trim(),
       type: _type,
-      isActive: _isActive,
       // 切换类型时清掉另一侧的传输字段：统一校验拒绝 command 与 url 并存。
       baseUrl: _isHttp ? _baseUrl.text.trim() : null,
       command: isStdio ? _command.text.trim() : null,
@@ -150,19 +165,40 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
           ? (argsText.isEmpty ? <String>[] : splitCommandLine(argsText))
           : null,
       description: _description.text.trim(),
-      timeout: int.tryParse(_timeout.text.trim()) ?? 60,
-      headers: _mapFrom(_headers),
-      env: _mapFrom(_env),
+      timeout: _timeout.text.trim().isEmpty
+          ? 60
+          : int.tryParse(_timeout.text.trim()) ?? 0,
+      headers: isStdio ? null : _mapFrom(_headers),
+      env: _isHttp ? null : _mapFrom(_env),
+      workspaceId: isStdio ? base.workspaceId : null,
+      cwd: isStdio ? base.cwd : null,
     );
+    if (!await confirmMcpCredentialTransfer(context, base, updated) ||
+        !mounted) {
+      return;
+    }
     try {
-      await ref.read(mcpServersProvider.notifier).edit(updated);
+      await ref.read(mcpServersProvider.notifier).edit(updated, expected: base);
     } on Object catch (error) {
       if (!mounted) return;
       _toast('保存失败：$error');
       return;
     }
     if (!mounted) return;
-    setState(() => _server = updated);
+    setState(() {
+      _server = _find(
+        ref.read(mcpServersProvider).asData?.value ?? const [],
+        widget.serverId,
+      );
+      _clearDraftResult();
+      if (base.type != updated.type) {
+        final unused = isStdio ? _headers : _env;
+        for (final pair in unused) {
+          pair.dispose();
+        }
+        unused.clear();
+      }
+    });
     _toast('保存成功');
   }
 
@@ -195,37 +231,43 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
       _toast(validated.summary);
       return;
     }
+    if (!await confirmMcpCredentialTransfer(context, base, snapshot) ||
+        !mounted) {
+      return;
+    }
+    final cancel = Completer<void>();
     setState(() {
-      _testing = true;
-      _testError = null;
-      _discovered = null;
+      _clearDraftResult();
+      _cancelTest = cancel;
     });
     final manager = ref.read(mcpConnectionManagerProvider);
-    _cancelTest = Completer<void>();
     try {
       final tools = (await manager.probe(
         snapshot,
         isolated: true,
-        cancelSignal: _cancelTest!.future,
+        cancelSignal: cancel.future,
       )).tools;
-      if (!mounted) return;
+      if (!mounted || cancel.isCompleted) return;
       setState(() {
-        _discovered = [for (final tool in tools) tool.definition];
-        _testing = false;
+        _discovered = [
+          for (final tool in tools) tool.withName(tool.toolName).definition,
+        ];
+        _cancelTest = null;
       });
-      _toast('连接成功，发现 ${tools.length} 个工具');
+      _toast('草稿验证成功，发现 ${tools.length} 个工具');
     } on Object catch (error) {
-      if (!mounted) return;
-      final message = error is McpProbeFailure
-          ? mcpDiagnosticError(error.cause, error.stage).message
-          : '测试未完成';
+      if (!mounted || cancel.isCompleted) return;
+      final issue = error is McpProbeFailure
+          ? mcpDiagnosticError(error.cause, error.stage)
+          : null;
+      final message = issue == null
+          ? '测试未完成'
+          : '${issue.code} · ${issue.message}。${mcpRecoveryHint(issue)}';
       setState(() {
-        _testing = false;
+        _cancelTest = null;
         _testError = message;
       });
       _toast('连接失败: $message');
-    } finally {
-      _cancelTest = null;
     }
   }
 
@@ -247,7 +289,11 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    final server = _server;
+    final server = _find(
+      ref.watch(mcpServersProvider).asData?.value ?? const [],
+      widget.serverId,
+    );
+    if (_server == null && server != null) _hydrate(server);
     if (server == null) {
       return Scaffold(
         appBar: ModelSettingsAppBar(
@@ -260,6 +306,9 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
       );
     }
 
+    if (_server!.copyWith(isActive: server.isActive) == server) {
+      _server = server;
+    }
     return Scaffold(
       appBar: ModelSettingsAppBar(
         title: 'MCP 服务器详情',
@@ -285,11 +334,23 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
           16 + MediaQuery.paddingOf(context).bottom,
         ),
         children: [
-          _basicInfoCard(context),
+          if (server.type != McpServerType.inMemory) ...[
+            ModelSettingsCard(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Expanded(child: McpStatusLine(server)),
+                  McpServerActions(server),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
+          _basicInfoCard(context, server),
           const SizedBox(height: 16),
           _advancedCard(context),
           const SizedBox(height: 16),
-          _toolsCard(context),
+          _toolsCard(context, server),
           const SizedBox(height: 16),
           _dangerCard(context),
         ],
@@ -297,7 +358,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     );
   }
 
-  Widget _basicInfoCard(BuildContext context) {
+  Widget _basicInfoCard(BuildContext context, McpServer server) {
     final theme = Theme.of(context);
     return ModelSettingsCard(
       padding: const EdgeInsets.all(16),
@@ -314,25 +375,13 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
                   style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
                 ),
               ),
-              if (_isActive)
-                const Padding(
-                  padding: EdgeInsets.only(right: 8),
-                  child: _StatusChip(),
-                ),
-              CustomSwitch(
-                value: _isActive,
-                onChanged: (v) async {
-                  setState(() => _isActive = v);
-                  await ref
-                      .read(mcpServersProvider.notifier)
-                      .toggleActive(_server!.id, isActive: v);
-                },
-              ),
+              McpServerSwitch(server),
             ],
           ),
           const SizedBox(height: 12),
           TextField(
             controller: _name,
+            onChanged: _onDraftChanged,
             decoration: const InputDecoration(
               labelText: '服务器名称',
               isDense: true,
@@ -346,7 +395,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
               for (final t in <McpServerType>[
                 McpServerType.sse,
                 McpServerType.streamableHttp,
-                McpServerType.inMemory,
+                if (_type == McpServerType.inMemory) McpServerType.inMemory,
                 McpServerType.stdio,
                 // httpStream is deprecated (no longer offered for new servers),
                 // but keep it selectable when an existing config already uses it.
@@ -357,12 +406,16 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
                   label: mcpServerTypeLabel(t),
                 ),
             ],
-            onChanged: (v) => setState(() => _type = v),
+            onChanged: (v) => setState(() {
+              _clearDraftResult();
+              _type = v;
+            }),
           ),
           if (_isHttp) ...[
             const SizedBox(height: 16),
             TextField(
               controller: _baseUrl,
+              onChanged: _onDraftChanged,
               decoration: const InputDecoration(
                 labelText: '服务器 URL',
                 hintText: 'https://example.com/mcp',
@@ -405,6 +458,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
           const SizedBox(height: 16),
           TextField(
             controller: _timeout,
+            onChanged: _onDraftChanged,
             keyboardType: TextInputType.number,
             decoration: const InputDecoration(
               labelText: '超时时间（秒）',
@@ -443,25 +497,30 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
             ],
           ),
           children: [
-            _kvEditor(
-              context,
-              label: '自定义请求头',
-              pairs: _headers,
-              keyHint: '如 Authorization',
-              valueHint: '如 Bearer xxxxxx',
-              addLabel: '添加请求头',
-              onChanged: (next) => setState(() => _headers = next),
-            ),
-            const SizedBox(height: 16),
-            _kvEditor(
-              context,
-              label: '环境变量',
-              pairs: _env,
-              keyHint: '如 API_KEY',
-              valueHint: '如 your-api-key',
-              addLabel: '添加环境变量',
-              onChanged: (next) => setState(() => _env = next),
-            ),
+            if (_type != McpServerType.stdio)
+              _kvEditor(
+                context,
+                label: '自定义请求头',
+                pairs: _headers,
+                keyHint: '如 Authorization',
+                valueHint: '如 Bearer xxxxxx',
+                addLabel: '添加请求头',
+                onChanged: (next) => setState(() {
+                  _clearDraftResult();
+                  _headers = next;
+                }),
+              ),
+            if (_type == McpServerType.inMemory) const SizedBox(height: 16),
+            if (!_isHttp)
+              _kvEditor(
+                context,
+                label: '环境变量',
+                pairs: _env,
+                keyHint: '如 API_KEY',
+                valueHint: '如 your-api-key',
+                addLabel: '添加环境变量',
+                onChanged: (next) => setState(() => _env = next),
+              ),
           ],
         ),
       ),
@@ -497,6 +556,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
                 Expanded(
                   child: TextField(
                     controller: pair.key,
+                    onChanged: _onDraftChanged,
                     decoration: InputDecoration(
                       hintText: keyHint,
                       isDense: true,
@@ -507,6 +567,10 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
                 Expanded(
                   child: TextField(
                     controller: pair.value,
+                    onChanged: _onDraftChanged,
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
                     decoration: InputDecoration(
                       hintText: valueHint,
                       isDense: true,
@@ -540,7 +604,12 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     );
   }
 
-  Widget _toolsCard(BuildContext context) {
+  Widget _toolsCard(BuildContext context, McpServer server) {
+    final external = server.type != McpServerType.inMemory;
+    if (external) ref.watch(mcpStatusProvider(server));
+    final cached = external
+        ? ref.read(mcpConnectionManagerProvider).cachedTools(server)
+        : null;
     return ModelSettingsCard(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -553,7 +622,9 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
               ),
               if (_isHttp)
                 OutlinedButton.icon(
-                  onPressed: _testing ? null : _testConnection,
+                  onPressed: _testing
+                      ? () => setState(_clearDraftResult)
+                      : _testConnection,
                   icon: _testing
                       ? const SizedBox(
                           width: 16,
@@ -561,12 +632,30 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(LucideIcons.plug, size: 16),
-                  label: Text(_testing ? '连接中' : '测试'),
+                  label: Text(_testing ? '取消' : '测试草稿'),
                 ),
             ],
           ),
           const SizedBox(height: 12),
-          if (_isHttp) _remoteTools(context) else _builtinTools(context),
+          if (!external)
+            _builtinTools(context)
+          else ...[
+            if (cached != null && cached.isNotEmpty)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text('正式连接 · ${cached.length} 个工具'),
+                children: [
+                  for (final tool in cached)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: _toolRow(context, tool.definition),
+                    ),
+                ],
+              )
+            else
+              Text(cached == null ? '正式连接尚无清单，可在上方菜单测试连接。' : '正式连接没有可用工具。'),
+            if (_isHttp) ...[const SizedBox(height: 8), _remoteTools(context)],
+          ],
         ],
       ),
     );
@@ -580,7 +669,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     final error = _testError;
     if (error != null) {
       return Text(
-        '连接失败：$error',
+        '草稿连接失败：$error',
         style: theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.error,
         ),
@@ -589,7 +678,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     final tools = _discovered;
     if (tools == null) {
       return Text(
-        '点击「测试」连接服务器并发现可用工具。',
+        '测试使用当前表单，临时连接不会改变已保存的运行状态。',
         style: theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.onSurfaceVariant,
         ),
@@ -597,7 +686,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     }
     if (tools.isEmpty) {
       return Text(
-        '连接成功，但该服务器未声明任何工具。',
+        '草稿连接成功，但没有可用工具。请检查清单和禁用状态。',
         style: theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.onSurfaceVariant,
         ),
@@ -606,9 +695,10 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        for (var i = 0; i < tools.length; i++) ...[
-          if (i > 0) const SizedBox(height: 12),
-          _toolRow(context, tools[i]),
+        const Text('草稿验证结果（原始工具名）'),
+        for (final tool in tools) ...[
+          const SizedBox(height: 12),
+          _toolRow(context, tool),
         ],
       ],
     );
@@ -721,31 +811,6 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
           ),
         ),
       ],
-    );
-  }
-}
-
-/// An outlined 运行中 status chip (port of the detail page's success `Chip`).
-class _StatusChip extends StatelessWidget {
-  const _StatusChip();
-
-  @override
-  Widget build(BuildContext context) {
-    const color = Color(0xFF22C55E);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.5)),
-      ),
-      child: const Text(
-        '运行中',
-        style: TextStyle(
-          fontSize: 11,
-          color: color,
-          fontWeight: FontWeight.w500,
-        ),
-      ),
     );
   }
 }

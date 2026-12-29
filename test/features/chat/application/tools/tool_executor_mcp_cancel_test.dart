@@ -8,6 +8,8 @@ import 'package:drift/native.dart';
 import 'package:aetherlink_flutter/core/database/app_database.dart';
 import 'package:aetherlink_flutter/core/database/database_provider.dart';
 import 'package:aetherlink_flutter/app/di/agent_runtime_access.dart';
+import 'package:aetherlink_flutter/app/di/agent_hooks_access.dart';
+import 'package:aetherlink_flutter/features/chat/application/tools/tool_confirmation.dart';
 import 'package:aetherlink_flutter/app/di/dynamic_tool_catalog.dart';
 import 'package:aetherlink_flutter/app/di/mcp_binding_access.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_profile_providers.dart';
@@ -107,9 +109,9 @@ const _server = McpServer(
 );
 
 void main() {
-  ({ChatToolExecutor executor, _Transport transport}) setUpExecutor({
+  Future<({ChatToolExecutor executor, _Transport transport})> setUpExecutor({
     required bool answersCalls,
-  }) {
+  }) async {
     final transport = _Transport(answersCalls: answersCalls);
     final manager = McpConnectionManager(connectors: [_Connector(transport)]);
     final container = ProviderContainer(
@@ -123,6 +125,7 @@ void main() {
       () => container.read(_refProvider),
       assistantId: () => 'assistant',
     );
+    await manager.listTools(_server);
     return (executor: executor, transport: transport);
   }
 
@@ -280,8 +283,22 @@ void main() {
         isNot(contains(name)),
       );
       await manage(McpTaskContext('b'), {'action': 'attach', 'id': id});
+      final otherCatalog = await createAgentRunCatalog(
+        () => ref,
+        b,
+        mode: AgentSessionMode.code,
+        taskId: 'other-task',
+      );
+      final otherTask = otherCatalog.task!..loadedServerIds = {id};
+      final other = ChatToolExecutor(
+        () => ref,
+        assistantId: () => '',
+        mcpTask: otherTask,
+      );
+      final otherRoute = otherCatalog.routes[name]!;
       await manage(task, {'action': 'detach', 'id': id});
       expect((await executor.runTool(route, name, {})).isError, isTrue);
+      expect((await other.runTool(otherRoute, name, {})).text, 'done');
       expect(
         (await catalog.syncToMode(AgentSessionMode.code)).routes,
         isNot(contains(name)),
@@ -295,10 +312,125 @@ void main() {
       expect((await chat.runTool(route, name, {})).text, 'done');
       await manage(task, {'action': 'toggle', 'id': id, 'enabled': false});
       expect((await chat.runTool(route, name, {})).isError, isTrue);
+      expect((await other.runTool(otherRoute, name, {})).isError, isTrue);
       await manage(task, {'action': 'toggle', 'id': id, 'enabled': true});
       expect((await McpBindings(ref).profile('b'))!.mcpServerIds, contains(id));
       await manage(task, {'action': 'remove', 'id': id});
       expect((await McpBindings(ref).profile('b'))!.mcpServerIds, isEmpty);
+    });
+
+    test('查重只返回候选 ID，直连和桥接审批绑定原名、ID 和配置', () async {
+      final task = McpTaskContext('a');
+      final id = (await manage(task, add))['id'] as String;
+      final result = await manage(task, {
+        'action': 'validate',
+        'name': 'alias',
+        'config': add['config'],
+      });
+      expect(result['possibleDuplicateIds'], [id]);
+      expect(result['nextAction'], 'get');
+      expect(transport.sent, isEmpty);
+      await manage(task, {'action': 'test', 'id': id});
+      final server = (await ref.read(mcpServersProvider.future)).single;
+      final route = externalToolRoute(server, 'echo');
+      const bridge = BridgeToolRoute();
+      const args = {'action': 'call', 'server': 'example', 'tool': 'echo'};
+      final direct = await prepareMcpApproval(ref, route, {});
+      final viaBridge = await prepareMcpApproval(ref, bridge, args);
+      expect(direct.snapshot!.scopeKey, viaBridge.snapshot!.scopeKey);
+      expect(
+        permissionOfToolRoute(route, 'example-echo--suffix'),
+        'mcp:example/echo',
+      );
+      expect(toolNeedsConfirmation(route, 'example-echo', {}), isTrue);
+      expect(
+        toolConfirmSummary('example-echo', {}, snapshot: direct.snapshot),
+        contains(id),
+      );
+      expect(direct.snapshot!.scopeKey, isNot(contains('private-value')));
+      final executor = ChatToolExecutor(() => ref, assistantId: () => 'chat');
+      expect(
+        (await executor.runTool(
+          bridge,
+          bridge.toolName,
+          args,
+          mcpApprovalSnapshot: viaBridge.snapshot,
+        )).text,
+        'done',
+      );
+      await manage(task, {
+        'action': 'update',
+        'id': id,
+        'config': {'timeout': 88},
+      });
+      final changed = await prepareMcpApproval(ref, bridge, args);
+      expect(changed.snapshot!.scopeKey, isNot(viaBridge.snapshot!.scopeKey));
+      expect(
+        (await executor.runTool(
+          bridge,
+          bridge.toolName,
+          args,
+          mcpApprovalSnapshot: viaBridge.snapshot,
+        )).isError,
+        isTrue,
+      );
+      expect(
+        (await executor.runTool(route, 'example-echo', {})).isError,
+        isTrue,
+      );
+      expect(
+        transport.sent.where((m) => m['method'] == 'tools/call'),
+        hasLength(1),
+      );
+    });
+
+    test('只改接入范围不重建其它档案目录，重复操作不写档案，事务回滚保留连接', () async {
+      final task = McpTaskContext('a');
+      final id = (await manage(task, add))['id'] as String;
+      await manage(task, {'action': 'test', 'id': id});
+      final catalog = await createAgentRunCatalog(
+        () => ref,
+        a,
+        mode: AgentSessionMode.code,
+        taskId: 't',
+      );
+      final before = catalog.current;
+      await manage(task, {'action': 'tools', 'id': id, 'refresh': true});
+      expect(await catalog.syncToMode(AgentSessionMode.code), same(before));
+      expect(
+        (await catalog.syncToMode(AgentSessionMode.plan)).mcpServers,
+        isEmpty,
+      );
+      await db.customStatement(
+        "CREATE TRIGGER no_writes BEFORE UPDATE ON agent_profile_rows BEGIN SELECT RAISE(ABORT, 'failed'); END",
+      );
+      await manage(task, {'action': 'attach', 'id': id});
+      await manage(McpTaskContext('b'), {'action': 'detach', 'id': id});
+      final remove = {'action': 'remove', 'id': id};
+      final check = await captureMcpApprovalSnapshot(ref, remove, task: task);
+      final failed = await runMcpManageTool(
+        ref,
+        remove,
+        task: task,
+        approvalSnapshot: check.snapshot,
+      );
+      expect(failed.isError, isTrue);
+      expect(await catalog.syncToMode(AgentSessionMode.code), same(before));
+      final name = before.deferred[mcpDeferredKey(id)]!.single.name;
+      task.loadedServerIds = {id};
+      final executor = ChatToolExecutor(
+        () => ref,
+        assistantId: () => '',
+        mcpTask: task,
+      );
+      expect(
+        (await executor.runTool(before.routes[name]!, name, {})).text,
+        'done',
+      );
+      expect(
+        transport.sent.where((m) => m['method'] == 'initialize'),
+        hasLength(1),
+      );
     });
 
     test('诊断按连接、握手和发现阶段给出安全错误，不回显原始内容', () {
@@ -342,7 +474,7 @@ void main() {
       ref.invalidate(mcpServersProvider);
       expect(await ref.read(mcpServersProvider.future), isEmpty);
       await db.customStatement('DROP TRIGGER fail_update');
-      final id = (await manage(task, add))['id'];
+      final id = (await manage(task, add))['id'] as String;
       await failWrites();
       await attempt({'action': 'remove', 'id': id});
       ref.invalidate(mcpServersProvider);
@@ -353,11 +485,11 @@ void main() {
   });
 
   test('外部工具正常返回结果', () async {
-    final (:executor, transport: _) = setUpExecutor(answersCalls: true);
+    final (:executor, transport: _) = await setUpExecutor(answersCalls: true);
 
     final result = await executor.runTool(
-      const RemoteToolRoute(_server, 'tool'),
-      'remote-tool',
+      const RemoteToolRoute(_server, 'echo'),
+      'remote-echo',
       const {},
     );
 
@@ -366,12 +498,12 @@ void main() {
   });
 
   test('取消信号让在途的外部工具调用立即以「已取消」结束，并通知服务端', () async {
-    final (:executor, :transport) = setUpExecutor(answersCalls: false);
+    final (:executor, :transport) = await setUpExecutor(answersCalls: false);
     final cancel = Completer<void>();
 
     final pending = executor.runTool(
-      const StdioToolRoute(_server, 'tool'),
-      'remote-tool',
+      const StdioToolRoute(_server, 'echo'),
+      'remote-echo',
       const {},
       cancelSignal: cancel.future,
     );
@@ -380,7 +512,7 @@ void main() {
     final result = await pending.timeout(const Duration(seconds: 2));
 
     expect(result.isError, isTrue);
-    expect(result.text, '工具 remote-tool 调用已取消');
+    expect(result.text, '工具 remote-echo 调用已取消');
     expect(transport.sent.last['method'], 'notifications/cancelled');
   });
 }

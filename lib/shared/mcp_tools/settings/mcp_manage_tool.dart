@@ -29,52 +29,36 @@ const String kMcpManageToolName = 'manage_mcp';
 const McpToolDefinition kMcpManageToolDefinition = McpToolDefinition(
   name: kMcpManageToolName,
   description:
-      '管理外部 MCP 服务器（全局配置）：list 列出 / workspaces 列出 stdio '
-      '可用运行环境 / validate 校验配置 / add 添加 / update 局部更新 / '
-      'toggle 启停 / remove 删除 / attach、detach 当前档案接入与移出 / '
-      'get 脱敏配置 / status 状态 / tools 工具清单 / test 验证 / logs 日志 / restart 重启。完整流程见'
-      '内置技能「MCP 服务器管理」（先 read_skill 再调用）。',
+      '管理外部 MCP。先 list 查重，validate 后 add，test 验证，attach 接入当前档案，'
+      '用 load_mcp_tools 装载。写入、日志和主动连接需授权。详见技能「MCP 服务器管理」。',
   inputSchema: {
     'type': 'object',
     'properties': {
-      'action': {
-        'type': 'string',
-        'enum': McpManageActions.all,
-        'description': '操作类型',
-      },
-      'id': {'type': 'string', 'description': '已保存服务器的稳定 ID（优先使用）'},
-      'name': {
-        'type': 'string',
-        'description': 'add 必填：服务器名称；update/toggle/remove 可用名称（须唯一）',
-      },
+      'action': {'type': 'string', 'enum': McpManageActions.all},
+      'id': {'type': 'string', 'description': '已保存目标优先用 ID'},
+      'name': {'type': 'string', 'description': 'validate/add 必填，定位须唯一'},
       'config': {
         'type': 'object',
         'description':
-            'add 必填、update 为局部补丁：服务器配置（Claude Desktop '
-            'mcpServers 条目格式，详见技能）',
+            'validate/add 必填，update 局部补丁，test 草稿不传 id。stdio 用 command/args；远程用 url，type 为 sse（默认）或 streamableHttp',
       },
       'attach': {
         'type': 'string',
         'enum': ['current_profile'],
-        'description': 'add 时同时接入当前任务档案',
+        'description': '仅 add',
       },
-      'refresh': {'type': 'boolean', 'description': 'tools 默认只读缓存，true 主动连接刷新'},
+      'refresh': {'type': 'boolean', 'description': '仅 tools，默认只查缓存'},
       'tail': {
         'type': 'integer',
         'minimum': 1,
         'maximum': 200,
-        'description': 'logs 最近行数，默认 30',
+        'description': 'logs 行数，默认 30',
       },
       'workspace': {
         'type': 'string',
-        'description':
-            'stdio 可选：运行环境工作区（id 或名称，用 workspaces 查看）；'
-            '缺省自动选（主终端后端优先）',
+        'description': 'stdio 工作区 ID 或名称，见 workspaces',
       },
-      'enabled': {
-        'type': 'boolean',
-        'description': 'toggle 必填：是否启用；add 时可选（默认 true，添加后立即启用）',
-      },
+      'enabled': {'type': 'boolean', 'description': 'toggle 必填，add 默认 true'},
     },
     'required': ['action'],
   },
@@ -332,8 +316,10 @@ Map<String, Object?> _summary(McpServer s, McpServerStatus status) => {
     'workspaceId': s.workspaceId,
 };
 
-McpServerStatus _statusOf(Ref ref, String id) =>
-    ref.read(mcpConnectionManagerProvider).stateOf(id).status;
+McpServerStatus _statusOf(Ref ref, String id) => ref
+    .read(mcpConnectionManagerProvider)
+    .stateOf(id, includeLogs: false)
+    .status;
 
 Future<McpToolResult> _workspaces(Ref ref) async {
   final candidates = await mcpExecWorkspaces(ref);
@@ -398,14 +384,21 @@ Future<McpToolResult> _validate(
   }
 
   String? runEnvironment;
+  String? workspaceId;
   if (draft.isStdio) {
     final resolved = await resolveMcpWorkspace(ref, request.workspace);
     if (resolved.error != null) return mcpManageError(resolved.error!);
     runEnvironment = resolved.workspace?.name ?? '本机';
+    workspaceId = resolved.workspace?.id;
   }
 
   final existing = await service.listExternal();
   final conflict = existing.where((s) => s.name == name).firstOrNull;
+  final target = draft.copyWith(workspaceId: workspaceId);
+  final candidates = [
+    for (final s in existing)
+      if (mcpSameLaunchTarget(s, target)) s.id,
+  ];
   return mcpManageOk({
     'valid': true,
     'name': name,
@@ -413,7 +406,8 @@ Future<McpToolResult> _validate(
     if (runEnvironment != null) 'runEnvironment': runEnvironment,
     'nameConflict': conflict != null,
     if (conflict != null) 'conflictId': conflict.id,
-    'nextAction': conflict == null ? 'add' : 'update',
+    if (candidates.isNotEmpty) 'possibleDuplicateIds': candidates,
+    'nextAction': conflict != null || candidates.isNotEmpty ? 'get' : 'add',
   });
 }
 
@@ -480,7 +474,7 @@ Future<McpToolResult> _update(
     if (result.credentialsDropped) 'credentialsDropped': true,
     if (result.credentialsDropped) 'nextAction': 'update',
     'hint': result.credentialsDropped
-        ? '目标已变更，旧凭据未自动带到新目标；请用 update 重新提供 headers / env。'
+        ? '目标已变更，未沿用旧凭据。请用户在设置页重新填写凭据，再测试连接。'
         : '已更新，ID 与未指定字段保持不变。',
   });
 }

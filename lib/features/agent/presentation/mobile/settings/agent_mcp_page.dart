@@ -4,13 +4,11 @@ import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/app/di/mcp_servers_access.dart';
-import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
+import 'package:aetherlink_flutter/shared/widgets/mcp_server_status.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
-import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
-import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 
@@ -36,8 +34,8 @@ class AgentMcpPage extends ConsumerWidget {
         .watch(agentProfilesProvider)
         .where((p) => p.id == profileId)
         .firstOrNull;
-    final servers =
-        ref.watch(mcpServersProvider).asData?.value ?? const <McpServer>[];
+    final config = ref.watch(mcpServersProvider);
+    final servers = config.asData?.value ?? const <McpServer>[];
     final external = [
       for (final s in servers)
         if (s.isExternal) s,
@@ -65,7 +63,14 @@ class AgentMcpPage extends ConsumerWidget {
           ),
         ],
       ),
-      body: profile == null
+      body: config.hasError
+          ? Center(
+              child: TextButton(
+                onPressed: () => ref.invalidate(mcpServersProvider),
+                child: const Text('MCP 配置读取失败，点击重试'),
+              ),
+            )
+          : profile == null
           ? Center(
               child: Text(
                 '先在侧边栏选择一个智能体',
@@ -82,7 +87,7 @@ class AgentMcpPage extends ConsumerWidget {
                     children: [
                       Expanded(
                         child: Text(
-                          '仅修改「${profile.emoji} ${profile.name}」的接入范围。全局启停请到右上角设置，启用后可在 Code / Auto 模式使用。',
+                          '开关仅修改「${profile.emoji} ${profile.name}」的接入范围。全局启停请到右上角设置，装载状态对应当前话题（Code / Auto）。',
                           style: theme.textTheme.bodySmall?.copyWith(
                             fontSize: 11,
                             color: cs.onSurfaceVariant,
@@ -150,7 +155,6 @@ class AgentMcpPage extends ConsumerWidget {
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final isStdio = server.isStdio;
-    final manager = ref.watch(mcpConnectionManagerProvider);
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
@@ -182,56 +186,11 @@ class AgentMcpPage extends ConsumerWidget {
                       ),
                     ),
                     const SizedBox(height: 2),
-                    if (isStdio)
-                      // 实时运行状态（订阅连接管理器变更流）：开关关掉进程 /
-                      // 进程意外退出都即时反映，不再是静态 UI。
-                      StreamBuilder<String>(
-                        stream: manager.changes.where((id) => id == server.id),
-                        builder: (context, _) {
-                          final st = manager.stateOf(server.id);
-                          final (label, color) = switch (st.status) {
-                            McpServerStatus.running => ('运行中', Colors.green),
-                            McpServerStatus.starting => ('启动中', Colors.amber),
-                            McpServerStatus.error => ('错误', cs.error),
-                            McpServerStatus.stopped => (
-                              server.isActive ? '未运行' : '已停用',
-                              cs.onSurfaceVariant,
-                            ),
-                          };
-                          final canStart =
-                              server.isActive && enabled && st.canStart;
-                          final detail = st.error ?? server.command ?? '';
-                          return InkWell(
-                            onTap: canStart
-                                ? () => manager.ensureStarted(server.id)
-                                : null,
-                            child: Text(
-                              'stdio · $label${canStart ? '，点击${st.error == null ? '启动' : '重试'}' : ''} · $detail',
-                              maxLines: st.error == null ? 1 : 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                fontSize: 12,
-                                color: color,
-                              ),
-                            ),
-                          );
-                        },
-                      )
-                    else
-                      Text(
-                        '${server.type.name}'
-                        '${server.isActive ? '' : ' · 已停用'}'
-                        ' · ${redactMcpUrl(server.baseUrl ?? '')}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          fontSize: 12,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
+                    McpStatusLine(server),
                   ],
                 ),
               ),
+              McpServerActions(server),
               CustomSwitch(
                 value: enabled,
                 onChanged: (v) async {

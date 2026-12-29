@@ -18,9 +18,12 @@ const String kLastActiveAgentProfileKey = 'agent_last_profile';
 class AgentProfiles extends _$AgentProfiles {
   @override
   List<AgentProfile> build() {
-    _hydrate();
+    _hydrated = _hydrate();
     return const [];
   }
+
+  Future<void> _hydrated = Future.value();
+  Future<void> get hydrated => _hydrated;
 
   Future<void> _hydrate() async {
     await ref.read(agentSeedProvider.future);
