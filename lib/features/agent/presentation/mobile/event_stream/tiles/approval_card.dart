@@ -4,8 +4,10 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/patch_preview_button.dart';
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_approval_registry.dart';
+import 'package:aetherlink_flutter/features/agent/application/management_tool_view.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tiles/event_rail.dart';
+import 'package:aetherlink_flutter/features/agent/presentation/mobile/event_stream/tool_detail_sheet.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/widgets/agent_copy_menu.dart';
 
 /// 审批卡（内嵌事件流）：摘要 + 批准/拒绝/更多▾（UI 稿 §五）。
@@ -24,6 +26,7 @@ class ApprovalCard extends ConsumerWidget {
     final theme = Theme.of(context);
     const orange = Colors.orange;
     final pending = ref.watch(agentApprovalRegistryProvider)[taskId];
+    final management = managementToolView(event);
     final active =
         pending != null &&
         pending.call.name == event.toolName &&
@@ -38,7 +41,7 @@ class ApprovalCard extends ConsumerWidget {
     return EventRail(
       node: const Icon(LucideIcons.triangleAlert, size: 14, color: orange),
       child: LongPressCopy(
-        title: event.toolName,
+        title: management?.title ?? event.toolName,
         entries: () => toolCopyEntries(event),
         child: Container(
           padding: const EdgeInsets.all(12),
@@ -51,7 +54,9 @@ class ApprovalCard extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '⚠ 等待授权',
+                management == null
+                    ? '⚠ 等待授权'
+                    : '${management.tool.label} · 等待授权',
                 style: theme.textTheme.labelMedium?.copyWith(
                   color: orange,
                   fontWeight: FontWeight.w700,
@@ -61,7 +66,8 @@ class ApprovalCard extends ConsumerWidget {
               Text(
                 active && pending.summary != null
                     ? pending.summary!
-                    : '${event.toolName} ${event.argSummary}',
+                    : management?.approvalSummary ??
+                          '${event.toolName} ${event.argSummary}',
                 style: theme.textTheme.bodySmall?.copyWith(
                   fontFamily: 'monospace',
                 ),
@@ -70,8 +76,18 @@ class ApprovalCard extends ConsumerWidget {
                 PatchPreviewButton(
                   args: active ? pending.call.argsJson : event.argsDetail ?? '',
                 ),
+              if (management?.tool == ManagementTool.skill)
+                TextButton.icon(
+                  onPressed: () =>
+                      showToolDetailSheet(context, event, taskId: taskId),
+                  icon: const Icon(LucideIcons.fileText, size: 15),
+                  label: const Text('查看技能参数'),
+                ),
               const SizedBox(height: 10),
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   FilledButton(
                     onPressed: active
@@ -84,7 +100,6 @@ class ApprovalCard extends ConsumerWidget {
                     ),
                     child: const Text('批准'),
                   ),
-                  const SizedBox(width: 8),
                   OutlinedButton(
                     onPressed: active
                         ? () => respond(
@@ -99,7 +114,6 @@ class ApprovalCard extends ConsumerWidget {
                     ),
                     child: const Text('拒绝'),
                   ),
-                  const SizedBox(width: 8),
                   ApprovalGrantMenuButton(
                     enabled: active,
                     isScoped: active && pending.grantPattern != null,

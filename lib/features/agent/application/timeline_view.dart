@@ -127,22 +127,6 @@ bool _isLiveEvent(AgentEvent e) => switch (e) {
   _ => false,
 };
 
-/// 段缓冲落块（与 [buildTimelineBlocks] 的 flush 语义一致）。
-void _flushInto(
-  List<TimelineBlock> blocks,
-  List<AgentEvent> run,
-  int runTools, {
-  required bool collapse,
-  required bool closed,
-}) {
-  if (run.isEmpty) return;
-  if (collapse && closed && runTools >= 1) {
-    blocks.add(SegmentBlock(run));
-  } else {
-    blocks.addAll(run.map(SingleBlock.new));
-  }
-}
-
 class AgentTimelineFold {
   /// `[0, _prefixCount)` 已折叠：块、累计量与未收尾的段缓冲
   /// （[_prefixRun]）作为左折叠的进位保存，不再重算。
@@ -200,7 +184,7 @@ class AgentTimelineFold {
         if (e is ToolCallEvent) _prefixRunTools++;
         _prefixRun.add(e);
       } else {
-        _flushInto(
+        appendTimelineSegment(
           _prefixBlocks,
           _prefixRun,
           _prefixRunTools,
@@ -221,8 +205,13 @@ class AgentTimelineFold {
     var tailRun = List<AgentEvent>.of(_prefixRun);
     var tailRunTools = _prefixRunTools;
     void flushTail({required bool closed}) {
-      _flushInto(blocks, tailRun, tailRunTools,
-          collapse: collapse, closed: closed);
+      appendTimelineSegment(
+        blocks,
+        tailRun,
+        tailRunTools,
+        collapse: collapse,
+        closed: closed,
+      );
       tailRun = [];
       tailRunTools = 0;
     }
@@ -245,8 +234,9 @@ class AgentTimelineFold {
     final lastPlan = tailAcc.plan ?? pfx.plan;
     _view = AgentTimelineView(
       blocks: blocks,
-      latestPlan:
-          (lastPlan == null || lastPlan.items.isEmpty) ? null : lastPlan,
+      latestPlan: (lastPlan == null || lastPlan.items.isEmpty)
+          ? null
+          : lastPlan,
       hasLiveEvent: pfx.liveCount + tailAcc.liveCount > 0,
       userInputCount: pfx.userInputCount + tailAcc.userInputCount,
       pendingQuestion: _pendingQuestion(pfx, tailAcc),
@@ -307,10 +297,7 @@ final agentTimelineProvider = Provider.autoDispose
       final running = ref.watch(
         agentTasksProvider.select(
           (tasks) =>
-              tasks
-                  .where((t) => t.id == taskId)
-                  .firstOrNull
-                  ?.status ==
+              tasks.where((t) => t.id == taskId).firstOrNull?.status ==
               AgentTaskStatus.running,
         ),
       );
