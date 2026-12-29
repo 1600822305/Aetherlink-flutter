@@ -27,13 +27,12 @@ class ApprovalCard extends ConsumerWidget {
     final active =
         pending != null &&
         pending.call.name == event.toolName &&
-        (event.toolName != 'apply_patch' ||
-            pending.call.argsJson == event.argsDetail);
+        pending.call.invocation?.eventId == event.id;
 
     void respond(AgentApprovalDecision decision) {
       ref
           .read(agentApprovalRegistryProvider.notifier)
-          .respond(taskId, decision);
+          .respond(taskId, decision, expected: pending);
     }
 
     return EventRail(
@@ -60,7 +59,9 @@ class ApprovalCard extends ConsumerWidget {
               ),
               const SizedBox(height: 6),
               Text(
-                '${event.toolName} ${event.argSummary}',
+                active && pending.summary != null
+                    ? pending.summary!
+                    : '${event.toolName} ${event.argSummary}',
                 style: theme.textTheme.bodySmall?.copyWith(
                   fontFamily: 'monospace',
                 ),
@@ -101,6 +102,7 @@ class ApprovalCard extends ConsumerWidget {
                   const SizedBox(width: 8),
                   ApprovalGrantMenuButton(
                     enabled: active,
+                    isScoped: active && pending.grantPattern != null,
                     patterns: active ? pending.alwaysPatterns : const [],
                     onSelected: respond,
                   ),
@@ -119,11 +121,13 @@ class ApprovalGrantMenuButton extends StatelessWidget {
   const ApprovalGrantMenuButton({
     super.key,
     required this.enabled,
+    this.isScoped = false,
     required this.patterns,
     required this.onSelected,
   });
 
   final bool enabled;
+  final bool isScoped;
   final List<String> patterns;
   final void Function(AgentApprovalDecision decision) onSelected;
 
@@ -151,19 +155,19 @@ class ApprovalGrantMenuButton extends StatelessWidget {
             child: Text('批准，总是允许 $label'),
           ),
         ],
-        const PopupMenuItem(
-          value: AgentApprovalDecision(
+        PopupMenuItem(
+          value: const AgentApprovalDecision(
             approved: true,
             scope: AgentApprovalScope.taskTool,
           ),
-          child: Text('批准，本任务内此工具不再询问'),
+          child: Text(isScoped ? '批准，本任务内相同操作不再询问' : '批准，本任务内此工具不再询问'),
         ),
-        const PopupMenuItem(
-          value: AgentApprovalDecision(
+        PopupMenuItem(
+          value: const AgentApprovalDecision(
             approved: true,
             scope: AgentApprovalScope.whitelist,
           ),
-          child: Text('批准，永久加入白名单'),
+          child: Text(isScoped ? '批准，总是允许相同操作' : '批准，永久加入白名单'),
         ),
         PopupMenuItem(
           value: const AgentApprovalDecision(
@@ -172,7 +176,11 @@ class ApprovalGrantMenuButton extends StatelessWidget {
             scope: AgentApprovalScope.denyPatterns,
           ),
           child: Text(
-            patterns.isEmpty ? '拒绝，总是禁止此工具' : '拒绝，总是禁止 $label',
+            isScoped
+                ? '拒绝，总是禁止相同操作'
+                : patterns.isEmpty
+                ? '拒绝，总是禁止此工具'
+                : '拒绝，总是禁止 $label',
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
         ),

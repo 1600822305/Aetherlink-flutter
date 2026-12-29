@@ -72,9 +72,8 @@ class AgentRunCatalog {
   DynamicToolCatalog _current;
   final Future<DynamicToolCatalog> Function(AgentSessionMode mode) _forMode;
 
-  /// 审批前生成的目标快照：callId → 快照。审批门挂起前写入，执行器执行时
-  /// 读取并移除，执行前据此复核目标（管理工具重构方案 §6.1）。
-  final Map<String, McpApprovalSnapshot> approvalSnapshots = {};
+  /// 模型可能复用调用 ID，授权只跟随引擎分配的唯一事件 ID。
+  final Map<String, McpApprovalSnapshot> mcpApprovals = {};
 
   DynamicToolCatalog get current => _current;
 

@@ -903,6 +903,7 @@ class OverflowThenFinishLlm implements AgentLlmClient {
 /// 打断发送与点击批准几乎同时），最终裁决为批准。
 class InterruptDuringWaitApprovalGate implements ApprovalGate {
   var _asked = false;
+  late AgentToolCallRequest waitingCall;
 
   @override
   Future<ApprovalRequirement> evaluate(
@@ -922,6 +923,7 @@ class InterruptDuringWaitApprovalGate implements ApprovalGate {
     AgentTask task,
     AgentCancellationToken cancel,
   ) async {
+    waitingCall = call;
     cancel.requestToolInterrupt();
     return const ApprovalVerdict.approved();
   }
@@ -1135,15 +1137,59 @@ AgentTask newTask() {
   );
 }
 
+class _FailedApproval implements ApprovalGate {
+  @override
+  Future<ApprovalEvaluation> evaluate(
+    AgentToolCallRequest call,
+    AgentTask task,
+  ) async => const ApprovalFailure('审批校验失败', '{"code":"CONFIG_CONFLICT"}');
+
+  @override
+  Future<ApprovalVerdict> waitForVerdict(
+    AgentToolCallRequest call,
+    AgentTask task,
+    AgentCancellationToken cancel,
+  ) => throw StateError('不应发起审批');
+}
+
 void main() {
-  test('审批通过后当前工具真正执行：审批等待期间的陈旧打断标记不生效', () async {
+  test('审批校验失败直接回填错误，跳过用户审批与工具执行', () async {
     final store = InMemoryAgentEventStore();
     final gateway = RecordingTaskGateway();
     final executor = InterruptFlagRecordingExecutor();
     final engine = AgentEngine(
       llm: OneToolThenFinishLlm(),
       tools: executor,
-      approval: InterruptDuringWaitApprovalGate(),
+      approval: _FailedApproval(),
+      store: store,
+      gateway: gateway,
+      budget: AgentBudget(),
+    );
+    final task = newTask();
+    await store.appendUserMessage(task.id, '执行');
+    await engine.run(task, AgentCancellationToken());
+    expect(gateway.last.status, AgentTaskStatus.done);
+    expect(
+      gateway.saves.map((s) => s.status),
+      isNot(contains(AgentTaskStatus.waitingApproval)),
+    );
+    expect(executor.interruptFlagsAtExecute, isEmpty);
+    final event = (await store.getEvents(
+      task.id,
+    )).whereType<ToolCallEvent>().first;
+    expect(event.state, AgentToolCallState.failure);
+    expect(event.resultDetail, contains('CONFIG_CONFLICT'));
+  });
+
+  test('审批通过后当前工具真正执行：审批等待期间的陈旧打断标记不生效', () async {
+    final store = InMemoryAgentEventStore();
+    final gateway = RecordingTaskGateway();
+    final executor = InterruptFlagRecordingExecutor();
+    final approval = InterruptDuringWaitApprovalGate();
+    final engine = AgentEngine(
+      llm: OneToolThenFinishLlm(),
+      tools: executor,
+      approval: approval,
       store: store,
       gateway: gateway,
       budget: AgentBudget(),
@@ -1162,6 +1208,7 @@ void main() {
     expect(toolEvent.state, AgentToolCallState.success);
     expect(executor.executed.id, 'call-1');
     expect(toolEvent.id, isNot(executor.executed.id));
+    expect(approval.waitingCall.invocation, executor.executed.invocation);
     expect(executor.executed.invocation, (
       workspaceId: task.workspaceId,
       taskId: task.id,

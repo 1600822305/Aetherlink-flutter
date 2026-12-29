@@ -27,6 +27,7 @@ import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_tool
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/read/file_read_delivery.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/knowledge/knowledge_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/mcp_bridge_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/pptx/pptx_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_approval.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/settings_tools.dart';
@@ -127,7 +128,7 @@ class ChatToolExecutor {
       case McpToolsLoadToolRoute():
         return _runLoadMcpTools(args);
       case BridgeToolRoute():
-        return _runBridgeTool(args);
+        return _runBridgeTool(args, mcpApprovalSnapshot);
       case WebSearchToolRoute():
         return _runWebSearch(args);
       case MemorySearchToolRoute():
@@ -206,21 +207,28 @@ class ChatToolExecutor {
   /// Dispatches by `action`: list every configured server, list one server's
   /// tools, or call a tool on a server (built-in run in-process, remote over a
   /// live connection). Errors become error results fed back to the model.
-  Future<McpToolResult> _runBridgeTool(Map<String, Object?> args) async {
-    final action = args['action'] as String?;
-    final server = args['server'] as String?;
-    final tool = args['tool'] as String?;
-    final toolArgs =
-        (args['arguments'] as Map?)?.cast<String, Object?>() ??
-        const <String, Object?>{};
+  Future<McpToolResult> _runBridgeTool(
+    Map<String, Object?> args,
+    McpApprovalSnapshot? snapshot,
+  ) async {
+    final target = parseMcpBridgeArgs(args);
+    if (target == null) {
+      return const McpToolResult('Bridge 参数格式错误', isError: true);
+    }
+    final action = target.action;
     try {
       switch (action) {
         case 'list_servers':
           return await _bridgeListServers();
         case 'list_tools':
-          return await _bridgeListTools(server);
+          return await _bridgeListTools(target.serverName);
         case 'call':
-          return await _bridgeCallTool(server, tool, toolArgs);
+          return await _bridgeCallTool(
+            target.serverName,
+            target.toolName,
+            target.arguments,
+            snapshot,
+          );
         default:
           return McpToolResult(
             '未知操作: $action。支持的操作: list_servers, list_tools, call',
@@ -320,6 +328,7 @@ class ChatToolExecutor {
     String? serverName,
     String? toolName,
     Map<String, Object?> toolArgs,
+    McpApprovalSnapshot? snapshot,
   ) async {
     if (serverName == null || serverName.isEmpty) {
       return const McpToolResult('call 需要提供 server 参数（服务器名称）', isError: true);
@@ -328,14 +337,12 @@ class ChatToolExecutor {
       return const McpToolResult('call 需要提供 tool 参数（工具名称）', isError: true);
     }
     final servers = await _ref.read(mcpServersProvider.future);
-    final server = _findServerByName(servers, serverName);
-    if (server == null) {
-      final available = servers.map((s) => s.name).join(', ');
-      return McpToolResult(
-        '未找到服务器: "$serverName"。可用的服务器: ${available.isEmpty ? '无' : available}',
-        isError: true,
-      );
+    // 模糊查找只用于浏览。调用必须与审批时解析的目标唯一匹配。
+    final matches = servers.where((s) => s.name == serverName);
+    if (matches.length != 1) {
+      return const McpToolResult('请使用唯一完整的 MCP 服务器名称', isError: true);
     }
+    final server = matches.single;
     if (!server.isActive) {
       return McpToolResult(
         '服务器 "${server.name}" 未启用，请先在设置中启用该服务器',
@@ -367,7 +374,12 @@ class ChatToolExecutor {
       if (server.name == kPptxServerName) {
         return await runPptxTool(_ref, toolName, toolArgs);
       }
-      return await runSettingsTool(_ref, toolName, toolArgs);
+      return await runSettingsTool(
+        _ref,
+        toolName,
+        toolArgs,
+        mcpApprovalSnapshot: snapshot,
+      );
     }
     if (kLocallyRunnableBuiltins.contains(server.name)) {
       return await runBuiltinTool(

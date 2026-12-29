@@ -1,3 +1,5 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
@@ -5,6 +7,7 @@ import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_tool
 import 'package:aetherlink_flutter/shared/mcp_tools/knowledge/knowledge_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/mcp_bridge_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/pptx/pptx_tools.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_approval.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/settings_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/skill_manage_tool.dart';
@@ -21,12 +24,11 @@ bool toolNeedsConfirmation(
   Map<String, Object?> args, {
   List<Workspace> workspaces = const [],
 }) {
+  final management = mcpManagementArgs(route, args);
+  if (management != null) return mcpManageNeedsConfirmation(management);
   return (route is SettingsToolRoute &&
           inferSettingsPermission(toolName) ==
               SettingsToolPermission.confirm) ||
-      (route is SettingsToolRoute &&
-          toolName == kMcpManageToolName &&
-          mcpManageNeedsConfirmation(args)) ||
       (route is SettingsToolRoute &&
           toolName == kSkillManageToolName &&
           skillManageNeedsConfirmation(args)) ||
@@ -47,24 +49,52 @@ bool toolNeedsConfirmation(
           _bridgeCallNeedsConfirmation(args, workspaces: workspaces));
 }
 
-/// 免确认授权的隔离键：直接调用按工具名；Bridge 按内层服务器 + 工具 + action；
-/// `manage_mcp` 按 action 细分。授权必须绑定真实目标，不能只按外层工具名放行。
+/// 只解析设置助手的管理操作。同名的外部工具不享有此路由的授权。
+Map<String, Object?>? mcpManagementArgs(
+  ToolRoute route,
+  Map<String, Object?> args,
+) {
+  if (route is SettingsToolRoute && route.toolName == kMcpManageToolName) {
+    return args;
+  }
+  if (route is BridgeToolRoute) {
+    final target = parseMcpBridgeArgs(args);
+    if (target != null &&
+        target.isCall &&
+        target.serverName == kSettingsServerName &&
+        target.toolName == kMcpManageToolName) {
+      return target.arguments;
+    }
+  }
+  return null;
+}
+
+Future<McpApprovalCheck> prepareMcpApproval(
+  Ref ref,
+  ToolRoute route,
+  Map<String, Object?> args,
+) async {
+  final inner = mcpManagementArgs(route, args);
+  if (inner == null) return (snapshot: null, error: null);
+  return captureMcpApprovalSnapshot(ref, inner);
+}
+
 String approvalGraceKey(
   ToolRoute route,
   String toolName,
-  Map<String, Object?> args,
-) {
+  Map<String, Object?> args, {
+  McpApprovalSnapshot? snapshot,
+}) {
+  final inner = mcpManagementArgs(route, args);
+  if (inner != null) return snapshot?.scopeKey ?? mcpManageScopeKey(inner);
   if (route is BridgeToolRoute) {
     final target = parseMcpBridgeArgs(args);
     if (target == null) return toolName;
     if (target.isCall) {
-      return '$toolName::${target.serverName ?? ''}::${target.toolName ?? ''}';
+      return '$toolName::${Uri.encodeComponent(target.serverName ?? '')}::'
+          '${Uri.encodeComponent(target.toolName ?? '')}';
     }
     return '$toolName::${target.action}';
-  }
-  if (toolName == kMcpManageToolName) {
-    final action = (args['action'] as String?)?.trim().toLowerCase() ?? '';
-    return '$toolName::$action';
   }
   return toolName;
 }
@@ -121,7 +151,18 @@ bool isCancelableCommandCall(ToolRoute route, String toolName) {
 }
 
 /// Human-readable summary for a confirmation dialog.
-String toolConfirmSummary(String toolName, Map<String, Object?> args) {
+String toolConfirmSummary(
+  String toolName,
+  Map<String, Object?> args, {
+  McpApprovalSnapshot? snapshot,
+}) {
+  if (snapshot != null) {
+    final inner = toolName == kMcpBridgeToolName
+        ? parseMcpBridgeArgs(args)?.arguments ?? const <String, Object?>{}
+        : args;
+    final summary = mcpManageConfirmSummary(inner, snapshot: snapshot);
+    return toolName == kMcpBridgeToolName ? '通过 MCP 桥接调用：$summary' : summary;
+  }
   switch (toolName) {
     case 'create_provider':
       return '创建模型供应商「${args['name'] ?? '未命名'}」';

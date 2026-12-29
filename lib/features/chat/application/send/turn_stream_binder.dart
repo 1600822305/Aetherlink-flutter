@@ -36,8 +36,7 @@ import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/model_provider.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/mcp_prompt.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_approval.dart';
-import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_result.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/running_commands_service.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/tool_auth_policy.dart'
     show toolAuthPolicyProvider;
@@ -863,10 +862,11 @@ class TurnStreamBinder {
 
             // 审批前生成目标快照：执行时用它复核，审批等待期间配置被改过就
             // 报 CONFIG_CONFLICT，而不是静默按最新配置执行。
-            final approvalSnapshot =
-                needsConfirm && call.name == kMcpManageToolName
-                ? await captureMcpApprovalSnapshot(_ref, args)
+            final check = needsConfirm
+                ? await prepareMcpApproval(_ref, route, args)
                 : null;
+            final approvalSnapshot = check?.snapshot;
+            if (cancelToken.isCancelled) throw const GenerationCancelled();
 
             // `terminal_execute` can be aborted mid-flight:
             // register a cancel signal
@@ -950,11 +950,17 @@ class TurnStreamBinder {
             checkpoint(force: true);
 
             McpToolResult result;
-            if (needsConfirm) {
+            if (check?.error case final error?) {
+              result = mcpManageError(error);
+            } else if (needsConfirm) {
               final confirm = _ref.read(toolConfirmationProvider.notifier);
-              // 免确认窗口按真实目标隔离：Bridge 内层服务器/工具与 manage_mcp
-              // 的 action 各自记账，外层工具名不能放行内层其它操作。
-              final graceKey = approvalGraceKey(route, call.name, args);
+              // 管理操作的免确认范围与审批快照保持一致。
+              final graceKey = approvalGraceKey(
+                route,
+                call.name,
+                args,
+                snapshot: approvalSnapshot,
+              );
               final graceUsable =
                   confirm.isGraceActive(turnTopicId, graceKey) &&
                   !(route is TerminalToolRoute &&
@@ -975,7 +981,11 @@ class TurnStreamBinder {
                         id: blockId,
                         conversationId: turnTopicId,
                         toolName: call.name,
-                        summary: toolConfirmSummary(call.name, safeArgs),
+                        summary: toolConfirmSummary(
+                          call.name,
+                          safeArgs,
+                          snapshot: approvalSnapshot,
+                        ),
                         args: safeArgs,
                         graceKey: graceKey,
                       ),
@@ -1075,7 +1085,17 @@ class TurnStreamBinder {
           if (mcp.usePromptInjection) {
             messages = <LlmMessage>[
               ...messages,
-              LlmMessage(role: MessageRole.assistant, content: roundText),
+              LlmMessage(
+                role: MessageRole.assistant,
+                content: [
+                  if (display.isNotEmpty) display,
+                  for (final call in runnable)
+                    formatToolUse(
+                      call.name,
+                      decodeToolArguments(call.arguments),
+                    ),
+                ].join('\n\n'),
+              ),
               for (final entry in results)
                 LlmMessage(
                   role: MessageRole.user,

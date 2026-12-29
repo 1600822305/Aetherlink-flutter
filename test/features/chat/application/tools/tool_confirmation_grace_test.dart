@@ -34,15 +34,41 @@ void main() {
     );
   });
 
-  test('manage_mcp 免确认按 action 隔离', () {
+  test('直接与桥接的管理操作按目标、动作和具体变更隔离，不把凭据带入授权键', () {
     const route = SettingsToolRoute(kMcpManageToolName);
+    String direct(Map<String, Object?> args) =>
+        approvalGraceKey(route, kMcpManageToolName, args);
+    String bridge(Map<String, Object?> args) =>
+        approvalGraceKey(const BridgeToolRoute(), 'mcp_bridge', {
+          'action': 'call',
+          'server': '@aether/settings',
+          'tool': 'manage_mcp',
+          'arguments': args,
+        });
+    const remove = {'action': 'remove', 'id': 'a'};
+    const enable = {'action': 'toggle', 'id': 'a', 'enabled': true};
+    const update = {
+      'action': 'update',
+      'id': 'a',
+      'config': {
+        'headers': {'X-Custom': 'opaque-secret'},
+      },
+    };
+    expect(direct(remove), bridge(remove));
+    expect(direct(remove), isNot(direct({...remove, 'id': 'b'})));
+    expect(bridge(remove), isNot(bridge({...remove, 'id': 'b'})));
+    expect(bridge(remove), isNot(bridge(enable)));
+    expect(bridge(enable), isNot(direct({...enable, 'enabled': false})));
+    expect(bridge(update), isNot(contains('opaque-secret')));
+    expect(bridge(update), isNot(bridge({...update, 'workspace': 'remote'})));
     expect(
-      approvalGraceKey(route, kMcpManageToolName, {'action': 'add'}),
-      'manage_mcp::add',
-    );
-    expect(
-      approvalGraceKey(route, kMcpManageToolName, {'action': 'remove'}),
-      'manage_mcp::remove',
+      bridge(update),
+      isNot(
+        bridge({
+          ...update,
+          'config': {'timeout': 90},
+        }),
+      ),
     );
   });
 

@@ -76,15 +76,17 @@ String _redactQuery(String input) => input.replaceAllMapped(_queryPair, (m) {
 });
 
 /// 请求头 / 环境变量：只保留键名，值一律隐藏（审批卡与结果同款）。
-Map<String, String>? redactMcpSecretMap(Map<String, String>? map) {
+Map<String, String>? redactMcpSecretMap(Map<Object?, Object?>? map) {
   if (map == null) return null;
-  return {for (final key in map.keys) key: kMcpRedacted};
+  return {for (final key in map.keys) key.toString(): kMcpRedacted};
 }
 
 /// 命令行参数：隐藏 `--token=xxx`、敏感开关的下一个值与参数里的 URL 凭据。
-List<String>? redactMcpCommandArgs(List<String>? args) {
-  if (args == null) return null;
-  final out = <String>[];
+List<String>? redactMcpCommandArgs(List<String>? args) =>
+    args == null ? null : _safeCommandArgs(args).cast<String>();
+
+List<Object?> _safeCommandArgs(List<Object?> args) {
+  final out = <Object?>[];
   var hideNext = false;
   for (final arg in args) {
     if (hideNext) {
@@ -92,16 +94,16 @@ List<String>? redactMcpCommandArgs(List<String>? args) {
       hideNext = false;
       continue;
     }
-    final eq = arg.indexOf('=');
-    if (arg.startsWith('-') &&
-        eq > 0 &&
-        isSensitiveMcpKey(arg.substring(0, eq))) {
-      out.add('${arg.substring(0, eq)}=$kMcpRedacted');
+    if (arg is! String) {
+      out.add(_safeField('', arg));
       continue;
     }
-    if (arg.startsWith('-') && isSensitiveMcpKey(arg)) {
-      out.add(arg);
-      hideNext = true;
+    final option = _commandOption.firstMatch(arg);
+    final flag = option?.group(1);
+    if (flag != null &&
+        (isSensitiveMcpKey(flag) || _privateFlags.contains(flag))) {
+      hideNext = arg.trim() == flag;
+      out.add(hideNext ? flag : '$flag=$kMcpRedacted');
       continue;
     }
     out.add(redactMcpText(arg));
@@ -109,13 +111,35 @@ List<String>? redactMcpCommandArgs(List<String>? args) {
   return out;
 }
 
-/// 任意工具参数的安全视图：敏感键的值整体隐藏，其余值做文本脱敏。
-Map<String, Object?> redactMcpArguments(Map<String, Object?> args) => {
+final _commandOption = RegExp(r'^\s*(-[^=:\s]+)');
+const _privateFlags = {'--header', '-H', '--env', '--auth'};
+
+/// 递归处理 Bridge 的 arguments 和管理请求的 config，原始参数只用于执行。
+Map<String, Object?> redactMcpArguments(Map<Object?, Object?> args) => {
   for (final entry in args.entries)
-    entry.key: isSensitiveMcpKey(entry.key)
-        ? kMcpRedacted
-        : _redactAny(entry.value),
+    entry.key.toString(): _safeField(entry.key.toString(), entry.value),
 };
+
+Object? _safeField(String key, Object? value) {
+  if (value == null) return null;
+  if (isSensitiveMcpKey(key)) return kMcpRedacted;
+  switch (key.toLowerCase()) {
+    case 'env':
+    case 'headers':
+      // 自定义字段名不能用来判断值是否安全。
+      return value is Map ? redactMcpSecretMap(value) : kMcpRedacted;
+    case 'args':
+      if (value is List) return _safeCommandArgs(value);
+      if (value is String) return kMcpRedacted;
+    case 'config':
+    case 'arguments':
+      if (value is String) return kMcpRedacted;
+  }
+  if (value is Map) return redactMcpArguments(value);
+  if (value is List) return [for (final item in value) _safeField('', item)];
+  if (value is String) return redactMcpText(value);
+  return value;
+}
 
 /// 工具参数 JSON 的安全视图（落库 / 重放 / 展示共用）。
 ///
@@ -129,9 +153,7 @@ String safeToolArgsText(String raw, {String? toolName}) {
   try {
     final decoded = jsonDecode(raw);
     if (decoded is Map) {
-      return jsonEncode(
-        redactMcpArguments(decoded.map((k, v) => MapEntry(k.toString(), v))),
-      );
+      return jsonEncode(redactMcpArguments(decoded));
     }
   } on FormatException {
     // 未闭合片段：走下面的分支。
@@ -179,38 +201,7 @@ String _unquote(String raw) {
   return inner.replaceAll(r'\"', '"').replaceAll(r'\\', r'\');
 }
 
-/// 工具参数 JSON 的安全视图（落库 / 重放 / 展示用）。
-///
-/// 可解析时按键脱敏；无法解析（流式半截）时只做文本脱敏，调用方需要更严格
-/// 的策略时改用占位符。
-String redactMcpArgumentsJson(String raw) {
-  if (raw.isEmpty) return raw;
-  try {
-    final decoded = jsonDecode(raw);
-    if (decoded is Map) {
-      return jsonEncode(
-        redactMcpArguments(decoded.map((k, v) => MapEntry(k.toString(), v))),
-      );
-    }
-  } on FormatException {
-    // 未闭合的流式片段：退化为文本脱敏。
-  }
-  return redactMcpText(raw);
-}
-
-Object? _redactAny(Object? value) {
-  if (value is Map) {
-    return {
-      for (final entry in value.entries)
-        entry.key.toString(): isSensitiveMcpKey(entry.key.toString())
-            ? kMcpRedacted
-            : _redactAny(entry.value),
-    };
-  }
-  if (value is List) return [for (final item in value) _redactAny(item)];
-  if (value is String) return redactMcpText(value);
-  return value;
-}
+String redactMcpArgumentsJson(String raw) => safeToolArgsText(raw);
 
 String _safeDecode(String raw) {
   try {

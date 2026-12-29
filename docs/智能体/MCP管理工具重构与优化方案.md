@@ -245,7 +245,7 @@
 
 [聊天工具消息块](../../lib/features/chat/application/send/turn_stream_binder.dart#L916) 在审批前可能写入参数，[智能体事件存储](../../lib/features/agent/application/engine/agent_event_store.dart#L340) 持久化调用参数。保护范围必须覆盖流式参数片段、被拒绝的调用、Bridge 嵌套参数和失败路径。
 
-- 执行使用原始参数，审批、日志、工具结果、历史记录和重放使用独立的安全视图。对未解析完成的参数片段只显示占位信息，避免分片暴露敏感值。
+- 执行使用原始参数，审批、日志、工具结果、历史记录和重放使用独立的安全视图。MCP 管理、桥接和发现工具的参数未解析完成时只显示占位信息，其他工具保留安全字段的实时预览。
 - 默认隐藏请求头和环境变量值、URL 用户信息及敏感路径和查询参数、命令行凭据、原始异常和日志中的密钥。无法可靠判定时只显示安全字段。限制返回长度，不把服务端日志当作操作指令。
 - 新记录在写入前处理。旧事件保持原样，展示与模型重放共用同一套脱敏逻辑。后续凭据引用由执行阶段解析，单独评估存储与迁移，不阻塞本期脱敏。
 
@@ -460,15 +460,17 @@
 **阶段 1 记录**
 
 - 实施位置：请求/结果与脱敏在 `lib/shared/mcp_tools/settings/` 与 `lib/shared/mcp_client/mcp_redaction.dart`；配置解析与校验在 `lib/features/settings/domain/`；统一写入入口在 `mcp_servers_controller.dart`，管理用例在 `mcp_management_service.dart`（经 `lib/app/di/mcp_management_access.dart` 暴露给工具层）；审批判定在 `tool_confirmation.dart`、`tool_routes.dart`、`tool_executor.dart` 与 `agent_runtime_access.dart`；历史与流式参数安全视图在 `turn_stream_binder.dart`、`agent_tool_stream.dart`、`agent_event_store.dart`。内置技能版本升至 `1.5.0`。
-- 验证入口与结果：`flutter test test/shared/mcp_tools`、`test/shared/mcp_client`、`test/features/settings`、`test/features/chat/application/tools`、`test/features/agent` 全部通过。新增 `mcp_redaction_test.dart`、`mcp_config_validator_test.dart`、`mcp_servers_controller_test.dart` 覆盖脱敏、校验/合并与写入入口（一次保存、并发保留、同名唯一成功、审批后冲突、读取失败不写入）。
+- 验证范围见第 12 节。设置模块的定向回归使用 `mcp_config_validator_test.dart` 和 `mcp_servers_controller_test.dart`，覆盖校验、合并、一次保存、并发保留、同名冲突和读取失败。
+- 2026-12-29 收尾验证通过 941 项定向测试，覆盖 MCP 工具与客户端、智能体、聊天工具与历史、设置配置和工作区进程启动器。27 个变更 Dart 文件通过静态分析。移动端运行环境切换使用模拟设备验证，未做真机联调。
 - 行为变化：外部 MCP 工具与 Bridge 内层调用在智能体侧不再被通用只读判断提前放行，显式拒绝优先；非 auto 模式且无 allow 规则时需要审批。
 - 补充修复（代码复核后）：
   - 流式参数按工具区分：MCP 管理类（`manage_mcp` / `mcp_bridge` / `load_mcp_tools`）未闭合片段给占位符；其余工具保留结构与安全字段（`path` / `content` / `command` / `result`），只隐藏敏感键的值与文本里的凭据模式，实时预览不再退化。展示、落库与重放统一走 `safeToolArgsText`。
-  - 审批目标快照：审批前捕获目标（`captureMcpApprovalSnapshot`），执行前据此复核；等待审批期间配置被改或目标被删时返回 `CONFIG_CONFLICT`，不再静默按最新配置执行。
+  - 直连和 Bridge 内嵌的管理写入都在审批前捕获目标。读取失败、目标不唯一或运行环境失效时直接返回错误。执行时缺少快照、参数变化、服务器变更或自动选择的工作区变化均返回 `CONFIG_CONFLICT`。已保存的工作区 ID 仅按 ID 解析。
   - 凭据不继承：目标（url / command / args / workspace）变更时，patch 给出的 `headers` / `env` 视为新目标全量，不再与旧键合并。
-  - 免确认授权按真实目标隔离：Bridge 按内层服务器 + 工具 + action，`manage_mcp` 按 action。
+  - Bridge 的 `call` 要求唯一完整服务器名，`list_tools` 仍支持模糊查找。聊天免确认窗口与智能体新授予的管理权限均绑定内层操作、请求参数、服务器配置和运行环境。授权键只保存操作名和摘要。
   - 设置页、JSON 导入与管理工具共用校验与写入入口：控制器的 `add` / `edit` 统一校验，设置页捕获失败并提示；详情页切换类型时清理另一侧的传输字段。
-  - `apply_patch` 的审批与预览继续使用原始参数；脱敏只替换值，不改变 JSON 结构。
+  - `apply_patch` 通过引擎事件 ID 关联审批。当前卡片预览原始补丁，历史卡片使用脱敏参数。过期按钮不能裁决新请求。
+  - 完整配置和嵌套请求中的 `headers`、`env` 仅显示键名，命令行中的敏感选项值会隐藏。聊天两种调用模式都使用脱敏参数回填模型。旧聊天块和智能体事件在读取时生成安全视图，保留原始存储。
   - 写入队列与对账队列分离：慢连接或进程启动不再占用配置写入队列。
 - 未解决问题：
   - `remove` 的跨档案关联清理与影响范围展示留阶段 2。
@@ -529,14 +531,14 @@
 
 ## 12. 验证入口与交付判据
 
-[现有管理工具测试](../../test/shared/mcp_tools/mcp_manage_tool_test.dart) 覆盖技能、五个旧操作的 Schema、审批与摘要。[异步错误测试](../../test/shared/mcp_tools/manage_tool_errors_test.dart) 覆盖依赖读取失败。新增测试应覆盖真实配置写入路径、授权路径和故障恢复，保留连接池现有行为测试。
+[管理工具测试](../../test/shared/mcp_tools/mcp_manage_tool_test.dart) 覆盖技能、Schema、审批与摘要。[执行器回归测试](../../test/features/chat/application/tools/mcp_approval_execution_test.dart) 使用内存存储与空连接池，覆盖直连和桥接写入、快照缺失、目标替换、禁用工具、配置读取失败和移动端工作区切换。[审批卡测试](../../test/features/agent/approval_card_test.dart) 验证事件匹配、补丁预览与旧按钮失效。[聊天历史测试](../../test/features/chat/application/tools/mcp_redacted_history_test.dart) 验证旧数据读取、函数调用和提示词注入模式下的脱敏。
 
 | 变更范围 | 建议验证入口 |
 |---|---|
 | 工具请求、结果、审批与技能 | `flutter test test/shared/mcp_tools/` |
 | 连接池、缓存、隔离测试与重试 | `flutter test test/shared/mcp_client/` |
 | 档案、动态装载、权限与事件恢复 | `flutter test test/features/agent` |
-| 聊天直接调用与 Bridge | `flutter test test/features/chat/application/tools/`，补充审批流程的定向集成测试 |
+| 聊天直接调用与 Bridge | `flutter test test/features/chat/application/tools/` |
 | 设置写入与跨档案事务 | 新增对应的控制器和组合根测试，并复查[工作区引用清理测试](../../test/app/di/workspace_usage_access_test.dart) |
 
 实现时按实际改动文件执行 `dart format` 和 `flutter analyze`。修改 Freezed 或 Riverpod 注解后运行 `dart run build_runner build -d`。只跑涉及模块的定向测试。

@@ -62,8 +62,13 @@ List<PermissionRule> approvalGrantRules({
   required bool approved,
   required String permission,
   required List<String> patterns,
+  String? grantPattern,
 }) {
-  final effective = patterns.isEmpty ? const ['*'] : patterns;
+  final effective = grantPattern != null
+      ? [grantPattern]
+      : patterns.isEmpty
+      ? const ['*']
+      : patterns;
   switch (scope) {
     case AgentApprovalScope.once:
     case AgentApprovalScope.whitelist:
@@ -73,6 +78,7 @@ List<PermissionRule> approvalGrantRules({
       return [
         PermissionRule(
           permission: permission,
+          pattern: grantPattern ?? '*',
           action: PermissionAction.allow,
           layer: PermissionRuleLayer.session,
         ),
@@ -120,12 +126,16 @@ class PendingAgentApproval {
   PendingAgentApproval({
     required this.taskId,
     required this.call,
+    this.grantPattern,
+    this.summary,
     this.permission = '',
     this.alwaysPatterns = const [],
   });
 
   final String taskId;
   final AgentToolCallRequest call;
+  final String? grantPattern;
+  final String? summary;
   final String permission;
   final List<String> alwaysPatterns;
   final Completer<AgentApprovalDecision> completer =
@@ -149,6 +159,8 @@ class AgentApprovalRegistryNotifier
   Future<AgentApprovalDecision> request(
     String taskId,
     AgentToolCallRequest call, {
+    String? grantPattern,
+    String? summary,
     String permission = '',
     List<String> alwaysPatterns = const [],
   }) {
@@ -159,6 +171,8 @@ class AgentApprovalRegistryNotifier
     final pending = PendingAgentApproval(
       taskId: taskId,
       call: call,
+      grantPattern: grantPattern,
+      summary: summary,
       permission: permission,
       alwaysPatterns: alwaysPatterns,
     );
@@ -168,18 +182,27 @@ class AgentApprovalRegistryNotifier
         .read(agentTasksProvider)
         .where((t) => t.id == taskId)
         .firstOrNull;
-    unawaited(AgentNotificationService().showApprovalRequest(
-      taskId: taskId,
-      taskTitle: task?.title ?? '智能体任务',
-      toolName: call.name,
-    ));
+    unawaited(
+      AgentNotificationService().showApprovalRequest(
+        taskId: taskId,
+        taskTitle: task?.title ?? '智能体任务',
+        toolName: call.name,
+      ),
+    );
     return pending.completer.future;
   }
 
   /// 审批卡按钮 / 取消轮询调用：完成挂起并从登记处移除。
-  void respond(String taskId, AgentApprovalDecision decision) {
+  void respond(
+    String taskId,
+    AgentApprovalDecision decision, {
+    PendingAgentApproval? expected,
+  }) {
     final pending = state[taskId];
-    if (pending == null) return;
+    if (pending == null ||
+        (expected != null && !identical(pending, expected))) {
+      return;
+    }
     state = Map.of(state)..remove(taskId);
     unawaited(AgentNotificationService().cancelApprovalRequest(taskId));
     final grants = approvalGrantRules(
@@ -189,6 +212,7 @@ class AgentApprovalRegistryNotifier
           ? pending.call.name
           : pending.permission,
       patterns: pending.alwaysPatterns,
+      grantPattern: pending.grantPattern,
     );
     // 落规则失败不能吞掉裁决：无论如何都要完成挂起，否则引擎会
     // 永远卡在等待审批（卡片已消失，看起来像「通过了但没执行」）。
@@ -214,7 +238,8 @@ class AgentApprovalRegistryNotifier
   void clearTaskGrace(String taskId) => _sessionRules.remove(taskId);
 }
 
-final agentApprovalRegistryProvider = NotifierProvider<
-    AgentApprovalRegistryNotifier, Map<String, PendingAgentApproval>>(
-  AgentApprovalRegistryNotifier.new,
-);
+final agentApprovalRegistryProvider =
+    NotifierProvider<
+      AgentApprovalRegistryNotifier,
+      Map<String, PendingAgentApproval>
+    >(AgentApprovalRegistryNotifier.new);

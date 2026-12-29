@@ -11,6 +11,7 @@ library;
 import 'dart:convert';
 
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 
 /// The system-prompt template (verbatim port of the web `SYSTEM_PROMPT`) with
 /// `{{ AVAILABLE_TOOLS }}`, `{{ TOOL_USE_EXAMPLES }}` and
@@ -176,6 +177,12 @@ List<ParsedToolUse> parseToolUseBlocks(
   return calls;
 }
 
+String formatToolUse(String name, Map<String, Object?> arguments) {
+  final safe = jsonEncode(redactMcpArguments(arguments));
+  return '<tool_use>\n<name>$name</name>\n<arguments>$safe</arguments>\n'
+      '</tool_use>';
+}
+
 /// Builds the `<tool_use_result>` block fed back as the next user turn in
 /// 提示词注入 mode (port of the web result protocol). [result] is the tool's
 /// text payload (already a JSON string for the built-ins).
@@ -190,7 +197,7 @@ String formatToolUseResult(String name, String result) {
 /// the call.
 String removeToolUseTags(String content) {
   return content
-      .replaceAll(RegExp(r'<tool_use>.*?</tool_use>', dotAll: true), '')
+      .replaceAll(RegExp(r'<tool_use>.*?(?:</tool_use>|$)', dotAll: true), '')
       .trim();
 }
 

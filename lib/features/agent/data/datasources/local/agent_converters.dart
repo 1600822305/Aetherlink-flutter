@@ -10,6 +10,7 @@ import 'package:drift/drift.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_profile.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 
 // ---------------------------------------------------------------------------
 // AgentProfile
@@ -320,16 +321,22 @@ AgentEvent decodeAgentEvent({
       );
     case 'tool_call':
       final elapsedMs = p['elapsedMs'] as int?;
+      final toolName = p['toolName'] as String? ?? '';
+      final args = p['argsDetail'] as String?;
+      // 旧版本的事件可能包含完整配置。仅对读取视图做脱敏，保持事件原文不变。
       return ToolCallEvent(
         id: id,
         seq: seq,
         at: at,
-        toolName: p['toolName'] as String? ?? '',
+        toolName: toolName,
         argSummary: p['argSummary'] as String? ?? '',
         state: AgentToolCallState.values.byName(p['state'] as String),
         resultSummary: p['resultSummary'] as String? ?? '',
         elapsed: elapsedMs == null ? null : Duration(milliseconds: elapsedMs),
-        argsDetail: p['argsDetail'] as String?,
+        argsDetail:
+            args != null && kPlaceholderStreamingTools.contains(toolName)
+            ? safeToolArgsText(args, toolName: toolName)
+            : args,
         resultDetail: p['resultDetail'] as String?,
         resultOverflowPath: p['resultOverflowPath'] as String?,
         imagePath: p['imagePath'] as String?,

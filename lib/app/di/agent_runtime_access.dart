@@ -63,6 +63,7 @@ import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/skill.dart';
 import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
@@ -77,6 +78,7 @@ import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/mcp_bridge_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/pptx/pptx_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_approval.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_result.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/skill_manage_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/tool_auth_policy.dart';
@@ -1530,7 +1532,9 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
               fileReads: fileReads,
               isCanceled: () => interrupted.isCompleted,
               invocation: call.invocation,
-              mcpApprovalSnapshot: _catalog.approvalSnapshots.remove(call.id),
+              mcpApprovalSnapshot: _catalog.mcpApprovals.remove(
+                call.invocation?.eventId,
+              ),
               onOutput: route is TerminalToolRoute
                   ? (chunk) {
                       _liveOutput
@@ -1770,17 +1774,40 @@ class _PolicyApprovalGate implements ApprovalGate {
   final HookedAgentToolExecutor? _hookExecutor;
 
   @override
-  Future<ApprovalRequirement> evaluate(
+  Future<ApprovalEvaluation> evaluate(
     AgentToolCallRequest call,
     AgentTask task,
   ) async {
+    final eventId = call.invocation?.eventId;
+    final route = _catalog.routes[call.name];
+    if (eventId != null &&
+        (route is SettingsToolRoute || route is BridgeToolRoute)) {
+      final check = await prepareMcpApproval(
+        _refOf(),
+        route!,
+        _decodeArgs(call.argsJson),
+      );
+      if (check.error case final error?) {
+        return ApprovalFailure(
+          'MCP 审批校验失败 · ${error.code}',
+          mcpManageError(error).text,
+        );
+      }
+      if (check.snapshot case final snapshot?) {
+        _catalog.mcpApprovals[eventId] = snapshot;
+      }
+    }
     final base = await _evaluateBase(call, task);
+    if (base == ApprovalRequirement.forbid) {
+      _catalog.mcpApprovals.remove(eventId);
+    }
     if (base != ApprovalRequirement.needsUser) return base;
     // permissionRequest hooks（对标 CC）：仅在即将弹审批时触发，
     // hook 可免审放行（高危命令硬约束不可覆盖）/ 强制拒绝 / 照常审批。
     final verdict = await _hookExecutor?.permissionRequestVerdict(call);
     switch (verdict?.outcome) {
       case AgentHookOutcome.block:
+        _catalog.mcpApprovals.remove(eventId);
         return ApprovalRequirement.forbid;
       case AgentHookOutcome.allow:
         if (_highRiskHardConstraint(call)) {
@@ -1877,6 +1904,10 @@ class _PolicyApprovalGate implements ApprovalGate {
     final bridgeTarget = route is BridgeToolRoute
         ? parseMcpBridgeArgs(args)
         : null;
+    final management = mcpManagementArgs(route, args);
+    if (management != null && !mcpManageNeedsConfirmation(management)) {
+      return ApprovalRequirement.allow;
+    }
     final isExternalRoute = route is RemoteToolRoute || route is StdioToolRoute;
     // 外部 MCP 工具与 Bridge 内层调用必须进入规则引擎：显式拒绝优先，不能
     // 被通用只读判断提前放行（管理工具重构方案 §6.1）。
@@ -1897,6 +1928,7 @@ class _PolicyApprovalGate implements ApprovalGate {
       call.name,
       args,
       bridgeTarget,
+      _catalog.mcpApprovals[call.invocation?.eventId],
     );
     final decision = evaluatePermissionRequest(
       target.permission,
@@ -1938,7 +1970,15 @@ class _PolicyApprovalGate implements ApprovalGate {
     String toolName,
     Map<String, Object?> args,
     McpBridgeTarget? bridge,
+    McpApprovalSnapshot? snapshot,
   ) async {
+    if (snapshot != null) {
+      return (
+        permission: kMcpManageToolName,
+        patterns: [snapshot.scopeKey],
+        isExternal: false,
+      );
+    }
     if (bridge != null && bridge.isCall) {
       final inner = builtinToolRouteOf(
         bridge.serverName,
@@ -2048,12 +2088,12 @@ class _PolicyApprovalGate implements ApprovalGate {
     final registry = _refOf().read(agentApprovalRegistryProvider.notifier);
     final route = _catalog.routes[call.name];
     final args = _decodeArgs(call.argsJson);
-    // 审批前生成目标快照：执行器据此复核，审批等待期间配置被改过就报
-    // CONFIG_CONFLICT，而不是静默按最新配置执行。
-    if (call.name == kMcpManageToolName) {
-      final snapshot = await captureMcpApprovalSnapshot(_refOf(), args);
-      if (snapshot != null) _catalog.approvalSnapshots[call.id] = snapshot;
-    }
+    final eventId = call.invocation?.eventId;
+    final snapshot = _catalog.mcpApprovals[eventId];
+    final management = route == null ? null : mcpManagementArgs(route, args);
+    final grantPattern =
+        snapshot?.scopeKey ??
+        (management == null ? null : mcpManageScopeKey(management));
     final command = route is TerminalToolRoute
         ? terminalCommandText(call.name, args)
         : null;
@@ -2065,11 +2105,20 @@ class _PolicyApprovalGate implements ApprovalGate {
             call.name,
             args,
             route is BridgeToolRoute ? parseMcpBridgeArgs(args) : null,
+            snapshot,
           );
     final future = registry.request(
       task.id,
       call,
       permission: target?.permission ?? call.name,
+      grantPattern: grantPattern,
+      summary: snapshot == null
+          ? null
+          : toolConfirmSummary(
+              call.name,
+              redactMcpArguments(args),
+              snapshot: snapshot,
+            ),
       alwaysPatterns: command == null
           ? const []
           : terminalAlwaysPatterns(command),
@@ -2112,6 +2161,7 @@ class _PolicyApprovalGate implements ApprovalGate {
                 permission:
                     target?.permission ??
                     permissionOfToolRoute(route, call.name),
+                pattern: grantPattern ?? '*',
                 action: PermissionAction.allow,
                 layer: PermissionRuleLayer.userGlobal,
               ),
@@ -2119,6 +2169,7 @@ class _PolicyApprovalGate implements ApprovalGate {
       }
     }
     if (!decision.approved) {
+      _catalog.mcpApprovals.remove(eventId);
       // permissionDenied hooks（对标 CC，观测型）：用户拒绝审批后
       // fire-and-forget，不阻断任务继续。
       final hooks = _hookExecutor;

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
@@ -47,6 +49,35 @@ void main() {
   });
 
   group('参数与命令行脱敏', () {
+    test('直接与桥接完整配置只保留自定义键名和安全参数，不修改执行参数', () {
+      const config = {
+        'env': {'CUSTOM_VAR': 'opaque-secret', 'UNSET': null},
+        'headers': {'X-Custom': 'opaque-secret'},
+        'args': ['--token', 'opaque-secret', '--mode', 'local'],
+      };
+      const direct = {'action': 'update', 'id': 'x', 'config': config};
+      const bridge = {
+        'action': 'call',
+        'server': '@aether/settings',
+        'tool': 'manage_mcp',
+        'arguments': direct,
+      };
+      for (final entry in {
+        'manage_mcp': direct,
+        'mcp_bridge': bridge,
+      }.entries) {
+        final raw = jsonEncode(entry.value);
+        final safe = safeToolArgsText(raw, toolName: entry.key);
+        expect(safe, isNot(contains('opaque-secret')));
+        expect(safe, contains('CUSTOM_VAR'));
+        expect(safe, contains('X-Custom'));
+        expect(safe, contains('local'));
+        expect(safeToolArgsText(safe, toolName: entry.key), safe);
+        expect(jsonEncode(redactMcpArguments(entry.value)), safe);
+        expect(jsonEncode(entry.value), raw);
+      }
+    });
+
     test('敏感键的值整体隐藏，其余值保留', () {
       final out = redactMcpArguments({
         'command': 'npx',
@@ -71,6 +102,25 @@ void main() {
       expect(out, isNot(contains('cli-secret')));
       expect(out, isNot(contains('next-secret')));
       expect(out, contains('/root'));
+    });
+
+    test('混合类型参数、合并的敏感开关与自定义请求头也要脱敏', () {
+      final safe = redactMcpArguments({
+        'config': {
+          'args': [
+            '--port',
+            8080,
+            '--token',
+            'opaque-value',
+            '--api-key opaque-value',
+            '--header',
+            'X-Custom: opaque-value',
+            '--password=opaque-value',
+          ],
+        },
+      });
+      expect(jsonEncode(safe), isNot(contains('opaque-value')));
+      expect(jsonEncode(safe), contains('8080'));
     });
   });
 

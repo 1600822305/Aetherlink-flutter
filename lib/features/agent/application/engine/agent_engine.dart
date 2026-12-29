@@ -338,6 +338,18 @@ class AgentEngine {
           maxConcurrent: kMaxConcurrentReadTools,
         );
 
+        // 事件 ID 在审批与执行之间保持一致，即使模型复用 call.id 或参数已脱敏。
+        AgentToolCallRequest bindEvent(
+          AgentToolCallRequest call,
+          ToolCallEvent event,
+        ) => call.copyWith(
+          invocation: (
+            workspaceId: current.workspaceId,
+            taskId: current.id,
+            eventId: event.id,
+          ),
+        );
+
         // 单个工具的执行 + 结果落库（串行 / 只读并发段 / 流内提前执行
         // 共用）：带超时，超时自己发出的中断信号按代号定向回收，
         // 不影响同轮其他工具，也不吞窗口内用户的新打断。
@@ -345,13 +357,6 @@ class AgentEngine {
           AgentToolCallRequest call,
           ToolCallEvent event,
         ) async {
-          call = call.copyWith(
-            invocation: (
-              workspaceId: current.workspaceId,
-              taskId: current.id,
-              eventId: event.id,
-            ),
-          );
           final gate = beforeMutatingTool;
           if (gate != null) {
             var scope = const ToolCheckpointScope.allRepos();
@@ -441,7 +446,10 @@ class AgentEngine {
             return;
           }
           final event = await binder.claimEvent(call);
-          eager.start(call.id, () => runToolCall(call, event));
+          eager.start(
+            call.id,
+            () => runToolCall(bindEvent(call, event), event),
+          );
         }
 
         // 本轮中止善后：先兄弟中止仍在跑的提前执行调用，再把
@@ -723,7 +731,8 @@ class AgentEngine {
                   futures.add(running);
                   continue;
                 }
-                futures.add(runToolCall(c, await binder.claimEvent(c)));
+                final event = await binder.claimEvent(c);
+                futures.add(runToolCall(bindEvent(c, event), event));
               }
               await Future.wait(futures);
               if (cancel.stopRequested) break;
@@ -746,9 +755,21 @@ class AgentEngine {
           }
 
           var event = await binder.claimEvent(call);
+          final boundCall = bindEvent(call, event);
 
           // 审批（L2）：拒绝回填继续跑；挂起无超时。
-          final requirement = await approval.evaluate(call, current);
+          final requirement = await approval.evaluate(boundCall, current);
+          if (requirement is ApprovalFailure) {
+            await store.updateToolCall(
+              current.id,
+              event,
+              state: AgentToolCallState.failure,
+              resultSummary: requirement.summary,
+              resultDetail: requirement.detail,
+            );
+            budget.recordToolResult(ok: false);
+            continue;
+          }
           if (requirement == ApprovalRequirement.forbid) {
             event = await store.updateToolCall(
               current.id,
@@ -771,7 +792,7 @@ class AgentEngine {
             );
             onNotification?.call('等待审批：${call.name}', 'approval');
             final verdict = await approval.waitForVerdict(
-              call,
+              boundCall,
               current,
               cancel,
             );
@@ -799,7 +820,7 @@ class AgentEngine {
             cancel.consumeToolInterrupt();
           }
 
-          await runToolCall(call, event);
+          await runToolCall(boundCall, event);
 
           if (cancel.stopRequested) break;
           // hook 输出 continue:false：中止本轮剩余工具并终止整个任务，

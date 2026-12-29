@@ -136,7 +136,7 @@ class McpManageRequest {
 
     bool? enabled;
     final rawEnabled = args['enabled'];
-    if (rawEnabled != null) {
+    if (rawEnabled != null || action == McpManageActions.toggle) {
       if (rawEnabled is! bool) {
         return (
           request: null,

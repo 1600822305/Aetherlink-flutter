@@ -1317,13 +1317,21 @@ class _FocusActionDock extends ConsumerWidget {
     if (pending != null) {
       final waiting = history
           .whereType<ToolCallEvent>()
-          .where((e) => e.state == AgentToolCallState.waitingApproval)
+          .where(
+            (e) =>
+                e.state == AgentToolCallState.waitingApproval &&
+                e.toolName == pending.call.name &&
+                (pending.call.invocation == null ||
+                    e.id == pending.call.invocation?.eventId),
+          )
           .firstOrNull;
       return _ApprovalDock(
-        taskId: task.id,
-        title: waiting == null
-            ? pending.call.name
-            : '${waiting.toolName} ${waiting.argSummary}',
+        pending: pending,
+        title:
+            pending.summary ??
+            (waiting == null
+                ? pending.call.name
+                : '${waiting.toolName} ${waiting.argSummary}'),
         patterns: pending.alwaysPatterns,
         patchArgs: pending.call.name == 'apply_patch'
             ? pending.call.argsJson
@@ -1377,13 +1385,13 @@ class _DockShell extends StatelessWidget {
 
 class _ApprovalDock extends ConsumerWidget {
   const _ApprovalDock({
-    required this.taskId,
+    required this.pending,
     required this.title,
     required this.patterns,
     this.patchArgs,
   });
 
-  final String taskId;
+  final PendingAgentApproval pending;
   final String title;
   final List<String> patterns;
   final String? patchArgs;
@@ -1392,8 +1400,9 @@ class _ApprovalDock extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     const orange = Colors.orange;
-    void respond(AgentApprovalDecision d) =>
-        ref.read(agentApprovalRegistryProvider.notifier).respond(taskId, d);
+    void respond(AgentApprovalDecision d) => ref
+        .read(agentApprovalRegistryProvider.notifier)
+        .respond(pending.taskId, d, expected: pending);
     return _DockShell(
       accent: orange,
       child: Column(
@@ -1411,18 +1420,29 @@ class _ApprovalDock extends ConsumerWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontFamily: 'monospace',
+              if (pending.summary == null)
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
+          if (pending.summary != null)
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * 0.25,
+              ),
+              child: SingleChildScrollView(
+                primary: false,
+                child: Text(title, style: theme.textTheme.bodySmall),
+              ),
+            ),
           if (patchArgs != null) PatchPreviewButton(args: patchArgs!),
           const SizedBox(height: 8),
           Row(
@@ -1455,6 +1475,7 @@ class _ApprovalDock extends ConsumerWidget {
               const SizedBox(width: 8),
               ApprovalGrantMenuButton(
                 enabled: true,
+                isScoped: pending.grantPattern != null,
                 patterns: patterns,
                 onSelected: respond,
               ),

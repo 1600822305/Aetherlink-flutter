@@ -18,6 +18,7 @@ import 'package:aetherlink_flutter/app/di/auxiliary_model_access.dart';
 import 'package:aetherlink_flutter/shared/domain/assistant_regex.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/model_detection/model_checks.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/mcp_prompt.dart';
 import 'package:aetherlink_flutter/shared/utils/regex_replacement.dart';
 
@@ -255,7 +256,9 @@ class LlmHistoryBuilder {
                 LlmToolCall(
                   id: tool.toolId,
                   name: tool.toolName ?? tool.toolId,
-                  arguments: jsonEncode(tool.arguments ?? const {}),
+                  arguments: jsonEncode(
+                    redactMcpArguments(tool.arguments ?? const {}),
+                  ),
                 ),
             ],
           ),
@@ -279,9 +282,7 @@ class LlmHistoryBuilder {
 
   String promptToolCall(ToolBlock block) {
     final name = block.toolName ?? block.toolId;
-    final arguments = jsonEncode(block.arguments ?? const {});
-    return '<tool_use>\n<name>$name</name>\n<arguments>$arguments</arguments>\n'
-        '</tool_use>';
+    return formatToolUse(name, block.arguments ?? const {});
   }
 
   String toolResultText(Object? content) {

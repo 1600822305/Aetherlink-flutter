@@ -31,13 +31,21 @@ class McpBridgeTarget {
 
 /// 解析 `mcp_bridge` 参数；action 缺失或非法时返回 null。
 McpBridgeTarget? parseMcpBridgeArgs(Map<String, Object?> args) {
-  final action = (args['action'] as String?)?.trim();
+  String? field(String key) {
+    final value = args[key];
+    return value is String ? value.trim() : null;
+  }
+
+  final action = field('action');
   if (action == null || action.isEmpty) return null;
   final rawArguments = args['arguments'];
+  if (action == 'call' && rawArguments != null && rawArguments is! Map) {
+    return null;
+  }
   return McpBridgeTarget(
     action: action,
-    serverName: (args['server'] as String?)?.trim(),
-    toolName: (args['tool'] as String?)?.trim(),
+    serverName: field('server'),
+    toolName: field('tool'),
     arguments: rawArguments is Map
         ? rawArguments.map((k, v) => MapEntry(k.toString(), v))
         : const <String, Object?>{},
@@ -61,10 +69,7 @@ const McpToolDefinition kMcpBridgeToolDefinition = McpToolDefinition(
         'enum': ['list_servers', 'list_tools', 'call'],
         'description': '操作类型',
       },
-      'server': {
-        'type': 'string',
-        'description': '服务器名称（list_tools / call 时必填）',
-      },
+      'server': {'type': 'string', 'description': '服务器名称（call 必须使用唯一完整名称）'},
       'tool': {'type': 'string', 'description': '工具名称（call 时必填）'},
       'arguments': {
         'type': 'object',
