@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -33,7 +35,7 @@ void unregisterChatNavigationHandler(ChatNavigationHandler handler) {
 /// of the web `ChatNavigation.tsx`, with the panel styling informed by
 /// rikkahub's `MessageJumper`.
 ///
-/// When set to 上下按钮, a pulsing indicator sits on the right edge at the
+/// When set to 上下按钮, an indicator pulses briefly on the right edge at the
 /// vertical center of the visible message area (above the keyboard, tracked
 /// via [bottomInset]); tapping it or swiping it left reveals a floating
 /// vertical panel with 滚动显示开关 / 回到顶部 / 上一条消息 / 下一条消息 /
@@ -41,7 +43,7 @@ void unregisterChatNavigationHandler(ChatNavigationHandler handler) {
 /// while the list is scrolling (rikkahub's `isRecentScroll` behaviour). Either
 /// way it is one panel with one style; it auto-hides after the web original's
 /// 1.5s idle timer. Renders nothing when set to 不显示.
-class ChatNavigationOverlay extends ConsumerStatefulWidget {
+class ChatNavigationOverlay extends ConsumerWidget {
   const ChatNavigationOverlay({
     super.key,
     required this.isScrolling,
@@ -61,109 +63,191 @@ class ChatNavigationOverlay extends ConsumerStatefulWidget {
   final bool keyboardVisible;
 
   @override
-  ConsumerState<ChatNavigationOverlay> createState() =>
-      _ChatNavigationOverlayState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = ref.watch(
+      sidebarSettingsControllerProvider.select((s) => s.messageNavigation),
+    );
+    if (mode == MessageNavigation.none) return const SizedBox.shrink();
+
+    final showOnScroll = ref.watch(
+      sidebarSettingsControllerProvider.select((s) => s.showNavigationOnScroll),
+    );
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: _ChatNavigation(
+          isScrolling: isScrolling,
+          keyboardVisible: keyboardVisible,
+          showOnScroll: showOnScroll,
+          onToggleShowOnScroll: () => ref
+              .read(sidebarSettingsControllerProvider.notifier)
+              .setShowNavigationOnScroll(!showOnScroll),
+        ),
+      ),
+    );
+  }
 }
 
-class _ChatNavigationOverlayState extends ConsumerState<ChatNavigationOverlay>
-    with SingleTickerProviderStateMixin {
-  bool _visible = false;
+class _ChatNavigation extends StatefulWidget {
+  const _ChatNavigation({
+    required this.isScrolling,
+    required this.keyboardVisible,
+    required this.showOnScroll,
+    required this.onToggleShowOnScroll,
+  });
+
+  final ValueListenable<bool> isScrolling;
+  final bool keyboardVisible;
+  final bool showOnScroll;
+  final VoidCallback onToggleShowOnScroll;
+
+  @override
+  State<_ChatNavigation> createState() => _ChatNavigationState();
+}
+
+class _ChatNavigationState extends State<_ChatNavigation>
+    with WidgetsBindingObserver {
+  bool _isPanelVisible = false;
   Timer? _hideTimer;
 
-  /// 呼吸动画一步的间隔和一个来回的步数（共 4 秒）。透明度变化很慢，每秒 10 步
-  /// 看不出断续；逐帧更新会让整个页面每秒跟着重画 120 次。
-  static const Duration _kPulseStep = Duration(milliseconds: 100);
-  static const int _kPulseSteps = 40;
-
-  /// 由 [_stepPulse] 直接设值，不启动 ticker。
-  late final AnimationController _pulse;
+  // 只在入口出现时提示，避免用户静止阅读时持续出帧。
+  static const _kPulseInterval = Duration(milliseconds: 100);
+  static const _kStepsPerCycle = 40;
+  static const _kTotalSteps = 2 * _kStepsPerCycle;
+  static const _kRestOpacity = 0.5;
+  final _opacity = ValueNotifier(_kRestOpacity);
+  late final _pulseOpacity = Animation<double>.fromValueListenable(_opacity);
+  ValueListenable<bool>? _pauseAnimations;
   Timer? _pulseTimer;
-  bool _pulsing = false;
-  int _pulseCount = 0;
-
-  late final Animation<double> _pulseOpacity = Tween<double>(
-    begin: 0.3,
-    end: 0.7,
-  ).animate(CurvedAnimation(parent: _pulse, curve: Curves.easeInOut));
+  int _pulseStep = 0;
+  bool _canPulse = false;
 
   @override
   void initState() {
     super.initState();
-    _pulse = AnimationController(vsync: this);
+    _isPanelVisible = widget.showOnScroll && widget.isScrolling.value;
+    WidgetsBinding.instance.addObserver(this);
     widget.isScrolling.addListener(_onScrollActivity);
   }
 
   @override
-  void didUpdateWidget(covariant ChatNavigationOverlay oldWidget) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final pause = PaintCache.animationPauseOf(context);
+    if (!identical(pause, _pauseAnimations)) {
+      _pauseAnimations?.removeListener(_onPauseChanged);
+      _pauseAnimations = pause;
+      pause?.addListener(_onPauseChanged);
+    }
+    final isReducedMotion = MediaQuery.disableAnimationsOf(context);
+    _canPulse =
+        !isReducedMotion &&
+        TickerMode.valuesOf(context).enabled &&
+        ModalRoute.isCurrentOf(context) != false;
+    if (isReducedMotion) {
+      _pulseStep = 0;
+      _opacity.value = _kRestOpacity;
+    }
+    _syncPulse();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) => _syncPulse();
+
+  @override
+  void didUpdateWidget(covariant _ChatNavigation oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.isScrolling, widget.isScrolling)) {
+    final hasNewScrollSource = !identical(
+      oldWidget.isScrolling,
+      widget.isScrolling,
+    );
+    if (hasNewScrollSource) {
       oldWidget.isScrolling.removeListener(_onScrollActivity);
       widget.isScrolling.addListener(_onScrollActivity);
+    }
+    if (hasNewScrollSource || oldWidget.showOnScroll != widget.showOnScroll) {
+      if (widget.showOnScroll && widget.isScrolling.value) {
+        _hideTimer?.cancel();
+        _isPanelVisible = true;
+      } else if (_isPanelVisible && !(_hideTimer?.isActive ?? false)) {
+        _resetHideTimer();
+      }
+      _syncPulse();
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pauseAnimations?.removeListener(_onPauseChanged);
     widget.isScrolling.removeListener(_onScrollActivity);
     _hideTimer?.cancel();
     _pulseTimer?.cancel();
-    _pulse.dispose();
+    _opacity.dispose();
     super.dispose();
   }
 
-  void _setPulsing(bool value) {
-    if (value == _pulsing) return;
-    _pulsing = value;
-    _pulseTimer?.cancel();
-    if (value) _pulseTimer = Timer(_kPulseStep, _stepPulse);
+  void _onPauseChanged() {
+    // 收起抽屉后，已静止的入口只再提示一轮。
+    if (_pauseAnimations?.value == false && _pulseStep == _kTotalSteps) {
+      _pulseStep = _kStepsPerCycle;
+    }
+    _syncPulse();
   }
 
-  void _stepPulse() {
-    if (PaintCache.isActive(context)) {
-      _pulseTimer = Timer(_kPulseStep, _stepPulse);
+  void _syncPulse() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (!_canPulse ||
+        _isPanelVisible ||
+        widget.isScrolling.value ||
+        _pauseAnimations?.value == true ||
+        (lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
+        _pulseStep >= _kTotalSteps) {
+      _pulseTimer?.cancel();
+      _pulseTimer = null;
       return;
     }
-    _pulseCount = (_pulseCount + 1) % _kPulseSteps;
-    _pulse.value = 1 - (2 * _pulseCount / _kPulseSteps - 1).abs();
-    // 等这一帧画完再排下一步：应用退到后台不出帧，动画也就自己停下。
-    WidgetsBinding.instance
-      ..addPostFrameCallback((_) {
-        if (!mounted || !_pulsing) return;
-        _pulseTimer?.cancel();
-        _pulseTimer = Timer(_kPulseStep, _stepPulse);
-      })
-      ..ensureVisualUpdate();
+    _pulseTimer ??= Timer.periodic(_kPulseInterval, _stepPulse);
+  }
+
+  void _stepPulse(Timer timer) {
+    _pulseStep++;
+    PerfMonitor.instance.mark(PerfMarker.navigationPulse);
+    final phase = (_pulseStep % _kStepsPerCycle) / _kStepsPerCycle;
+    _opacity.value = _kRestOpacity + 0.2 * math.sin(2 * math.pi * phase);
+    if (_pulseStep == _kTotalSteps) {
+      timer.cancel();
+      _pulseTimer = null;
+    }
   }
 
   /// 滚动时显示导航：panel shows while the list scrolls and hides 1s after it
   /// stops (web: throttled scroll listener + 1s hide timer).
   void _onScrollActivity() {
     if (!mounted) return;
-    final settings = ref.read(sidebarSettingsControllerProvider);
-    if (settings.messageNavigation != MessageNavigation.buttons ||
-        !settings.showNavigationOnScroll) {
-      return;
-    }
-    if (widget.isScrolling.value) {
+    if (widget.showOnScroll && widget.isScrolling.value) {
       _hideTimer?.cancel();
-      if (!_visible) setState(() => _visible = true);
-    } else {
+      if (!_isPanelVisible) setState(() => _isPanelVisible = true);
+    } else if (widget.showOnScroll && _isPanelVisible) {
       _resetHideTimer(const Duration(seconds: 1));
     }
+    _syncPulse();
   }
 
   void _show() {
     Haptics.instance.onNavigation();
-    setState(() => _visible = true);
+    setState(() => _isPanelVisible = true);
+    _syncPulse();
     _resetHideTimer();
   }
 
-  void _resetHideTimer([
-    Duration delay = const Duration(milliseconds: 1500),
-  ]) {
+  void _resetHideTimer([Duration delay = const Duration(milliseconds: 1500)]) {
     _hideTimer?.cancel();
     _hideTimer = Timer(delay, () {
-      if (mounted) setState(() => _visible = false);
+      if (!mounted) return;
+      setState(() => _isPanelVisible = false);
+      _syncPulse();
     });
   }
 
@@ -176,70 +260,45 @@ class _ChatNavigationOverlayState extends ConsumerState<ChatNavigationOverlay>
   void _toggleScrollNavigation() {
     Haptics.instance.onNavigation();
     _resetHideTimer();
-    final controller = ref.read(sidebarSettingsControllerProvider.notifier);
-    final current = ref
-        .read(sidebarSettingsControllerProvider)
-        .showNavigationOnScroll;
-    controller.setShowNavigationOnScroll(!current);
+    widget.onToggleShowOnScroll();
   }
 
   @override
   Widget build(BuildContext context) {
-    final mode = ref.watch(
-      sidebarSettingsControllerProvider.select((s) => s.messageNavigation),
-    );
-    if (mode == MessageNavigation.none) {
-      _setPulsing(false);
-      return const SizedBox.shrink();
-    }
-    final showPanel = _visible;
-    final showOnScroll = ref.watch(
-      sidebarSettingsControllerProvider.select((s) => s.showNavigationOnScroll),
-    );
-
-    // 只在小竖条看得见时呼吸：面板没展开，也没被别的页面盖住。
-    _setPulsing(!showPanel && TickerMode.valuesOf(context).enabled);
-
-    return Padding(
-      padding: EdgeInsets.only(bottom: widget.bottomInset),
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 300),
-          switchInCurve: Curves.easeOut,
-          switchOutCurve: Curves.easeIn,
-          transitionBuilder: (child, animation) => FadeTransition(
-            opacity: animation,
-            child: SlideTransition(
-              position: Tween<Offset>(
-                begin: const Offset(0.35, 0),
-                end: Offset.zero,
-              ).animate(animation),
-              child: child,
-            ),
-          ),
-          child: showPanel
-              ? Padding(
-                  key: const ValueKey('panel'),
-                  padding: const EdgeInsets.only(right: 8),
-                  child: AnimatedScale(
-                    scale: widget.keyboardVisible ? 0.85 : 1,
-                    duration: const Duration(milliseconds: 200),
-                    child: _NavigationPanel(
-                      onAction: _dispatch,
-                      showOnScroll: showOnScroll,
-                      onToggleShowOnScroll: _toggleScrollNavigation,
-                    ),
-                  ),
-                )
-              : _PulseIndicator(
-                  key: const ValueKey('indicator'),
-                  opacity: _pulseOpacity,
-                  compact: widget.keyboardVisible,
-                  onReveal: _show,
-                ),
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 300),
+      switchInCurve: Curves.easeOut,
+      switchOutCurve: Curves.easeIn,
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(0.35, 0),
+            end: Offset.zero,
+          ).animate(animation),
+          child: child,
         ),
       ),
+      child: _isPanelVisible
+          ? Padding(
+              key: const ValueKey('panel'),
+              padding: const EdgeInsets.only(right: 8),
+              child: AnimatedScale(
+                scale: widget.keyboardVisible ? 0.85 : 1,
+                duration: const Duration(milliseconds: 200),
+                child: _NavigationPanel(
+                  onAction: _dispatch,
+                  showOnScroll: widget.showOnScroll,
+                  onToggleShowOnScroll: _toggleScrollNavigation,
+                ),
+              ),
+            )
+          : _PulseIndicator(
+              key: const ValueKey('indicator'),
+              opacity: _pulseOpacity,
+              compact: widget.keyboardVisible,
+              onReveal: _show,
+            ),
     );
   }
 }
@@ -266,7 +325,14 @@ class _PulseIndicator extends StatefulWidget {
 }
 
 class _PulseIndicatorState extends State<_PulseIndicator> {
+  final _perf = PerfActionTracker();
   double _dragDx = 0;
+
+  @override
+  void dispose() {
+    _perf.end(cancelled: true);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -279,7 +345,11 @@ class _PulseIndicatorState extends State<_PulseIndicator> {
         onTap: widget.onReveal,
         // 左滑触发对齐 web（累计滑动 ≥50px 即可，不要求甩动手速）；web 版
         // 还接受快速轻扫，所以松手时速度够快也触发。
-        onHorizontalDragStart: (_) => _dragDx = 0,
+        onHorizontalDragStart: (_) {
+          _perf.start(PerfAction.navigationDrag);
+          _dragDx = 0;
+        },
+        onHorizontalDragCancel: () => _perf.end(cancelled: true),
         onHorizontalDragUpdate: (details) {
           _dragDx += details.delta.dx;
           if (_dragDx <= -50) {
@@ -288,6 +358,7 @@ class _PulseIndicatorState extends State<_PulseIndicator> {
           }
         },
         onHorizontalDragEnd: (details) {
+          _perf.end();
           if ((details.primaryVelocity ?? 0) < -100) widget.onReveal();
         },
         child: SizedBox(

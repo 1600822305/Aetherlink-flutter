@@ -1,3 +1,4 @@
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -39,6 +40,7 @@ class ChatMessageBubble extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    PerfMonitor.instance.mark(PerfMarker.bubbleBuild);
     // Subscribe to *this* message only: a freezed value type + `select` means an
     // in-place content update (streaming) rebuilds just the affected bubble, and
     // an unrelated message changing leaves this one untouched.

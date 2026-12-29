@@ -30,6 +30,20 @@ class QueryStat {
   int _windowStartUs = 0;
   int _windowCount = 0;
 
+  QueryStat snapshot() => QueryStat(sql)
+    ..count = count
+    ..totalMs = totalMs
+    ..maxMs = maxMs
+    ..maxRows = maxRows
+    ..slowCount = slowCount
+    ..slowMaxMs = slowMaxMs
+    ..queuedCount = queuedCount
+    ..queuedMaxMs = queuedMaxMs
+    ..burst = burst
+    ..burstScene = burstScene
+    ..slowScene = slowScene
+    ..lastAtUs = lastAtUs;
+
   Map<String, dynamic> toJson() => {
     'sql': sql,
     'count': count,
@@ -81,7 +95,8 @@ class QueryLog {
     required String scene,
     int ahead = 0,
   }) {
-    final text = _cleaned.length > 2000
+    final canCache = sql.length <= 1024 && !_sensitive.hasMatch(sql);
+    final text = !canCache || _cleaned.length >= 512
         ? cleanSql(sql)
         : _cleaned[sql] ??= cleanSql(sql);
     var stat = _stats[text];
@@ -127,15 +142,49 @@ class QueryLog {
   }
 
   static final RegExp _space = RegExp(r'\s+');
-  static final RegExp _literal = RegExp(r"'(?:[^']|''){13,}'");
+  static final RegExp _sensitive = RegExp(r'''['"\x60\[]|--|/\*|\d{4}''');
+  static final RegExp _tokens = RegExp(
+    r'''--[^\r\n]*|/\*[\s\S]*?(?:\*/|$)|'(?:[^']|'')*(?:'|$)'''
+    r'''|(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+"[a-z_][a-z0-9_]{0,63}"'''
+    r'''|"(?:[^"]|"")*(?:"|$)|\x60[^\x60]*(?:\x60|$)|\[[^\]]*(?:\]|$)'''
+    r'''|\b(?:0x[0-9a-f]+|[0-9]+(?:\.[0-9]*)?(?:e[+-]?[0-9]+)?)\b''',
+    caseSensitive: false,
+  );
+
+  // 只保留固定的媒体类型常量，以及语法上明确为表名的标识符。
+  static const _kMediaTypes = {
+    "'image'",
+    "'text'",
+    "'audio'",
+    "'video'",
+    "'file'",
+  };
+
+  static String _redact(Match match) {
+    final token = match[0]!;
+    if (token.startsWith('--') || token.startsWith('/*')) return ' ';
+    if (token.startsWith("'")) {
+      return _kMediaTypes.contains(token) ? token : "'…'";
+    }
+    if (token.startsWith('"') ||
+        token.startsWith('\x60') ||
+        token.startsWith('[')) {
+      return '"…"';
+    }
+    if (token.contains('"')) return token;
+    if (match.start > 0 && match.input[match.start - 1] == '?') return '';
+    return '?';
+  }
+
   static final RegExp _params = RegExp(r'\?\d*(?:\s*,\s*\?\d*)+');
 
   /// Shortens [sql] and drops anything that could be user content: bound values
   /// are never passed in, but a statement may still have text written into it.
   static String cleanSql(String sql) {
-    final text = sql
+    final prefix = sql.length > 4096 ? sql.substring(0, 4096) : sql;
+    final text = prefix
+        .replaceAllMapped(_tokens, _redact)
         .replaceAll(_space, ' ')
-        .replaceAll(_literal, "'…'")
         .replaceAll(_params, '?…')
         .trim();
     return text.length <= 240 ? text : '${text.substring(0, 240)}…';

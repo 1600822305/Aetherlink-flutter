@@ -1,9 +1,41 @@
+enum PerfAction {
+  sidebarDrag('侧栏拖动'),
+  sidebarSettle('侧栏回弹'),
+  sidebarToggle('侧栏开合'),
+  sidebarResize('侧栏调宽'),
+  topicScroll('话题列表滚动'),
+  messageScroll('消息列表滚动'),
+  eventScroll('事件流滚动'),
+  monitorDrag('性能浮窗拖动'),
+  monitorControl('操作性能浮窗'),
+  devToolsDrag('开发工具按钮拖动'),
+  petDrag('宠物浮窗拖动'),
+  navigationDrag('对话导航拖动');
+
+  const PerfAction(this.label);
+  final String label;
+}
+
+enum PerfSidebarMode {
+  floating('悬浮'),
+  overlay('覆盖'),
+  push('推开'),
+  docked('常驻');
+
+  const PerfSidebarMode(this.label);
+  final String label;
+}
+
+typedef PerfActivity = ({PerfAction action, PerfSidebarMode? mode});
+
 /// What the app was doing at a moment, attached to every frame so a problem can
 /// be blamed on a concrete situation ("scrolling the chat while a reply
 /// streams") instead of the session as a whole.
 class PerfContext {
   const PerfContext({
+    this.isForeground = true,
     this.route,
+    this.operation,
     this.streaming = false,
     this.scrolling = false,
     this.touching = false,
@@ -11,8 +43,11 @@ class PerfContext {
     this.transitionUs,
   });
 
+  final bool isForeground;
+
   /// Current router location (e.g. `/chat`), if reported by the host app.
   final String? route;
+  final PerfActivity? operation;
 
   /// Whether a model response is being streamed.
   final bool streaming;
@@ -40,22 +75,27 @@ class PerfContext {
         since != null && us >= since && us - since < _transitionSpanUs;
     return PerfScene(
       route: route,
-      transition: transition,
-      scrolling: scrolling && !transition,
-      touching: touching && !transition && !scrolling,
+      operation: operation,
+      transition: operation == null && transition,
+      scrolling: operation == null && scrolling && !transition,
+      touching: operation == null && touching && !transition && !scrolling,
       streaming: streaming,
     );
   }
 
   PerfContext copyWith({
     String? route,
+    PerfActivity? operation,
+    bool clearOperation = false,
     bool? streaming,
     bool? scrolling,
     bool? touching,
     int? messages,
     int? transitionUs,
   }) => PerfContext(
+    isForeground: isForeground,
     route: route ?? this.route,
+    operation: clearOperation ? null : operation ?? this.operation,
     streaming: streaming ?? this.streaming,
     scrolling: scrolling ?? this.scrolling,
     touching: touching ?? this.touching,
@@ -66,7 +106,9 @@ class PerfContext {
   @override
   bool operator ==(Object other) =>
       other is PerfContext &&
+      other.isForeground == isForeground &&
       other.route == route &&
+      other.operation == operation &&
       other.streaming == streaming &&
       other.scrolling == scrolling &&
       other.touching == touching &&
@@ -75,7 +117,9 @@ class PerfContext {
 
   @override
   int get hashCode => Object.hash(
+    isForeground,
     route,
+    operation,
     streaming,
     scrolling,
     touching,
@@ -89,6 +133,7 @@ class PerfContext {
 class PerfScene {
   const PerfScene({
     this.route,
+    this.operation,
     this.transition = false,
     this.scrolling = false,
     this.touching = false,
@@ -96,6 +141,8 @@ class PerfScene {
   });
 
   final String? route;
+  final PerfActivity? operation;
+
   /// At most one of these three is set, so equal labels mean equal scenes.
   final bool transition;
   final bool scrolling;
@@ -103,14 +150,21 @@ class PerfScene {
   final bool streaming;
 
   /// The user is moving something, so every refresh should bring a new frame.
-  bool get isMotion => transition || scrolling || touching;
+  bool get isMotion => operation != null || transition || scrolling || touching;
 
   /// Nothing should be drawing continuously here.
   bool get isQuiet => !isMotion && !streaming;
 
   String get activity {
     final parts = [
-      if (transition) '切换页面' else if (scrolling) '滚动' else if (touching) '触摸拖动',
+      if (operation case final op?)
+        '${op.mode?.label ?? ''}${op.action.label}'
+      else if (transition)
+        '切换页面'
+      else if (scrolling)
+        '滚动'
+      else if (touching)
+        '触摸拖动',
       if (streaming) '生成回复',
     ];
     return parts.isEmpty ? '无操作' : parts.join(' + ');
@@ -122,6 +176,7 @@ class PerfScene {
   bool operator ==(Object other) =>
       other is PerfScene &&
       other.route == route &&
+      other.operation == operation &&
       other.transition == transition &&
       other.scrolling == scrolling &&
       other.touching == touching &&
@@ -129,5 +184,5 @@ class PerfScene {
 
   @override
   int get hashCode =>
-      Object.hash(route, transition, scrolling, touching, streaming);
+      Object.hash(route, operation, transition, scrolling, touching, streaming);
 }

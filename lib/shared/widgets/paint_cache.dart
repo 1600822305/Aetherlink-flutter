@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
@@ -12,16 +13,24 @@ import 'package:flutter/widgets.dart';
 /// Impeller 不缓存图层，外层只要在动，里面的文字每帧都要重新画一遍；带缩放时
 /// 字号逐帧变化，字形也没法复用。
 class PaintCache extends StatelessWidget {
-  const PaintCache({required this.active, required this.child, super.key});
+  const PaintCache({
+    required this.active,
+    required this.child,
+    this.pauseAnimations,
+    this.perfLayer = PerfLayer.content,
+    super.key,
+  });
 
   final ValueListenable<bool> active;
-  final Widget child;
 
-  /// [context] 所在的内容此刻是不是用缓存图在显示。装饰性的动画应在这时
-  /// 暂停，否则每动一下整张图都要重画。
-  static bool isActive(BuildContext context) =>
-      context.getInheritedWidgetOfExactType<_PaintCacheScope>()?.active.value ??
-      false;
+  /// 默认只在缓存期间暂停。内容被遮挡时，宿主可把暂停延长到遮挡结束。
+  final ValueListenable<bool>? pauseAnimations;
+  final Widget child;
+  final PerfLayer perfLayer;
+
+  /// 装饰动画直接监听暂停信号，避免轮询或在缓存期间重建内容。
+  static ValueListenable<bool>? animationPauseOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_PaintCacheScope>()?.pause;
 
   // 外层边界吸收位移：位移会改到离它最近的图层上，直接落在缓存层会被当成
   // 内容变化而逐帧重画。
@@ -29,40 +38,69 @@ class PaintCache extends StatelessWidget {
   Widget build(BuildContext context) => RepaintBoundary(
     child: _PaintCache(
       active: active,
-      child: _PaintCacheScope(active: active, child: child),
+      perfLayer: perfLayer,
+      child: _PaintCacheScope(pause: pauseAnimations ?? active, child: child),
     ),
   );
 }
 
 class _PaintCacheScope extends InheritedWidget {
-  const _PaintCacheScope({required this.active, required super.child});
+  const _PaintCacheScope({required this.pause, required super.child});
 
-  final ValueListenable<bool> active;
+  final ValueListenable<bool> pause;
 
-  // 只在用到时查一次，不订阅。
   @override
-  bool updateShouldNotify(_PaintCacheScope oldWidget) => false;
+  bool updateShouldNotify(_PaintCacheScope oldWidget) =>
+      !identical(pause, oldWidget.pause);
 }
 
 class _PaintCache extends SingleChildRenderObjectWidget {
-  const _PaintCache({required this.active, super.child});
+  const _PaintCache({
+    required this.active,
+    required this.perfLayer,
+    super.child,
+  });
+
+  final PerfLayer perfLayer;
 
   final ValueListenable<bool> active;
 
   @override
-  RenderPaintCache createRenderObject(BuildContext context) =>
-      RenderPaintCache(active, MediaQuery.devicePixelRatioOf(context));
+  RenderPaintCache createRenderObject(BuildContext context) => RenderPaintCache(
+    active,
+    MediaQuery.devicePixelRatioOf(context),
+    perfLayer,
+  );
 
   @override
   void updateRenderObject(BuildContext context, RenderPaintCache renderObject) {
     renderObject
+      ..perfLayer = perfLayer
       ..active = active
       ..devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
   }
 }
 
 class RenderPaintCache extends RenderProxyBox {
-  RenderPaintCache(this._active, this._devicePixelRatio);
+  RenderPaintCache(
+    this._active,
+    this._devicePixelRatio, [
+    this.perfLayer = PerfLayer.content,
+  ]);
+
+  PerfLayer perfLayer;
+
+  @override
+  void performLayout() {
+    PerfMonitor.instance.mark(perfLayer.layout);
+    super.performLayout();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    PerfMonitor.instance.mark(perfLayer.paint);
+    super.paint(context, offset);
+  }
 
   ValueListenable<bool> _active;
   set active(ValueListenable<bool> value) {
@@ -92,9 +130,9 @@ class RenderPaintCache extends RenderProxyBox {
   @override
   OffsetLayer updateCompositedLayer({
     required covariant OffsetLayer? oldLayer,
-  }) =>
-      (oldLayer as _PaintCacheLayer? ?? _PaintCacheLayer())
-        ..configure(_active.value, size, _devicePixelRatio);
+  }) => (oldLayer as _PaintCacheLayer? ?? _PaintCacheLayer())
+    ..perfLayer = perfLayer
+    ..configure(_active.value, size, _devicePixelRatio);
 
   @override
   void attach(PipelineOwner owner) {
@@ -115,6 +153,7 @@ class _PaintCacheLayer extends OffsetLayer {
   /// 还多一次离屏绘制。
   static const Duration _kMinInterval = Duration(milliseconds: 100);
 
+  late PerfLayer perfLayer;
   bool _active = false;
   Size _size = Size.zero;
   double _pixelRatio = 1;
@@ -136,6 +175,7 @@ class _PaintCacheLayer extends OffsetLayer {
   void _drop() {
     _refresh?.cancel();
     _refresh = null;
+    if (_picture != null) PerfMonitor.instance.mark(perfLayer.drop);
     _picture?.dispose();
     _picture = null;
   }
@@ -145,6 +185,7 @@ class _PaintCacheLayer extends OffsetLayer {
   void addToScene(ui.SceneBuilder builder) {
     // 平台视图（网页预览等）画不进图里。
     if (!_active || _size.isEmpty || !supportsRasterization()) {
+      if (_active) PerfMonitor.instance.mark(perfLayer.bypass);
       _drop();
       super.addToScene(builder);
       return;
@@ -152,10 +193,22 @@ class _PaintCacheLayer extends OffsetLayer {
     final now = SchedulerBinding.instance.currentSystemFrameTimeStamp;
     final wait = _kMinInterval - (now - _capturedAt);
     if (_picture == null || wait <= Duration.zero) {
+      final isRefresh = _picture != null;
       _drop();
-      _picture = _capture();
+      final monitor = PerfMonitor.instance;
+      if (monitor.isCollecting) {
+        final pixels = _size * _pixelRatio;
+        _picture = monitor.capture(
+          isRefresh ? perfLayer.refresh : perfLayer.capture,
+          pixels.width.ceil() * pixels.height.ceil(),
+          _capture,
+        );
+      } else {
+        _picture = _capture();
+      }
       _capturedAt = now;
     } else {
+      PerfMonitor.instance.mark(perfLayer.reuse);
       // 跳过的后代仍是待更新状态，只要再出一帧就会重新走到这里。
       _refresh ??= Timer(wait, () {
         _refresh = null;

@@ -1,5 +1,6 @@
 // Chat sidebar shell: the 助 / 话 / 设 tab scaffold plus the bottom 翻 button.
 
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -13,6 +14,7 @@ import 'package:aetherlink_flutter/features/chat/application/sidebar/sidebar_set
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar/tabs/assistant_tab.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar/tabs/settings/settings_tab.dart';
 import 'package:aetherlink_flutter/features/chat/presentation/widgets/sidebar/tabs/topic_tab.dart';
+import 'package:aetherlink_flutter/shared/widgets/list_scroll_state.dart';
 import 'package:aetherlink_flutter/shared/widgets/instant_switch_tab_view.dart';
 import 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart';
 
@@ -86,7 +88,7 @@ class _ChatSidebarState extends ConsumerState<ChatSidebar>
     });
     final settingsIndex = tabCount - 1;
     final showTranslate = tabController.index != settingsIndex;
-    final scope = SidebarScope.watch(context);
+    final scope = SidebarScope.watch(context, aspect: SidebarAspect.layout);
     final isDocked = scope?.isDocked ?? false;
     final isFloating =
         !isDocked && scope?.displayMode == SidebarDisplayMode.floating;
@@ -108,7 +110,12 @@ class _ChatSidebarState extends ConsumerState<ChatSidebar>
               enableSwipe: false,
               children: [
                 AssistantTab(onGoToTopics: () => tabController.animateTo(1)),
-                const TopicTab(),
+                TopicScrollMonitor(
+                  isVisible: () =>
+                      tabController.index == 1 &&
+                      PerfMonitor.instance.context.route == AppRouter.chatPath,
+                  child: const TopicTab(),
+                ),
                 if (showNotes) ref.watch(notesSidebarPanelProvider),
                 const SettingsTab(),
               ],

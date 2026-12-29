@@ -46,6 +46,13 @@ flutter test test/features/agent      # 按目录跑测试，别默认全量
 flutter test packages/aetherlink_browser
 ```
 
+## Android 单 ABI 真机安装
+
+在已准备好依赖和生成代码的工作区，用 PowerShell 执行 `./tool/install_android.ps1`。
+脚本按手机 ABI 构建 Release 包，根据已装版本自动计算构建号，校验后覆盖安装并回读版本。
+多台设备用 `-Serial <设备序列号>` 指定，连着手机只打包时加 `-BuildOnly`。
+构建使用 `--no-pub`，依赖有变化时先执行 `flutter pub get`。
+
 ## 验证
 
 改完代码后**必须**至少对改动到的文件跑一次 `flutter analyze`。

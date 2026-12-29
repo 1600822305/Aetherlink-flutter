@@ -22,10 +22,13 @@
 /// ```
 library;
 
+export 'src/diagnostics.dart' show PerfMarker, PerfLayer, PerfWork;
+export 'src/baseline.dart' show PerfBaseline, PerfComparison;
 export 'src/frame_collector.dart' show JankIncident, SceneStats;
 export 'src/models/perf_context.dart';
 export 'src/models/perf_models.dart';
 export 'src/perf_monitor.dart'
-    show PerfLiveMetrics, PerfMonitor, PerfRouteObserver;
+    show PerfActionTracker, PerfLiveMetrics, PerfMonitor, PerfRouteObserver;
 export 'src/perf_report.dart' show PerfReport;
-export 'src/ui/perf_overlay.dart' show PerfOverlay, PerfOverlayHost;
+export 'src/ui/perf_overlay.dart'
+    show PerfOverlay, PerfOverlayHost, PerfBaselineControls;

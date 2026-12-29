@@ -24,7 +24,9 @@ class Histogram {
   final double maxTrackedMs;
   final List<int> _buckets;
 
+  Stat? _stat;
   int _count = 0;
+  int _zeros = 0;
   double _sum = 0;
   double _max = 0;
 
@@ -34,7 +36,9 @@ class Histogram {
 
   void add(double valueMs) {
     final v = valueMs < 0 ? 0.0 : valueMs;
+    _stat = null;
     _count++;
+    if (v == 0) _zeros++;
     _sum += v;
     if (v > _max) _max = v;
     final idx = (v / resolutionMs).floor();
@@ -47,22 +51,24 @@ class Histogram {
   double percentile(double p) {
     if (_count == 0) return 0;
     final target = p * _count;
+    if (_zeros > 0 && _zeros >= target) return 0;
     var cum = 0;
     for (var i = 0; i < _buckets.length; i++) {
       cum += _buckets[i];
       if (cum >= target) {
         if (i >= _buckets.length - 1) return _max;
-        return (i + 0.5) * resolutionMs;
+        final midpoint = (i + 0.5) * resolutionMs;
+        return midpoint > _max ? _max : midpoint;
       }
     }
     return _max;
   }
 
-  Stat toStat() => Stat(
-        avg: avg,
-        p50: percentile(0.50),
-        p95: percentile(0.95),
-        p99: percentile(0.99),
-        max: _max,
-      );
+  Stat toStat() => _stat ??= Stat(
+    avg: avg,
+    p50: percentile(0.50),
+    p95: percentile(0.95),
+    p99: percentile(0.99),
+    max: _max,
+  );
 }

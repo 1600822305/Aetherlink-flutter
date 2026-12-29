@@ -1,6 +1,7 @@
 // 智能体侧边栏壳：参考普通聊天侧边栏架构——「智能体 / 话题」分段 tab +
 // InstantSwitchTabView（常驻不重建）+ 底部「回聊天」入口行。
 
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -12,6 +13,7 @@ import 'package:aetherlink_flutter/features/agent/application/agent_providers.da
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/sidebar/tabs/agent_profile_tab.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/sidebar/tabs/agent_settings_tab.dart';
 import 'package:aetherlink_flutter/features/agent/presentation/mobile/sidebar/tabs/agent_topic_tab.dart';
+import 'package:aetherlink_flutter/shared/widgets/list_scroll_state.dart';
 import 'package:aetherlink_flutter/shared/widgets/instant_switch_tab_view.dart';
 import 'package:aetherlink_flutter/shared/widgets/sidebar_host.dart';
 
@@ -61,7 +63,7 @@ class _AgentSidebarState extends ConsumerState<AgentSidebar>
       }
     });
 
-    final scope = SidebarScope.watch(context);
+    final scope = SidebarScope.watch(context, aspect: SidebarAspect.layout);
     final isDocked = scope?.isDocked ?? false;
     final isFloating =
         !isDocked && scope?.displayMode == SidebarDisplayMode.floating;
@@ -81,7 +83,12 @@ class _AgentSidebarState extends ConsumerState<AgentSidebar>
                 AgentProfileTab(
                   onGoToTopics: () => _tabController.animateTo(1),
                 ),
-                const AgentTopicTab(),
+                TopicScrollMonitor(
+                  isVisible: () =>
+                      _tabController.index == 1 &&
+                      PerfMonitor.instance.context.route == AppRouter.agentPath,
+                  child: const AgentTopicTab(),
+                ),
                 const AgentSettingsTab(),
               ],
             ),

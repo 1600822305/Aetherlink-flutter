@@ -4,6 +4,7 @@ import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:aetherlink_flutter/app/di/message_selection_access.dart';
+import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_compaction_progress.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_providers.dart';
 import 'package:aetherlink_flutter/features/agent/application/agent_task_runner.dart';
@@ -43,6 +44,8 @@ class EventStreamPage extends ConsumerStatefulWidget {
 }
 
 class _EventStreamPageState extends ConsumerState<EventStreamPage> {
+  final _perfScroll = PerfActionTracker();
+
   /// 打开会话时先排的行数，约一屏多，分几帧排完（见 [_hiddenAfterFrame]）。钉底
   /// 会把首行到末行全部排版一遍，不限制行数的话，会话越长打开时卡得越久。
   static const int _kInitialRows = 12;
@@ -171,10 +174,6 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
   /// 上次键盘 inset，用于换算滚动补偿（与聊天页 bottomReserve 同一机制）。
   double _lastKeyboardInset = 0;
 
-  /// 挂载时的路由：卸载若是因为切走路由，路由监听已重置过页面上下文，
-  /// 这里再重置会抹掉新页面刚上报的值。
-  String? _perfRoute;
-
   @override
   void initState() {
     super.initState();
@@ -182,7 +181,6 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
       scrollController: _scrollController,
       isEnabled: () => true,
     );
-    _perfRoute = PerfMonitor.instance.context.route;
     // 进入页面钉到底部（最新事件）。
     _autoScroll.pinToBottom();
   }
@@ -191,10 +189,11 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
   void didUpdateWidget(covariant EventStreamPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.taskId != oldWidget.taskId) {
+      _perfScroll.end(cancelled: true);
       _rowCache.clear();
       _hiddenRows = null;
       _historyAnchor = null;
-      PerfMonitor.instance.resetPageContext(route: _perfRoute);
+      PerfMonitor.instance.resetPageContext(route: AppRouter.agentPath);
       _autoScroll.pinToBottom();
     }
   }
@@ -203,8 +202,8 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
   void dispose() {
     _autoScroll.dispose();
     _scrollController.dispose();
-    PerfMonitor.instance.resetPageContext(route: _perfRoute);
-    resetHostScrolling();
+    PerfMonitor.instance.resetPageContext(route: AppRouter.agentPath);
+    resetHostScrolling(tracker: _perfScroll);
     super.dispose();
   }
 
@@ -232,6 +231,7 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
 
   @override
   Widget build(BuildContext context) {
+    PerfMonitor.instance.mark(PerfMarker.eventsBuild);
     // 用户发送或智能体提问 → 显式回底，确保交互卡立即进入视口。
     ref.listen(
       agentTimelineProvider(widget.taskId).select((v) => v.userInputCount),
@@ -245,8 +245,8 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
           .select((v) => (v.blocks.length, v.hasLiveEvent)),
     );
     PerfMonitor.instance
-      ..setMessages(perfTags.$1, route: _perfRoute)
-      ..setStreaming(perfTags.$2, route: _perfRoute);
+      ..setMessages(perfTags.$1, route: AppRouter.agentPath)
+      ..setStreaming(perfTags.$2, route: AppRouter.agentPath);
 
     // 键盘弹出/收起时 Scaffold 会缩放 body（adjustResize），普通列表锚点在
     // 顶部，视口底部内容会被键盘盖住。这里按 inset 变化量做同帧滚动补偿
@@ -314,7 +314,12 @@ class _EventStreamPageState extends ConsumerState<EventStreamPage> {
                     MessageSelectionArea.clearOutside(event.position),
                 child: NotificationListener<ScrollNotification>(
                   onNotification: (n) {
-                    reportHostScrolling(n);
+                    reportHostScrolling(
+                      n,
+                      tracker: _perfScroll,
+                      route: AppRouter.agentPath,
+                      action: PerfAction.eventScroll,
+                    );
                     _syncJumpButton();
                     if (n is ScrollUpdateNotification && n.depth == 0) {
                       _maybeRevealMore();

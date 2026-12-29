@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -72,6 +73,7 @@ class _FloatingPetState extends ConsumerState<_FloatingPet> {
   static const double _collapsedPetSize = 56;
   static const double _expandedWidth = 200;
 
+  final _perf = PerfActionTracker();
   final Random _random = Random();
   Timer? _timer;
 
@@ -95,12 +97,14 @@ class _FloatingPetState extends ConsumerState<_FloatingPet> {
 
   @override
   void dispose() {
+    _perf.end(cancelled: true);
     _timer?.cancel();
     super.dispose();
   }
 
   void _onTick() {
     if (!mounted) return;
+    PerfMonitor.instance.mark(PerfMarker.petTick);
     setState(() {
       if (_petTicksLeft > 0) _petTicksLeft--;
       if (_closeConfirmTicksLeft > 0) _closeConfirmTicksLeft--;
@@ -152,6 +156,7 @@ class _FloatingPetState extends ConsumerState<_FloatingPet> {
     body = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onPanStart: (d) => setState(() {
+        _perf.start(PerfAction.petDrag);
         _dragging = true;
         _dragPosition = Offset(
           settings.snapLeft ? 0 : screen.width - (width ?? _collapsedPetSize),
@@ -159,7 +164,9 @@ class _FloatingPetState extends ConsumerState<_FloatingPet> {
         );
       }),
       onPanUpdate: (d) => setState(() => _dragPosition += d.delta),
+      onPanCancel: () => _perf.end(cancelled: true),
       onPanEnd: (_) {
+        _perf.end();
         final snapLeft = _dragPosition.dx + (width ?? _collapsedPetSize) / 2 <
             screen.width / 2;
         ref.read(buddyOverlayControllerProvider.notifier).setPosition(

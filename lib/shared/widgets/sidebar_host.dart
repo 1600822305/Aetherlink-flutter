@@ -10,6 +10,7 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -100,9 +101,11 @@ abstract class SidebarController {
   bool get isDocked;
 }
 
+enum SidebarAspect { layout, menu }
+
 /// Exposes the host's [SidebarController] and current layout snapshot
 /// ([isDocked], [isSidebarOpen]) to descendants (top bar + sidebar).
-class SidebarScope extends InheritedWidget {
+class SidebarScope extends InheritedModel<SidebarAspect> {
   const SidebarScope({
     required this.controller,
     required this.displayMode,
@@ -128,17 +131,27 @@ class SidebarScope extends InheritedWidget {
   static SidebarController? maybeOf(BuildContext context) =>
       context.getInheritedWidgetOfExactType<SidebarScope>()?.controller;
 
-  /// Subscribes the caller to layout mode ([isDocked]) and open/collapsed
-  /// ([isSidebarOpen]) changes.
-  static SidebarScope? watch(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<SidebarScope>();
+  /// 不指定 aspect 时仍订阅完整状态，包括窄屏抽屉的开合。
+  static SidebarScope? watch(BuildContext context, {SidebarAspect? aspect}) =>
+      context.dependOnInheritedWidgetOfExactType<SidebarScope>(aspect: aspect);
+
+  bool _layoutChanged(SidebarScope old) =>
+      controller != old.controller ||
+      displayMode != old.displayMode ||
+      isDocked != old.isDocked;
 
   @override
   bool updateShouldNotify(SidebarScope oldWidget) =>
-      controller != oldWidget.controller ||
-      displayMode != oldWidget.displayMode ||
-      isDocked != oldWidget.isDocked ||
-      isSidebarOpen != oldWidget.isSidebarOpen;
+      _layoutChanged(oldWidget) || isSidebarOpen != oldWidget.isSidebarOpen;
+
+  @override
+  bool updateShouldNotifyDependent(
+    SidebarScope oldWidget,
+    Set<SidebarAspect> dependencies,
+  ) =>
+      _layoutChanged(oldWidget) ||
+      // 只有常驻模式的菜单图标和提示随开合变化。
+      (isDocked && dependencies.contains(SidebarAspect.menu));
 }
 
 /// 放在横向分页的第一页内部，子控件仍优先处理代码块等局部横滑。
@@ -154,7 +167,7 @@ class SidebarSwipeRegion extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scope = SidebarScope.watch(context);
+    final scope = SidebarScope.watch(context, aspect: SidebarAspect.layout);
     final host = scope?.controller;
     final settings = MediaQuery.gestureSettingsOf(context);
     return RawGestureDetector(
@@ -289,9 +302,37 @@ class _SidebarHostState extends State<SidebarHost>
   final _drawerKey = GlobalKey();
   late final AnimationController _ac;
   bool _draggingDrawer = false;
+  final _perf = PerfActionTracker();
+
+  PerfSidebarMode get _perfMode => _isDocked
+      ? PerfSidebarMode.docked
+      : switch (widget.displayMode) {
+          SidebarDisplayMode.floating => PerfSidebarMode.floating,
+          SidebarDisplayMode.push => PerfSidebarMode.push,
+          SidebarDisplayMode.overlay => PerfSidebarMode.overlay,
+        };
+
+  void _reportAnimation(AnimationStatus status) {
+    if (!PerfMonitor.instance.isCollecting ||
+        _draggingDrawer ||
+        _draggingWidth != null) {
+      return;
+    }
+    if (!_ac.isAnimating) {
+      _perf.end();
+    } else if (_isDocked) {
+      _perf.start(PerfAction.sidebarToggle, mode: _perfMode);
+    }
+  }
 
   /// 悬浮模式停在半路（拖动、回弹）时，两层都改用画好的图来移动、缩放。
   final _sliding = ValueNotifier(false);
+  // 抽屉完全展开时缓存已释放，主内容仍被遮挡。宽屏分栏不遮挡内容。
+  final _pauseContentAnimations = ValueNotifier(false);
+
+  // 弹簧越过端点后控制器仍会通知多帧。只去掉完全相同的画面，
+  // 拖动状态仍参与比较，因为它决定工作台的横滑手势归属。
+  final _floatingFrame = ValueNotifier((progress: 0.0, dragging: false));
 
   bool get _isFloating =>
       !_isDocked && widget.displayMode == SidebarDisplayMode.floating;
@@ -329,6 +370,7 @@ class _SidebarHostState extends State<SidebarHost>
       duration: const Duration(milliseconds: 250),
     );
     _ac.addListener(_onProgress);
+    _ac.addStatusListener(_reportAnimation);
   }
 
   void _resolveWidth(double screenWidth) {
@@ -358,6 +400,7 @@ class _SidebarHostState extends State<SidebarHost>
 
     if (_isDocked != docked) {
       _isDocked = docked;
+      _perf.end(cancelled: true);
       _draggingWidth = null;
       _draggingDrawer = false;
       _hoveringDivider = false;
@@ -376,6 +419,7 @@ class _SidebarHostState extends State<SidebarHost>
   @override
   void didUpdateWidget(covariant SidebarHost oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.displayMode != widget.displayMode) _perf.end(cancelled: true);
     if (oldWidget.displayMode != widget.displayMode && _draggingDrawer) {
       _draggingDrawer = false;
       _ac.value = _ac.value >= 0.5 ? 1 : 0;
@@ -400,6 +444,7 @@ class _SidebarHostState extends State<SidebarHost>
   }
 
   void _onProgress() {
+    if (_ac.isAnimating) PerfMonitor.instance.mark(PerfMarker.sidebarTick);
     final v = _ac.value;
     if (v > 0) _needDrawer();
     if (!_isDocked) {
@@ -411,6 +456,7 @@ class _SidebarHostState extends State<SidebarHost>
       _wasOpen = v > 0.5;
     }
     _lastValue = v;
+    _pauseContentAnimations.value = !_isDocked && v > 0;
     // 其他模式不缩放，字形能直接复用，实测缓存没有收益。键盘收起时输入栏
     // 逐帧下移，等它收完再缓存。
     _sliding.value =
@@ -418,6 +464,7 @@ class _SidebarHostState extends State<SidebarHost>
         v > 0 &&
         v < 1 &&
         View.of(context).viewInsets.bottom == 0;
+    _floatingFrame.value = (progress: v, dragging: _draggingDrawer);
   }
 
   void _dismissKeyboard() {
@@ -430,9 +477,13 @@ class _SidebarHostState extends State<SidebarHost>
   @override
   void dispose() {
     _drawerTimer?.cancel();
+    _perf.end(cancelled: true);
+    _ac.removeStatusListener(_reportAnimation);
     _ac.removeListener(_onProgress);
     _ac.dispose();
     _sliding.dispose();
+    _pauseContentAnimations.dispose();
+    _floatingFrame.dispose();
     super.dispose();
   }
 
@@ -452,14 +503,29 @@ class _SidebarHostState extends State<SidebarHost>
   }
 
   void _settleDrawer(bool open, {double? releaseVelocity}) {
+    if (releaseVelocity == null || _perf.isActive) {
+      _perf.start(
+        releaseVelocity == null
+            ? PerfAction.sidebarToggle
+            : PerfAction.sidebarSettle,
+        mode: _perfMode,
+      );
+    }
     if (!_isFloating) {
       _ac.fling(velocity: open ? _flingVelocity : -_flingVelocity);
+      if (!_ac.isAnimating) _perf.end();
       return;
     }
     final target = open ? 1.0 : 0.0;
     if (_ac.value == target || MediaQuery.disableAnimationsOf(context)) {
       _ac.value = target;
+      _perf.end();
       return;
+    }
+    if (_perf.isActive) {
+      PerfMonitor.instance.mark(
+        open ? PerfMarker.sidebarTargetOpen : PerfMarker.sidebarTargetClosed,
+      );
     }
     final simulation = SpringSimulation(
       releaseVelocity == null ? _floatingSpring : _releaseSpring,
@@ -575,6 +641,7 @@ class _SidebarHostState extends State<SidebarHost>
   }
 
   void _onDragStart(DragStartDetails details) {
+    _perf.start(PerfAction.sidebarDrag, mode: _perfMode);
     _draggingDrawer = true;
     _ac.stop();
   }
@@ -606,6 +673,7 @@ class _SidebarHostState extends State<SidebarHost>
       widget.onWidthPreview != null || widget.onWidthCommit != null;
 
   void _onResizeStart(DragStartDetails details) {
+    _perf.start(PerfAction.sidebarResize, mode: _perfMode);
     setState(() => _draggingWidth = _drawerWidth);
   }
 
@@ -623,6 +691,7 @@ class _SidebarHostState extends State<SidebarHost>
   }
 
   void _onResizeEnd() {
+    _perf.end();
     final committed = _draggingWidth;
     if (committed == null) return;
     setState(() => _draggingWidth = null);
@@ -635,6 +704,7 @@ class _SidebarHostState extends State<SidebarHost>
     _resolveWidth(screenWidth);
     final drawerBody = PaintCache(
       key: _drawerKey,
+      perfLayer: PerfLayer.drawer,
       active: _sliding,
       child: _drawerNeeded ? widget.drawer : const SizedBox.expand(),
     );
@@ -653,13 +723,16 @@ class _SidebarHostState extends State<SidebarHost>
           );
     final content = PaintCache(
       key: _contentKey,
+      perfLayer: PerfLayer.content,
       active: _sliding,
+      pauseAnimations: _pauseContentAnimations,
       child: widget.child,
     );
 
     return AnimatedBuilder(
-      animation: _ac,
+      animation: _isFloating ? _floatingFrame : _ac,
       builder: (context, _) {
+        PerfMonitor.instance.mark(PerfMarker.sidebarBuild);
         final t = _ac.value;
         final w = _drawerWidth;
         final openNow = isSidebarOpen;

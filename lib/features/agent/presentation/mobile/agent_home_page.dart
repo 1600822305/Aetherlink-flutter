@@ -67,7 +67,7 @@ class AgentHomePage extends ConsumerWidget {
       titleSpacing: 0,
       leading: Builder(
         builder: (context) {
-          final scope = SidebarScope.watch(context);
+          final scope = SidebarScope.watch(context, aspect: SidebarAspect.menu);
           final isDocked = scope?.isDocked ?? false;
           final isOpen = scope?.isSidebarOpen ?? false;
           final iconData = isDocked

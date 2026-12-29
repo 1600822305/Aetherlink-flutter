@@ -1,10 +1,15 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
+import '../diagnostics.dart';
+import '../models/perf_context.dart';
 import '../models/perf_models.dart';
 import '../perf_monitor.dart';
 
 /// Packages the current report and hands it to the user.
 typedef PerfExportCallback = Future<void> Function();
+typedef PerfBaselineCallback = Future<void> Function(bool save);
 
 /// Wraps [child] with the draggable performance overlay when [enabled].
 ///
@@ -16,11 +21,13 @@ class PerfOverlayHost extends StatelessWidget {
     required this.child,
     required this.enabled,
     this.onExport,
+    this.onBaseline,
   });
 
   final Widget child;
   final bool enabled;
   final PerfExportCallback? onExport;
+  final PerfBaselineCallback? onBaseline;
 
   @override
   Widget build(BuildContext context) {
@@ -30,7 +37,7 @@ class PerfOverlayHost extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         child,
-        PerfOverlay(onExport: onExport),
+        PerfOverlay(onExport: onExport, onBaseline: onBaseline),
       ],
     );
   }
@@ -49,9 +56,10 @@ Color _severityColor(PerfSeverity s) => switch (s) {
 /// The floating, draggable performance panel. Collapsed it shows the frame rate
 /// and how many problems were found; expanded it lists them and exports.
 class PerfOverlay extends StatefulWidget {
-  const PerfOverlay({super.key, this.onExport});
+  const PerfOverlay({super.key, this.onExport, this.onBaseline});
 
   final PerfExportCallback? onExport;
+  final PerfBaselineCallback? onBaseline;
 
   @override
   State<PerfOverlay> createState() => _PerfOverlayState();
@@ -64,6 +72,19 @@ class _PerfOverlayState extends State<PerfOverlay> {
 
   final PerfMonitor _monitor = PerfMonitor.instance;
   bool _exporting = false;
+  final _action = PerfActionTracker();
+  final _pointers = <int>{};
+
+  void _release(PointerEvent event) {
+    _pointers.remove(event.pointer);
+    if (_pointers.isEmpty) _action.end(cancelled: event is PointerCancelEvent);
+  }
+
+  @override
+  void dispose() {
+    _action.end(cancelled: true);
+    super.dispose();
+  }
 
   /// Shown on the export button for a moment after it finishes. The overlay
   /// sits above the navigator, so it has no toast to use.
@@ -90,57 +111,92 @@ class _PerfOverlayState extends State<PerfOverlay> {
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
-    final maxX = media.size.width - 56;
-    final maxY = media.size.height - 56;
-    final left = _position.dx.clamp(0.0, maxX > 0 ? maxX : 0.0);
-    final top = _position.dy.clamp(media.padding.top, maxY > 0 ? maxY : 0.0);
-
-    return Positioned(
-      left: left,
-      top: top,
-      child: ListenableBuilder(
-        listenable: Listenable.merge([_monitor.live, _monitor.issues]),
-        builder: (context, _) {
-          final m = _monitor.live.value;
-          final issues = _monitor.issues.value;
-          // NOTE: deliberately NOT using BackdropFilter here. On Android's
-          // Impeller backend (release builds) a BackdropFilter could leave the
-          // whole panel unpainted; a plain opaque card renders reliably.
-          return Material(
-            type: MaterialType.transparency,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(_expanded ? 12 : 10),
-              child: Container(
-                width: _expanded ? 272 : null,
-                decoration: BoxDecoration(
+    final padding = media.padding;
+    final insets = media.viewInsets;
+    final left = math.max(padding.left, insets.left);
+    final top = math.max(padding.top, insets.top);
+    final right = media.size.width - math.max(padding.right, insets.right);
+    final bottom = media.size.height - math.max(padding.bottom, insets.bottom);
+    if (right <= left || bottom <= top) return const SizedBox.shrink();
+    final safe = Rect.fromLTRB(left, top, right, bottom);
+    final width = safe.width.clamp(216.0, 288.0);
+    final height = safe.height.clamp(140.0, 510.0);
+    return Positioned.fill(
+      child: CustomSingleChildLayout(
+        delegate: _OverlayLayout(safe, _position),
+        child: Listener(
+          onPointerDown: (event) {
+            if (!_action.isActive) _pointers.clear();
+            _pointers.add(event.pointer);
+            _action.start(PerfAction.monitorControl);
+          },
+          onPointerUp: _release,
+          onPointerCancel: _release,
+          child: ListenableBuilder(
+            listenable: Listenable.merge([_monitor.live, _monitor.issues]),
+            builder: (context, _) => _monitor.measure(PerfWork.overlay, () {
+              _monitor.mark(PerfMarker.overlayBuild);
+              final m = _monitor.live.value;
+              final issues = _monitor.issues.value;
+              return FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Material(
                   color: const Color(0xFF1E1E1E),
                   borderRadius: BorderRadius.circular(_expanded ? 12 : 10),
-                  border: Border.all(color: const Color(0x1AFFFFFF)),
+                  clipBehavior: Clip.antiAlias,
+                  child: Container(
+                    width: _expanded ? width : null,
+                    constraints: _expanded
+                        ? BoxConstraints(maxHeight: height)
+                        : null,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(_expanded ? 12 : 10),
+                      border: Border.all(color: const Color(0x1AFFFFFF)),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: _expanded
+                          ? CrossAxisAlignment.stretch
+                          : CrossAxisAlignment.start,
+                      children: [
+                        _titleBar(m, issues, safe),
+                        if (_expanded)
+                          Flexible(
+                            child: SingleChildScrollView(
+                              primary: false,
+                              child: _body(m, issues),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  // The collapsed panel gets an unbounded width, where stretch
-                  // would throw.
-                  crossAxisAlignment: _expanded
-                      ? CrossAxisAlignment.stretch
-                      : CrossAxisAlignment.start,
-                  children: [
-                    _titleBar(m, issues),
-                    if (_expanded) _body(m, issues),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
+              );
+            }),
+          ),
+        ),
       ),
     );
   }
 
-  Widget _titleBar(PerfLiveMetrics m, List<PerfIssue> issues) {
+  Widget _titleBar(PerfLiveMetrics m, List<PerfIssue> issues, Rect safe) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onPanUpdate: (d) => setState(() => _position += d.delta),
+      onPanStart: (d) {
+        _position = d.globalPosition - d.localPosition;
+        _action.start(PerfAction.monitorDrag);
+      },
+      onPanCancel: () {
+        if (_pointers.isEmpty) _action.end(cancelled: true);
+      },
+      onPanEnd: (_) => _action.end(),
+      onPanUpdate: (d) => setState(() {
+        final next = _position + d.delta;
+        _position = Offset(
+          next.dx.clamp(safe.left, safe.right),
+          next.dy.clamp(safe.top, safe.bottom),
+        );
+      }),
       onTap: () => setState(() => _expanded = !_expanded),
       child: Container(
         padding: EdgeInsets.symmetric(
@@ -157,6 +213,8 @@ class _PerfOverlayState extends State<PerfOverlay> {
               const Expanded(
                 child: Text(
                   '性能监控',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: Colors.white,
                     fontSize: 14,
@@ -207,6 +265,13 @@ class _PerfOverlayState extends State<PerfOverlay> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (m.scene != null)
+            Text(
+              '最近帧 · ${m.scene}',
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
           _row(
             '帧率',
             m.fps > 0
@@ -218,6 +283,11 @@ class _PerfOverlayState extends State<PerfOverlay> {
             '构建',
             '${m.buildMs.toStringAsFixed(1)} ms',
             _costColor(m.buildMs, budget),
+          ),
+          _row(
+            '绘制前等待',
+            '${m.rasterWaitMs.toStringAsFixed(1)} ms',
+            _costColor(m.rasterWaitMs, budget),
           ),
           _row(
             '绘制',
@@ -265,20 +335,20 @@ class _PerfOverlayState extends State<PerfOverlay> {
               ),
             ),
           const SizedBox(height: 10),
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
             children: [
-              if (widget.onExport != null) ...[
-                Expanded(
-                  child: _button(
-                    _exporting ? '打包中…' : _exportResult ?? '打包并分享报告',
-                    _exporting ? null : _export,
-                  ),
+              if (widget.onExport != null)
+                _button(
+                  _exporting ? '打包中…' : _exportResult ?? '打包并分享报告',
+                  _exporting ? null : _export,
                 ),
-                const SizedBox(width: 8),
-              ],
-              _button('重新采集', _monitor.clear),
+              _button('重新采集', _exporting ? null : _monitor.clear),
             ],
           ),
+          if (widget.onBaseline != null)
+            PerfBaselineControls(onChanged: widget.onBaseline!, compact: true),
         ],
       ),
     );
@@ -288,19 +358,25 @@ class _PerfOverlayState extends State<PerfOverlay> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Expanded(
+          Flexible(
+            flex: 2,
             child: Text(
               label,
               style: const TextStyle(color: Colors.white, fontSize: 12.5),
             ),
           ),
-          Text(
-            value,
-            style: TextStyle(
-              color: color,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
+          Flexible(
+            flex: 2,
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                color: color,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],
@@ -334,5 +410,130 @@ class _PerfOverlayState extends State<PerfOverlay> {
     if (ms <= budget) return _good;
     if (ms <= budget * 2) return _warn;
     return _bad;
+  }
+}
+
+/// 角标宽度随帧率、问题数量和系统字号改变，按布局后的真实尺寸限制位置。
+class _OverlayLayout extends SingleChildLayoutDelegate {
+  const _OverlayLayout(this.safe, this.position);
+  final Rect safe;
+  final Offset position;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      BoxConstraints.loose(
+        Size(
+          math.max(0.0, math.min(constraints.maxWidth, safe.right) - safe.left),
+          math.max(
+            0.0,
+            math.min(constraints.maxHeight, safe.bottom) - safe.top,
+          ),
+        ),
+      );
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final maxX = math.min(size.width, safe.right) - childSize.width;
+    final maxY = math.min(size.height, safe.bottom) - childSize.height;
+    return Offset(
+      position.dx.clamp(math.min(safe.left, maxX), maxX),
+      position.dy.clamp(math.min(safe.top, maxY), maxY),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_OverlayLayout oldDelegate) =>
+      oldDelegate.position != position || oldDelegate.safe != safe;
+}
+
+class PerfBaselineControls extends StatefulWidget {
+  const PerfBaselineControls({
+    required this.onChanged,
+    this.compact = false,
+    super.key,
+  });
+  final PerfBaselineCallback onChanged;
+  final bool compact;
+
+  @override
+  State<PerfBaselineControls> createState() => _PerfBaselineControlsState();
+}
+
+class _PerfBaselineControlsState extends State<PerfBaselineControls> {
+  bool _busy = false;
+  String? _feedback;
+  int? _session;
+  int _revision = 0;
+
+  Future<void> _change(bool save) async {
+    setState(() {
+      _busy = true;
+      _feedback = null;
+    });
+    final session = PerfMonitor.instance.session;
+    final revision = ++_revision;
+    String message;
+    try {
+      await widget.onChanged(save);
+      message = save ? '已存基线，重新采集后可对比' : '已清除基线';
+    } on FormatException catch (error) {
+      message = error.message;
+    } catch (_) {
+      message = '基线更新失败，请重试';
+    }
+    if (mounted) {
+      setState(() {
+        _busy = false;
+        _feedback = message;
+        _session = session;
+      });
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (mounted && revision == _revision) setState(() => _feedback = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final monitor = PerfMonitor.instance;
+    final baseline = monitor.baseline;
+    final style = widget.compact
+        ? const TextStyle(fontSize: 12, color: Colors.white70)
+        : Theme.of(context).textTheme.bodySmall;
+    final buttonStyle = widget.compact
+        ? TextButton.styleFrom(
+            foregroundColor: Colors.lightBlueAccent,
+            minimumSize: Size.zero,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          )
+        : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          children: [
+            TextButton(
+              style: buttonStyle,
+              onPressed: _busy ? null : () => _change(true),
+              child: Text(baseline == null ? '保存基线' : '更新基线'),
+            ),
+            if (baseline != null)
+              TextButton(
+                style: buttonStyle,
+                onPressed: _busy ? null : () => _change(false),
+                child: const Text('清除基线'),
+              ),
+          ],
+        ),
+        if (_feedback != null && _session == monitor.session)
+          Text(_feedback!, style: style)
+        else if (baseline != null)
+          Text(
+            '基线 ${baseline.createdAt.toString().substring(0, 16)} · ${baseline.refreshRate.round()} Hz · ${baseline.sceneCount} 个场景'
+            '${widget.compact ? '，对比见报告' : ''}',
+            style: style,
+          ),
+      ],
+    );
   }
 }

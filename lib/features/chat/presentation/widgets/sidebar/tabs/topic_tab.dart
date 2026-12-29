@@ -2,6 +2,7 @@
 
 import 'dart:async';
 
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -55,6 +56,7 @@ class _TopicTabState extends ConsumerState<TopicTab> {
 
   @override
   Widget build(BuildContext context) {
+    PerfMonitor.instance.mark(PerfMarker.topicsBuild);
     final theme = Theme.of(context);
     final textPrimary = theme.colorScheme.onSurface;
     final textSecondary = theme.colorScheme.onSurfaceVariant;
@@ -351,6 +353,7 @@ class _TopicItem extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    PerfMonitor.instance.mark(PerfMarker.topicRowBuild);
     final theme = Theme.of(context);
     final textPrimary = theme.colorScheme.onSurface;
     final textSecondary = theme.colorScheme.onSurfaceVariant;

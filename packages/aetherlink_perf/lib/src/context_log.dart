@@ -32,5 +32,10 @@ class PerfContextLog {
     return _entries.isEmpty ? PerfContext.empty : _entries.first.context;
   }
 
+  PerfContext atOrUnknown(int atUs) =>
+      _entries.isEmpty || atUs < _entries.first.atUs
+      ? PerfContext.empty
+      : at(atUs);
+
   void clear() => _entries.clear();
 }

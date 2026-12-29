@@ -58,6 +58,7 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
   /// reset navigation. First-time users land on the welcome page; the decision
   /// is read from the now-persisted `first-time-user` flag.
   GoRouter? _router;
+  final _devToolsDrag = PerfActionTracker();
 
   /// The last route the user was on before opening the DevTools page, so the
   /// floating button can return there when tapped while DevTools is open
@@ -76,6 +77,13 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
     } on Object {
       return router.routeInformationProvider.value.uri;
     }
+  }
+
+  // 报告只使用路由模板，避免把路径中的服务商 ID、域名等写入磁盘。
+  String? _perfRoute(GoRouter router) {
+    if (router.routerDelegate.currentConfiguration.isEmpty) return null;
+    final state = router.state;
+    return state.error == null ? state.fullPath : null;
   }
 
   bool _isDevTools(Uri uri) => uri.path == AppRouter.devToolsPath;
@@ -234,6 +242,7 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
 
   @override
   Widget build(BuildContext context) {
+    PerfMonitor.instance.mark(PerfMarker.appBuild);
     // Keep the global haptic service in sync with the persisted config without
     // rebuilding the whole app on every toggle.
     ref.listen(appBehaviorSettingsProvider, (_, next) {
@@ -247,12 +256,10 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
         PerfMonitor.instance.stop();
         return;
       }
-      PerfMonitor.instance
-        ..onSevereIssue = PerfReportExporter.instance.onSevereIssue
-        ..start();
+      PerfReportExporter.instance.start();
       final router = _router;
       if (router != null) {
-        PerfMonitor.instance.setRoute(_topUri(router).path);
+        PerfMonitor.instance.setRoute(_perfRoute(router));
       }
     });
     final perfEnabled = ref.watch(perfMonitorControllerProvider);
@@ -311,8 +318,7 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
       // Feed the active route to the performance monitor so jank events can be
       // attributed to a screen (e.g. "/chat"). Only the context is updated
       // while the monitor is stopped, so this is harmless when the overlay is off.
-      void report() =>
-          PerfMonitor.instance.setRoute(_topUri(router).path);
+      void report() => PerfMonitor.instance.setRoute(_perfRoute(router));
 
       // 监听路由委托：返回上一页时 routeInformationProvider 不会更新。
       router.routerDelegate.addListener(report);
@@ -387,6 +393,9 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
                       enabled: devToolsButtonEnabled,
                       active: onDevTools,
                       initialPosition: devToolsButtonPosition,
+                      onDragChanged: (dragging) => dragging
+                          ? _devToolsDrag.start(PerfAction.devToolsDrag)
+                          : _devToolsDrag.end(),
                       onPositionChanged: (pos) => ref
                           .read(devToolsButtonPositionProvider.notifier)
                           .set(pos),
@@ -395,6 +404,7 @@ class _AetherlinkAppState extends ConsumerState<AetherlinkApp>
                       child: PerfOverlayHost(
                         enabled: perfEnabled,
                         onExport: PerfReportExporter.instance.exportAndShare,
+                        onBaseline: PerfReportExporter.instance.updateBaseline,
                         child: child ?? const SizedBox.shrink(),
                       ),
                     ),

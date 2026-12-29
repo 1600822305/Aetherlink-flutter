@@ -2,6 +2,7 @@
 // + 搜索 / 固定 / 新建话题（对齐聊天侧边栏话题 tab 架构）。
 // 已完成的话题也能继续发新指令。
 
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -85,6 +86,7 @@ class _AgentTopicTabState extends ConsumerState<AgentTopicTab> {
 
   @override
   Widget build(BuildContext context) {
+    PerfMonitor.instance.mark(PerfMarker.topicsBuild);
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final profiles = ref.watch(agentProfilesProvider);
@@ -401,6 +403,7 @@ class _TaskCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    PerfMonitor.instance.mark(PerfMarker.topicRowBuild);
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final statusColor = agentStatusColor(context, task.status);

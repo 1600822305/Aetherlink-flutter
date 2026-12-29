@@ -53,10 +53,18 @@ class TreeScan {
         final render = element.renderObject;
         if (render is RenderImage) {
           final image = _oversized(render, element);
-          if (image != null) images.add(image);
+          if (image != null) {
+            images.add(image);
+            if (images.length == 40) {
+              images.sort((a, b) => b.mb.compareTo(a.mb));
+              images.length = 20;
+            }
+          }
         }
       }
-      element.visitChildren(stack.add);
+      element.visitChildren((child) {
+        if (stack.length + elements < _limit) stack.add(child);
+      });
     }
     final top = counts.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
@@ -72,10 +80,14 @@ class TreeScan {
   static OversizedImage? _oversized(RenderImage render, Element element) {
     final image = render.image;
     if (image == null || !render.hasSize || render.size.isEmpty) return null;
-    final ratio = View.maybeOf(element)?.devicePixelRatio ?? 1;
-    final shown = render.size * ratio;
     final mb = image.width * image.height * 4 / (1024 * 1024);
-    if (mb < 8 || image.width * image.height < shown.width * shown.height * 4) {
+    if (mb < 8) return null;
+    // 扫描不能给业务 Element 注册额外的 InheritedWidget 依赖。
+    final ratio =
+        element.findAncestorWidgetOfExactType<View>()?.view.devicePixelRatio ??
+        1;
+    final shown = render.size * ratio;
+    if (image.width * image.height < shown.width * shown.height * 4) {
       return null;
     }
     return (

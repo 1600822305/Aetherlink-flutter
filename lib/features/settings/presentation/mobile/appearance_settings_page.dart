@@ -1,3 +1,4 @@
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -85,6 +86,7 @@ class _AppearanceSettingsPageState extends ConsumerState<AppearanceSettingsPage>
 
   @override
   Widget build(BuildContext context) {
+    PerfMonitor.instance.mark(PerfMarker.appearanceBuild);
     final theme = Theme.of(context);
     final fontSize = ref.watch(fontSizeControllerProvider);
 
@@ -1000,7 +1002,8 @@ class _DeveloperToolsCard extends StatelessWidget {
   static const String _title = '开发者工具';
   static const String _description = '用于调试和性能监控的开发者工具设置';
   static const String _perfTitle = '显示性能监控';
-  static const String _perfDesc = '在界面显示可拖拽的实时性能面板：分线程帧时间(Build/Raster)、掉帧率、内存与瓶颈诊断，可一键导出报告给 AI';
+  static const String _perfDesc =
+      '显示可拖动的性能浮窗，查看构建、绘制前等待、绘制耗时和慢帧率。点开可重新采集、保存基线或导出报告。';
   static const String _floatTitle = '显示开发者工具悬浮按钮';
   static const String _floatDesc = '在聊天界面显示一个悬浮按钮，点击可快速进入开发者工具页面';
   static const String _refreshTitle = '刷新率';

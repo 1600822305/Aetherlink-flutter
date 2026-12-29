@@ -230,7 +230,10 @@ class ChatTopBar extends ConsumerWidget implements PreferredSizeWidget {
       case TopToolbarComponent.menuButton:
         return Builder(
           builder: (context) {
-            final scope = SidebarScope.watch(context);
+            final scope = SidebarScope.watch(
+              context,
+              aspect: SidebarAspect.menu,
+            );
             final isDocked = scope?.isDocked ?? false;
             final isOpen = scope?.isSidebarOpen ?? false;
             final icon = isDocked

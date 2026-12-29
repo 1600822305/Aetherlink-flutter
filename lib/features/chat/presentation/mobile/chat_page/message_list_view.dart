@@ -59,6 +59,7 @@ class ChatMessageList extends ConsumerWidget {
       chatControllerProvider.select((a) => a.hasValue),
     );
     if (!hasValue) {
+      PerfMonitor.instance.setMessages(0, route: AppRouter.chatPath);
       final error = ref.watch(chatControllerProvider.select((a) => a.error));
       return error != null
           ? ChatErrorNotice(error: error)
@@ -71,6 +72,7 @@ class ChatMessageList extends ConsumerWidget {
     // id, so a streaming token rebuilds only the affected bubble, not the list.
     final orderKey = ref.watch(chatControllerProvider.select(_messageOrderKey));
     if (orderKey.isEmpty) {
+      PerfMonitor.instance.setMessages(0, route: AppRouter.chatPath);
       return ChatEmptyState(
         showSystemPromptBubble: showSystemPromptBubble && !isSelecting,
         bottomReserve: bottomReserve,
@@ -179,6 +181,8 @@ class ChatMessageListView extends ConsumerStatefulWidget {
 }
 
 class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
+  final _perfScroll = PerfActionTracker();
+
   /// Rows rendered when entering a topic (kelivo's initial history window).
   /// Entering pins to the bottom, which lays the list out from the top — so
   /// the very first frame pays for every row it can reach. Windowing caps
@@ -296,6 +300,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     final oldIds = {for (final row in oldRows) ...row};
     final ids = {for (final row in rows) ...row};
     final topicSwitched = same == 0 && !ids.any(oldIds.contains);
+    if (topicSwitched) _perfScroll.end(cancelled: true);
     if (topicSwitched) _rowCache.clear();
 
     if (ids.every(oldIds.contains)) {
@@ -443,7 +448,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     _scrollController.removeListener(_onUserScrollResetNavAnchor);
     _autoScroll.dispose();
     _scrollController.dispose();
-    resetHostScrolling();
+    resetHostScrolling(tracker: _perfScroll);
     super.dispose();
   }
 
@@ -627,6 +632,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
 
   @override
   Widget build(BuildContext context) {
+    PerfMonitor.instance.mark(PerfMarker.messagesBuild);
     final isSelecting = widget.isSelecting;
     // Kelivo-style history window: only the most recent rows are rendered on
     // entry; older history is revealed page-by-page near the top. Multi-select
@@ -690,7 +696,12 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
           MessageSelectionArea.clearOutside(event.position),
       child: NotificationListener<ScrollNotification>(
         onNotification: (n) {
-          reportHostScrolling(n);
+          reportHostScrolling(
+            n,
+            tracker: _perfScroll,
+            route: AppRouter.chatPath,
+            action: PerfAction.messageScroll,
+          );
           if (n is ScrollUpdateNotification && n.depth == 0) {
             _maybeRevealMore(n.metrics);
           }

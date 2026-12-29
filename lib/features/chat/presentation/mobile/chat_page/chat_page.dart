@@ -36,6 +36,7 @@ class ChatPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    PerfMonitor.instance.mark(PerfMarker.chatBuild);
     final showSystemPromptBubble = ref.watch(
       chatInterfaceSettingsProvider.select((s) => s.showSystemPromptBubble),
     );

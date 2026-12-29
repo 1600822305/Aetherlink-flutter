@@ -54,7 +54,10 @@ class StallDetector {
     _timer = null;
   }
 
-  void clear() => _stalls.clear();
+  void clear() {
+    _stalls.clear();
+    _lastUs = clock();
+  }
 
   void beat() {
     final now = clock();

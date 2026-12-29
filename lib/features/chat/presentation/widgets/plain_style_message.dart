@@ -1,3 +1,4 @@
+import 'package:aetherlink_perf/aetherlink_perf.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -29,6 +30,7 @@ class PlainStyleMessage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    PerfMonitor.instance.mark(PerfMarker.bubbleBuild);
     // Subscribe to *this* message only (see [ChatMessageBubble]): streaming
     // content rebuilds just this row, not the whole list.
     final view = ref.watch(

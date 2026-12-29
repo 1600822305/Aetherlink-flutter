@@ -56,6 +56,7 @@ enum PerfSeverity {
 
 enum PerfIssueKind {
   jank,
+  rasterWait,
   stall,
   lowFrameRate,
   slowQuery,

@@ -26,6 +26,12 @@ class FloatingSidebarLayout extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final t = progress;
     final isClosed = t == 0;
+    final screenRadius =
+        MediaQuery.displayCornerRadiiOf(context)?.topLeft.x ?? 0;
+    final radius = screenRadius > 0 ? math.min(screenRadius, 36.0) : 32.0;
+    // 让直角从屏幕边缘滑出时尽快过渡到完整圆角。
+    final corner = radius * math.min(1.0, t * 4);
+    final pixel = 1 / MediaQuery.devicePixelRatioOf(context);
     return ColoredBox(
       color: colors.surface,
       child: Stack(
@@ -40,31 +46,33 @@ class FloatingSidebarLayout extends StatelessWidget {
               excluding: isClosed,
               child: Offstage(
                 offstage: isClosed,
-                child: Transform.translate(
-                  offset: Offset(-width * (1 - t), 0),
-                  child: Transform.scale(
-                    scale: 1 - kScaleDelta * (1 - t),
-                    child: drawer,
-                  ),
+                child: _transform(
+                  dx: -width * (1 - t),
+                  scale: 1 - kScaleDelta * (1 - t),
+                  child: drawer,
                 ),
               ),
             ),
           ),
           IgnorePointer(
-            child: ColoredBox(
-              color: Colors.black.withValues(alpha: 0.2 * (1 - t)),
+            child: CustomPaint(
+              painter: _DrawerScrim(
+                width: width,
+                progress: t,
+                corner: corner,
+                pixel: pixel,
+                isOpaque: colors.surface.a == 1,
+              ),
             ),
           ),
-          Transform.translate(
-            offset: Offset(width * t, 0),
-            child: Transform.scale(
-              scale: 1 - kScaleDelta * t,
-              child: ExcludeSemantics(
+          _transform(
+            dx: width * t,
+            scale: 1 - kScaleDelta * t,
+            child: ExcludeSemantics(
+              excluding: !isClosed,
+              child: ExcludeFocus(
                 excluding: !isClosed,
-                child: ExcludeFocus(
-                  excluding: !isClosed,
-                  child: _buildCard(context, colors),
-                ),
+                child: _buildCard(colors, corner, pixel),
               ),
             ),
           ),
@@ -88,7 +96,20 @@ class FloatingSidebarLayout extends StatelessWidget {
     );
   }
 
-  Widget _buildCard(BuildContext context, ColorScheme colors) {
+  // 单独的纯平移会下传为子树的绘制偏移。合并后保持裁剪和缓存层的
+  // 局部坐标稳定，仍然是先围绕中心缩放，再水平移动。
+  Widget _transform({
+    required double dx,
+    required double scale,
+    required Widget child,
+  }) => Transform(
+    alignment: Alignment.center,
+    transform: Matrix4.diagonal3Values(scale, scale, 1)
+      ..setTranslationRaw(dx, 0, 0),
+    child: child,
+  );
+
+  Widget _buildCard(ColorScheme colors, double corner, double pixel) {
     final t = progress;
     final isDark = colors.brightness == Brightness.dark;
     // 在不透明页面上叠加底色等价于降低内容透明度，避免暗色模式整页离屏合成。
@@ -98,13 +119,7 @@ class FloatingSidebarLayout extends StatelessWidget {
             colors.surface.withValues(alpha: 0.5 * t),
           )
         : colors.surface.withValues(alpha: 0.7 * t);
-    final screenRadius =
-        MediaQuery.displayCornerRadiiOf(context)?.topLeft.x ?? 0;
-    final radius = screenRadius > 0 ? math.min(screenRadius, 36.0) : 32.0;
-    // 让直角从屏幕边缘滑出时尽快过渡到完整圆角。
-    final corners = BorderRadius.horizontal(
-      left: Radius.circular(radius * math.min(1.0, t * 4)),
-    );
+    final corners = BorderRadius.horizontal(left: Radius.circular(corner));
     return DecoratedBox(
       decoration: BoxDecoration(
         color: colors.surface,
@@ -137,7 +152,7 @@ class FloatingSidebarLayout extends StatelessWidget {
                       color: colors.outlineVariant.withValues(
                         alpha: (isDark ? 0.7 : 0.06) * t,
                       ),
-                      width: 1 / MediaQuery.devicePixelRatioOf(context),
+                      width: pixel,
                     ),
                   ),
                 ),
@@ -147,4 +162,59 @@ class FloatingSidebarLayout extends StatelessWidget {
       ),
     );
   }
+}
+
+class _DrawerScrim extends CustomPainter {
+  const _DrawerScrim({
+    required this.width,
+    required this.progress,
+    required this.corner,
+    required this.pixel,
+    required this.isOpaque,
+  });
+
+  final double width;
+  final double progress;
+  final double corner;
+  final double pixel;
+  final bool isOpaque;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress == 1 || (isOpaque && progress == 0)) return;
+    final bounds = Offset.zero & size;
+    final paint = Paint()
+      ..color = Colors.black.withValues(alpha: 0.2 * (1 - progress));
+    if (isOpaque) {
+      // 卡片先居中缩放再向右平移。避开左侧圆角并留一个物理像素给抗锯齿，
+      // 裁掉完全被不透明底色挡住的区域，不引入额外离屏图层。
+      final shrink = FloatingSidebarLayout.kScaleDelta * progress / 2;
+      final dx = size.width * shrink;
+      final dy = size.height * shrink;
+      final translation = width * progress;
+      final covered = Rect.fromLTRB(
+        translation + dx + corner,
+        dy,
+        translation + size.width - dx,
+        size.height - dy,
+      ).intersect(bounds).deflate(pixel);
+      if (!covered.isEmpty) {
+        canvas.drawDRRect(
+          RRect.fromRectAndRadius(bounds, Radius.zero),
+          RRect.fromRectAndRadius(covered, Radius.zero),
+          paint,
+        );
+        return;
+      }
+    }
+    canvas.drawRect(bounds, paint);
+  }
+
+  @override
+  bool shouldRepaint(_DrawerScrim oldDelegate) =>
+      width != oldDelegate.width ||
+      progress != oldDelegate.progress ||
+      corner != oldDelegate.corner ||
+      pixel != oldDelegate.pixel ||
+      isOpaque != oldDelegate.isOpaque;
 }

@@ -19,6 +19,7 @@ class DevToolsFloatingButtonHost extends StatelessWidget {
     this.active = false,
     this.initialPosition,
     this.onPositionChanged,
+    this.onDragChanged,
   });
 
   final Widget child;
@@ -27,6 +28,7 @@ class DevToolsFloatingButtonHost extends StatelessWidget {
   final bool active;
   final Offset? initialPosition;
   final ValueChanged<Offset>? onPositionChanged;
+  final ValueChanged<bool>? onDragChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -41,6 +43,7 @@ class DevToolsFloatingButtonHost extends StatelessWidget {
           active: active,
           initialPosition: initialPosition,
           onPositionChanged: onPositionChanged,
+          onDragChanged: onDragChanged,
         ),
       ],
     );
@@ -63,12 +66,14 @@ class DevToolsFloatingButton extends StatefulWidget {
     this.active = false,
     this.initialPosition,
     this.onPositionChanged,
+    this.onDragChanged,
   });
 
   final VoidCallback onPressed;
   final bool active;
   final Offset? initialPosition;
   final ValueChanged<Offset>? onPositionChanged;
+  final ValueChanged<bool>? onDragChanged;
 
   @override
   State<DevToolsFloatingButton> createState() => _DevToolsFloatingButtonState();
@@ -87,6 +92,12 @@ class _DevToolsFloatingButtonState extends State<DevToolsFloatingButton> {
   void initState() {
     super.initState();
     _position = widget.initialPosition ?? _defaultPosition;
+  }
+
+  @override
+  void dispose() {
+    if (_dragging) widget.onDragChanged?.call(false);
+    super.dispose();
   }
 
   @override
@@ -118,10 +129,18 @@ class _DevToolsFloatingButtonState extends State<DevToolsFloatingButton> {
       top: top,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onPanStart: (_) => _dragging = true,
+        onPanStart: (_) {
+          _dragging = true;
+          widget.onDragChanged?.call(true);
+        },
+        onPanCancel: () {
+          _dragging = false;
+          widget.onDragChanged?.call(false);
+        },
         onPanUpdate: (d) => setState(() => _position += d.delta),
         onPanEnd: (_) {
           _dragging = false;
+          widget.onDragChanged?.call(false);
           widget.onPositionChanged?.call(_position);
         },
         onTap: widget.onPressed,

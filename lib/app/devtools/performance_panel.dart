@@ -54,6 +54,7 @@ class _PerformanceViewState extends ConsumerState<_PerformanceView> {
   static const int _historyCap = 120;
   final ListQueue<double> _fps = ListQueue<double>();
   final ListQueue<double> _build = ListQueue<double>();
+  final ListQueue<double> _wait = ListQueue<double>();
   final ListQueue<double> _raster = ListQueue<double>();
 
   /// Whether this panel (rather than the overlay) started the monitor — used to
@@ -64,6 +65,7 @@ class _PerformanceViewState extends ConsumerState<_PerformanceView> {
   bool _overlayEnabled = false;
 
   bool _exporting = false;
+  int? _session;
 
   @override
   void initState() {
@@ -81,11 +83,16 @@ class _PerformanceViewState extends ConsumerState<_PerformanceView> {
   }
 
   void _onLive() {
+    if (_session != _monitor.session) {
+      _clearHistory();
+      _session = _monitor.session;
+    }
     if (!_monitor.isRunning) return;
     final m = _monitor.live.value;
     _push(_fps, m.fps);
     _push(_build, m.buildMs);
     _push(_raster, m.rasterMs);
+    _push(_wait, m.rasterWaitMs);
     if (mounted) setState(() {});
   }
 
@@ -100,12 +107,11 @@ class _PerformanceViewState extends ConsumerState<_PerformanceView> {
     _fps.clear();
     _build.clear();
     _raster.clear();
+    _wait.clear();
   }
 
   void _start() {
-    _monitor
-      ..onSevereIssue = PerfReportExporter.instance.onSevereIssue
-      ..start();
+    PerfReportExporter.instance.start();
     _startedByPanel = true;
     setState(() {});
   }
@@ -137,7 +143,11 @@ class _PerformanceViewState extends ConsumerState<_PerformanceView> {
 
     if (!_monitor.isRunning) return _StoppedHint(onStart: _start);
 
-    // `_onLive` already rebuilds us on each ~2 Hz tick.
+    return _monitor.measure(PerfWork.panel, () => _dashboard(context));
+  }
+
+  Widget _dashboard(BuildContext context) {
+    _monitor.mark(PerfMarker.panelBuild);
     final issues = _monitor.issues.value;
     return ListView(
       padding: const EdgeInsets.fromLTRB(10, 10, 10, 20),
@@ -152,34 +162,46 @@ class _PerformanceViewState extends ConsumerState<_PerformanceView> {
                   style: Theme.of(context).textTheme.bodySmall,
                 )
               : Column(
-                  children: [for (final i in issues) _IssueTile(issue: i)],
+                  children: [
+                    for (final i in issues.take(20)) _IssueTile(issue: i),
+                    if (issues.length > 20)
+                      const Text('仅显示前 20 项，完整问题列表见导出报告。'),
+                  ],
                 ),
         ),
         const SizedBox(height: 10),
         _liveCard(),
         const SizedBox(height: 10),
         _scenesCard(),
+        const SizedBox(height: 10),
+        _comparisonCard(),
+        const SizedBox(height: 10),
+        _probesCard(),
+        const SizedBox(height: 10),
+        _overheadCard(),
       ],
     );
   }
 
   Widget _actions() {
-    return Row(
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
       children: [
-        Expanded(
-          child: FilledButton.icon(
-            onPressed: _exporting ? null : _export,
-            icon: const Icon(Icons.ios_share, size: 18),
-            label: Text(_exporting ? '打包中…' : '打包并分享报告'),
-          ),
+        FilledButton.icon(
+          onPressed: _exporting ? null : _export,
+          icon: const Icon(Icons.ios_share, size: 18),
+          label: Text(_exporting ? '打包中…' : '打包并分享报告'),
         ),
-        const SizedBox(width: 8),
-        OutlinedButton(onPressed: _restart, child: const Text('重新采集')),
-        // The overlay owns the monitor while it is showing.
-        if (!_overlayEnabled) ...[
-          const SizedBox(width: 8),
-          OutlinedButton(onPressed: _stop, child: const Text('停止')),
-        ],
+        OutlinedButton(
+          onPressed: _exporting ? null : _restart,
+          child: const Text('重新采集'),
+        ),
+        if (!_overlayEnabled)
+          OutlinedButton(
+            onPressed: _exporting ? null : _stop,
+            child: const Text('停止'),
+          ),
       ],
     );
   }
@@ -207,12 +229,25 @@ class _PerformanceViewState extends ConsumerState<_PerformanceView> {
           ),
           const SizedBox(height: 10),
           _SparkRow(
+            label: '等待 ms',
+            values: _wait.toList(growable: false),
+            color: const Color(0xFF9775CF),
+            budget: budget,
+          ),
+          const SizedBox(height: 10),
+          _SparkRow(
             label: '绘制 ms',
             values: _raster.toList(growable: false),
             color: const Color(0xFFFFB74D),
             budget: budget,
           ),
           const SizedBox(height: 10),
+          const Text('等待指构建结束到绘制开始的间隔，单独统计。', style: TextStyle(fontSize: 12)),
+          if (m.scene != null)
+            Text(
+              '最近帧 · ${m.scene}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           _line(
             '屏幕刷新率',
             '${_monitor.refreshRate.round()} Hz，'
@@ -247,6 +282,88 @@ class _PerformanceViewState extends ConsumerState<_PerformanceView> {
     );
   }
 
+  Widget _comparisonCard() {
+    final result = _monitor.comparison;
+    final style = Theme.of(context).textTheme.bodySmall;
+    return _Card(
+      title: '与基线对比',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_monitor.hasMixedBudgets && result == null)
+            Text('帧预算发生变化，请在刷新率稳定后重新采集', style: style),
+          Text('保存本机分场景汇总，重新采集相同操作。差值为本次减基线，任一侧不足 60 帧会标为小样本。', style: style),
+          PerfBaselineControls(
+            onChanged: PerfReportExporter.instance.updateBaseline,
+          ),
+          if (result != null) ...[
+            if (result.note != null) Text(result.note!, style: style),
+            for (final row in result.rows.take(12))
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  '${row.scene} · ${row.baselineFrames} → ${row.frames} 帧${row.isShort ? '（小样本）' : ''}\n${row.summary}',
+                  style: style,
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _probesCard() {
+    final scenes = _monitor.scenes.where((s) => s.markers.isNotEmpty).toList()
+      ..sort((a, b) => b.slowFrames.compareTo(a.slowFrames));
+    return _Card(
+      title: '组件、动画与缓存',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '只统计已接入的组件。构建含首次挂载，关联帧不代表因果。',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          for (final s in scenes.take(12))
+            ExpansionTile(
+              key: PageStorageKey('perf-probes-${s.scene.label}'),
+              dense: true,
+              tilePadding: EdgeInsets.zero,
+              title: Text(
+                s.scene.label,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+              subtitle: Text(
+                '等待超预算 ${s.waitFrames} 帧 · 最长连续慢帧 ${s.longestSlowRun} 帧',
+              ),
+              children: [
+                for (final e in s.markers.entries)
+                  _line(
+                    e.key.label,
+                    '${e.value.count} 次 · 同帧慢 ${e.value.slowFrames}/${e.value.frames}',
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _overheadCard() => _Card(
+    title: '监控自身开销',
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('采集端同步耗时，部分操作会重叠。', style: Theme.of(context).textTheme.bodySmall),
+        for (final e in _monitor.overhead.entries)
+          _line(
+            e.key.label,
+            '${e.value['count']} 次 · 峰值 ${e.value['maxUs']} μs',
+          ),
+      ],
+    ),
+  );
+
   Widget _line(String label, String value) {
     final theme = Theme.of(context);
     return Padding(
@@ -263,7 +380,13 @@ class _PerformanceViewState extends ConsumerState<_PerformanceView> {
             ),
           ),
           const SizedBox(width: 12),
-          Text(value, style: theme.textTheme.bodySmall),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
         ],
       ),
     );

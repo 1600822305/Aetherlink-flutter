@@ -226,6 +226,11 @@ class _ChatBodyState extends State<ChatBody> with WidgetsBindingObserver {
                 Positioned.fill(
                   child: NotificationListener<ScrollNotification>(
                     onNotification: (notification) {
+                      // 消息里的代码块和表格也会发送滚动通知。
+                      if (notification.depth != 0 ||
+                          notification.metrics.axis != Axis.vertical) {
+                        return false;
+                      }
                       if (notification is ScrollStartNotification) {
                         _listScrolling.value = true;
                       } else if (notification is ScrollEndNotification) {
