@@ -32,6 +32,7 @@ class ManagementToolView {
     required this.action,
     required this.state,
     this.target,
+    this.outcome,
     this.facts = const [],
     this.description,
     this.warning,
@@ -42,15 +43,32 @@ class ManagementToolView {
   final String action;
   final AgentToolCallState state;
   final String? target;
+  final String? outcome;
   final List<String> facts;
   final String? description;
   final String? warning;
   final List<ManagementItem> items;
 
   String get title => [tool.label, if (action.isNotEmpty) action].join(' · ');
+  String get compactTitle => action.isEmpty ? tool.label : action;
+  String get preview {
+    if (warning case final problem?) {
+      return state == AgentToolCallState.failure ? '失败 · $problem' : problem;
+    }
+    if (state != AgentToolCallState.success) {
+      return [status, ?description].join(' · ');
+    }
+    if (items.isNotEmpty) {
+      final names = items.take(2).map((item) => item.name).join('、');
+      return [?outcome, items.length > 2 ? '$names 等' : names].join(' · ');
+    }
+    return outcome ??
+        (facts.isNotEmpty ? facts.take(3).join(' · ') : description ?? status);
+  }
+
   String get headline => [title, ?target].join(' · ');
   String get approvalSummary => [
-    [action.isNotEmpty ? action : tool.label, ?target].join(' · '),
+    [compactTitle, ?target].join(' · '),
     if (tool == ManagementTool.skill) '作用范围为全局技能库',
     ?description,
   ].join('\n');
@@ -101,6 +119,12 @@ String? _enabled(_Json data) => switch (data['enabled'] ?? data['isActive']) {
   _ => null,
 };
 
+String? _attached(_Json data) => switch (data['attached']) {
+  true => '已接入',
+  false => '未接入',
+  _ => null,
+};
+
 String? _runtime(_Json data) => switch (data['runtime']) {
   'running' => '已运行',
   'starting' => '启动中',
@@ -147,8 +171,8 @@ String _action(ManagementTool tool, String? action, _Json args) =>
       'update' => tool == ManagementTool.mcp ? '更新配置' : '修改技能',
       'remove' => tool == ManagementTool.mcp ? '删除服务器' : '删除技能',
       'toggle' => switch (args['enabled']) {
-        true => '启用',
-        false => '停用',
+        true => tool == ManagementTool.mcp ? '启用 MCP' : '启用技能',
+        false => tool == ManagementTool.mcp ? '停用 MCP' : '停用技能',
         _ => '切换启用状态',
       },
       McpManageActions.get => '查看配置',
@@ -277,6 +301,7 @@ ManagementToolView _buildView(ToolCallEvent event, ManagementTool tool) {
   final name = _text(record['name']) ?? _text(data['removed']) ?? target;
   if (isSkill) {
     final tags = record['tags'];
+    final changes = op == 'update' ? _skillChanges(args) : null;
     return ManagementToolView(
       tool: tool,
       action: action,
@@ -284,6 +309,15 @@ ManagementToolView _buildView(ToolCallEvent event, ManagementTool tool) {
       target: newName != null && _text(args['name']) != null && target != name
           ? '$target → $name'
           : name,
+      outcome: switch (op) {
+        'update' when changes != null => [
+          changes,
+          ?_enabled(record),
+        ].join(' · '),
+        'toggle' => ['全局技能库', ?_enabled(record)].join(' · '),
+        'remove' => '已从全局技能库删除',
+        _ => null,
+      },
       facts: [
         ?_source(record),
         ?_enabled(record),
@@ -291,9 +325,7 @@ ManagementToolView _buildView(ToolCallEvent event, ManagementTool tool) {
         if (tags is List)
           for (final tag in tags.take(3)) ?_text(tag),
       ],
-      description: op == 'update'
-          ? _skillChanges(args)
-          : _text(record['description']),
+      description: changes ?? _text(record['description']),
     );
   }
   return _mcpView(op, action, name, record);
@@ -330,6 +362,7 @@ ManagementToolView _mcpView(
   final items = <ManagementItem>[];
   String? warning;
   String? description;
+  String? outcome;
   final isRemoved = op == McpManageActions.remove;
   final isolated = data['isolated'] == true;
   final count = data['toolCount'];
@@ -344,7 +377,7 @@ ManagementToolView _mcpView(
     if (!isRemoved) ...[
       ?_enabled(data),
       if (!isolated) ?_runtime(data),
-      if (data['attached'] case final bool attached) attached ? '已接入' : '未接入',
+      ?_attached(data),
       if (data['handshake'] == 'reused') '复用连接',
       if (data['handshake'] == 'completed') '握手成功',
       if (count is int)
@@ -363,6 +396,38 @@ ManagementToolView _mcpView(
     ],
   ];
   switch (op) {
+    case McpManageActions.status:
+      outcome = [
+        if ((data['enabled'] ?? data['isActive']) == false)
+          '已停用'
+        else
+          ?_runtime(data),
+        ?_attached(data),
+        if (data['loaded'] == true) '已装载' else if (count is int) '$count 个工具',
+      ].join(' · ');
+    case McpManageActions.add:
+    case McpManageActions.update:
+    case McpManageActions.toggle:
+    case McpManageActions.attach:
+      outcome = [
+        ?_transport(data),
+        ?_enabled(data),
+        ?_attached(data),
+      ].join(' · ');
+    case McpManageActions.detach:
+      outcome = '其他档案不受影响';
+    case McpManageActions.test:
+    case McpManageActions.restart:
+      outcome = [
+        if (isolated)
+          '临时验证'
+        else if (data['handshake'] == 'reused')
+          '复用连接'
+        else if (data['handshake'] == 'completed')
+          '握手成功',
+        if (count is int) '$count 个工具',
+        if (data['elapsedMs'] case final int ms) '$ms ms',
+      ].join(' · ');
     case McpManageActions.workspaces:
       final workspaces = data['workspaces'];
       if (workspaces is List) {
@@ -391,7 +456,13 @@ ManagementToolView _mcpView(
     case McpManageActions.remove:
       final detached = data['detachedProfiles'];
       if (detached is int && detached > 0) description = '已从 $detached 个档案移出';
+      outcome = description ?? '已删除全局配置';
     case McpManageActions.tools:
+      outcome = count is int
+          ? '$count 个可用'
+          : data['cached'] == false
+          ? '暂无缓存'
+          : null;
       final names = data['tools'];
       final exposed = data['exposedNames'];
       if (names is List) {
@@ -409,6 +480,7 @@ ManagementToolView _mcpView(
       }
       if (count == 0) {
         description = total is int && total > 0 ? '所有工具均已禁用' : '未发现可用工具';
+        outcome = description;
       } else if (data['cached'] == false) {
         description = '可主动刷新工具清单';
       }
@@ -416,6 +488,7 @@ ManagementToolView _mcpView(
       final logs = data['logs'];
       if (logs is String) {
         final lines = const LineSplitter().convert(logs).length;
+        outcome = lines == 0 ? '暂无进程日志' : '最近 $lines 行脱敏日志';
         description = lines == 0
             ? '暂无进程日志'
             : '详情中有 $lines 行脱敏日志${data['truncated'] == true ? '（已截断）' : ''}';
@@ -428,6 +501,7 @@ ManagementToolView _mcpView(
             uri.host.isNotEmpty &&
             (uri.scheme == 'http' || uri.scheme == 'https')) {
           description = uri.origin;
+          outcome = [?_transport(data), description].join(' · ');
         }
         if (config['timeout'] case final int seconds) {
           facts.add('超时 $seconds 秒');
@@ -456,6 +530,7 @@ ManagementToolView _mcpView(
     action: action,
     state: AgentToolCallState.success,
     target: name,
+    outcome: outcome == '' ? null : outcome,
     facts: facts,
     description: description,
     warning: warning,

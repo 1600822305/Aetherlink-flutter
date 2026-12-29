@@ -26,8 +26,6 @@ class ManagementToolCard extends StatelessWidget {
   final String taskId;
   final bool inWorkbench;
 
-  static const _kPreviewLimit = 3;
-
   @override
   Widget build(BuildContext context) {
     final view = managementToolView(event)!;
@@ -60,159 +58,92 @@ class ManagementToolCard extends StatelessWidget {
             dimension: 14,
             child: CircularProgressIndicator(strokeWidth: 2, color: color),
           )
-        : Icon(icon, size: 15, color: color);
-    final elapsed = event.elapsed;
-    CopyEntry summaryEntry() => CopyEntry('摘要', view.summary);
+        : Icon(
+            icon,
+            size: 15,
+            color: color,
+            semanticLabel: view.state == AgentToolCallState.success
+                ? view.status
+                : null,
+          );
+    final hasWarning = view.warning != null;
+    final previewColor = hasWarning ? color : muted;
     final card = Material(
       color: cs.surfaceContainerLow,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         side: BorderSide(
-          color: view.warning == null
-              ? cs.outlineVariant
-              : color.withValues(alpha: .45),
+          color: hasWarning
+              ? color.withValues(alpha: .36)
+              : cs.outlineVariant.withValues(alpha: .55),
         ),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => showToolDetailSheet(context, event, taskId: taskId),
+        onTap: () => _openDetails(context, view),
         onLongPress: () => showCopyMenu(context, [
-          summaryEntry(),
+          CopyEntry('摘要', view.summary),
           ...toolCopyEntries(event),
         ], title: view.title),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(
             children: [
-              Row(
-                children: [
-                  Icon(view.tool.icon, size: 16, color: accent),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      view.title,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: accent,
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: .10),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: SizedBox.square(
+                  dimension: 32,
+                  child: Icon(
+                    view.tool.icon,
+                    size: 17,
+                    color: accent,
+                    semanticLabel: view.tool.label,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text.rich(
+                      TextSpan(
+                        text: view.compactTitle,
+                        children: [
+                          if (view.target case final target?)
+                            TextSpan(
+                              text: ' · $target',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                        ],
+                      ),
+                      style: theme.textTheme.labelLarge?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  if (inWorkbench) ...[node, const SizedBox(width: 4)],
-                  Text(
-                    view.status,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: color,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-              if (view.target case final target?) ...[
-                const SizedBox(height: 6),
-                Text(
-                  target,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-              if (view.facts.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 5,
-                  runSpacing: 5,
-                  children: [
-                    for (final fact in view.facts)
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: cs.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          child: Text(
-                            fact,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: muted,
-                            ),
-                          ),
-                        ),
+                    const SizedBox(height: 3),
+                    Text(
+                      view.preview,
+                      maxLines: hasWarning ? 2 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: previewColor,
                       ),
+                    ),
                   ],
                 ),
-              ],
-              if (view.warning case final problem?) ...[
-                const SizedBox(height: 6),
-                Text(
-                  problem,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(color: color),
-                ),
-              ],
-              if (view.description case final description?) ...[
-                const SizedBox(height: 5),
-                Text(
-                  description,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(color: muted),
-                ),
-              ],
-              if (view.items.isNotEmpty) ...[
-                const Divider(height: 16),
-                for (final item in view.items.take(
-                  inWorkbench ? view.items.length : _kPreviewLimit,
-                ))
-                  _ManagementRow(item, full: inWorkbench),
-              ],
-              Row(
-                children: [
-                  Expanded(
-                    child: !inWorkbench && view.items.length > _kPreviewLimit
-                        ? Align(
-                            alignment: Alignment.centerLeft,
-                            child: TextButton(
-                              style: TextButton.styleFrom(
-                                padding: EdgeInsets.zero,
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              onPressed: () => _showList(context, view),
-                              child: Text(
-                                '查看全部 ${view.items.length} 项',
-                                style: theme.textTheme.labelMedium,
-                              ),
-                            ),
-                          )
-                        : Text(
-                            elapsed == null ? '' : _duration(elapsed),
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: muted,
-                            ),
-                          ),
-                  ),
-                  IconButton(
-                    tooltip: '复制摘要',
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(LucideIcons.copy, size: 15, color: muted),
-                    onPressed: () => showCopyMenu(context, [summaryEntry()]),
-                  ),
-                  Text(
-                    '详情',
-                    style: theme.textTheme.labelMedium?.copyWith(color: muted),
-                  ),
-                  Icon(LucideIcons.chevronRight, size: 14, color: muted),
-                ],
               ),
+              const SizedBox(width: 6),
+              if (inWorkbench) ...[node, const SizedBox(width: 4)],
+              Icon(LucideIcons.chevronRight, size: 15, color: muted),
             ],
           ),
         ),
@@ -221,91 +152,111 @@ class ManagementToolCard extends StatelessWidget {
     return inWorkbench ? card : EventRail(node: node, child: card);
   }
 
-  String _duration(Duration d) => d.inMilliseconds < 1000
-      ? '${d.inMilliseconds} ms'
-      : '${(d.inMilliseconds / 1000).toStringAsFixed(1)} s';
-
-  Future<void> _showList(BuildContext context, ManagementToolView view) {
+  Future<void> _openDetails(
+    BuildContext context,
+    ManagementToolView view,
+  ) async {
+    if (view.state == AgentToolCallState.running ||
+        view.state == AgentToolCallState.waitingApproval) {
+      return showToolDetailSheet(context, event, taskId: taskId);
+    }
     FocusManager.instance.primaryFocus?.unfocus();
-    return showModalBottomSheet<void>(
+    final showRaw = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * .65,
-          child: Column(
-            children: [
-              ListTile(
-                leading: Icon(view.tool.icon),
-                title: Text(view.title),
-                subtitle: view.target == null
-                    ? null
-                    : Text(
-                        view.target!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-              ),
-              const Divider(height: 1),
-              Expanded(
-                child: ListView.separated(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                  itemCount: view.items.length,
-                  separatorBuilder: (_, _) => const Divider(height: 14),
-                  itemBuilder: (_, index) =>
-                      _ManagementRow(view.items[index], full: true),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ManagementRow extends StatelessWidget {
-  const _ManagementRow(this.item, {this.full = false});
-  final ManagementItem item;
-  final bool full;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final name = Text(
-      item.name,
-      style: theme.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600),
-      maxLines: full ? null : 1,
-      overflow: full ? null : TextOverflow.ellipsis,
-    );
-    final detail = Text(
-      item.detail,
-      style: theme.textTheme.labelSmall?.copyWith(
-        color: theme.colorScheme.onSurfaceVariant,
-      ),
-      maxLines: full ? null : 1,
-      overflow: full ? null : TextOverflow.ellipsis,
-    );
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: full
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [name, if (item.detail.isNotEmpty) detail],
-            )
-          : Row(
+      useSafeArea: true,
+      builder: (context) {
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * .72,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Expanded(child: name),
-                if (item.detail.isNotEmpty) ...[
-                  const SizedBox(width: 8),
-                  Flexible(flex: 2, child: detail),
-                ],
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    itemCount: view.items.length + 1,
+                    itemBuilder: (_, index) {
+                      if (index == 0) return _detailHeader(context, view);
+                      final item = view.items[index - 1];
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(item.name),
+                        subtitle: item.detail.isEmpty
+                            ? null
+                            : Text(item.detail),
+                      );
+                    },
+                  ),
+                ),
+                const Divider(height: 1),
+                Wrap(
+                  spacing: 12,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () => showCopyMenu(context, [
+                        CopyEntry('摘要', view.summary),
+                      ]),
+                      icon: const Icon(LucideIcons.copy, size: 15),
+                      label: const Text('复制摘要'),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => Navigator.of(context).pop(true),
+                      icon: const Icon(LucideIcons.braces, size: 15),
+                      label: const Text('参数与输出'),
+                    ),
+                  ],
+                ),
               ],
             ),
+          ),
+        );
+      },
+    );
+    if (showRaw == true && context.mounted) {
+      await showToolDetailSheet(context, event, taskId: taskId);
+    }
+  }
+
+  Widget _detailHeader(BuildContext context, ManagementToolView view) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(view.title, style: theme.textTheme.titleMedium),
+        const SizedBox(height: 6),
+        Text(
+          [?view.target, view.status].join(' · '),
+          style: theme.textTheme.bodyMedium,
+        ),
+        if (view.facts.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(
+            view.facts.join(' · '),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+        ],
+        if (view.warning case final message?) ...[
+          const SizedBox(height: 8),
+          Text(
+            message,
+            style: theme.textTheme.bodyMedium?.copyWith(color: cs.error),
+          ),
+        ],
+        if (view.description case final description?) ...[
+          const SizedBox(height: 6),
+          Text(description, style: theme.textTheme.bodySmall),
+        ],
+        const SizedBox(height: 12),
+      ],
     );
   }
 }
