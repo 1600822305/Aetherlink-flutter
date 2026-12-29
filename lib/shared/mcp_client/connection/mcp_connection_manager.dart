@@ -27,6 +27,15 @@ typedef McpProbeResult = ({
   int elapsedMs,
 });
 
+typedef _Diagnostic = ({String original, String redacted});
+
+_Diagnostic _diagnostic(String text, McpServer? server) => (
+  original: text,
+  redacted: server == null
+      ? redactMcpText(text)
+      : redactMcpDiagnostic(server, text),
+);
+
 /// The single entry point to external MCP servers: caches one live
 /// [McpClient] per configured server, whatever its transport. Callers hand it
 /// a [McpServer] and never branch on the server type.
@@ -183,13 +192,13 @@ class McpConnectionManager {
   // 丢弃旧连接在退出过程中迟到的日志。
   final _generations = <String, int>{};
   final _status = <String, McpServerStatus>{};
-  final _errors = <String, String>{};
-  final _logs = <String, Queue<String>>{};
+  final _errors = <String, _Diagnostic>{};
+  final _logs = <String, Queue<_Diagnostic>>{};
   final _changes = StreamController<String>.broadcast();
   Map<String, McpServer>? _configured;
   bool _isDisposed = false;
   Map<String, McpServer>? _desired;
-  final _discoveryErrors = <String, String>{};
+  final _discoveryErrors = <String, _Diagnostic>{};
   final _catalogChanges = StreamController<String>.broadcast();
   final _catalogVersions = <String, int>{};
   int catalogVersion(String id) => _catalogVersions[id] ?? 0;
@@ -246,7 +255,7 @@ class McpConnectionManager {
     _notify(id);
   }
 
-  String? discoveryError(String id) => _discoveryErrors[id];
+  String? discoveryError(String id) => _discoveryErrors[id]?.redacted;
 
   List<McpDiscoveredTool>? cachedTools(
     McpServer server, {
@@ -434,11 +443,23 @@ class McpConnectionManager {
   McpServerRuntimeState stateOf(String serverId, {bool includeLogs = true}) =>
       McpServerRuntimeState(
         status: _status[serverId] ?? McpServerStatus.stopped,
-        error: _errors[serverId],
+        error: _errors[serverId]?.redacted,
         logs: includeLogs
-            ? List.unmodifiable(_logs[serverId] ?? const <String>[])
+            ? List.unmodifiable(
+                _logs[serverId]?.map((line) => line.redacted) ??
+                    const <String>[],
+              )
             : const [],
       );
+
+  /// 仅供本机「查看日志」。模型和工具结果继续使用 [stateOf]。
+  McpServerRuntimeState localLogOf(String serverId) => McpServerRuntimeState(
+    status: _status[serverId] ?? McpServerStatus.stopped,
+    error: (_errors[serverId] ?? _discoveryErrors[serverId])?.original,
+    logs: List.unmodifiable(
+      _logs[serverId]?.map((line) => line.original) ?? const <String>[],
+    ),
+  );
 
   /// Discovers [server]'s tools over a live connection, filtering out any in
   /// `disabledTools`. The list is fetched once per connection and reused until
@@ -602,10 +623,7 @@ class McpConnectionManager {
           cached.rawTools = null;
           cached.tools = null;
           _discoveryRetryAt[server.id] = _now().add(_reconnectCooldown);
-          _discoveryErrors[server.id] = redactMcpDiagnostic(
-            server,
-            _describe(error),
-          );
+          _discoveryErrors[server.id] = _diagnostic(_describe(error), server);
           if (hadTools) _changed(server.id);
           _notify(server.id);
         }
@@ -642,6 +660,9 @@ class McpConnectionManager {
   Future<void> dispose() async {
     _isDisposed = true;
     _logNotifyTimer?.cancel();
+    _logs.clear();
+    _errors.clear();
+    _discoveryErrors.clear();
     final live = _live.values.toList();
     _live.clear();
     for (final entry in _pending.values) {
@@ -753,7 +774,7 @@ class McpConnectionManager {
             (identical(current, server) ||
                 _fingerprint(current) == fingerprint) &&
             (_generations[id] ?? 0) == generation) {
-          _appendLog(id, redactMcpDiagnostic(current, line));
+          _appendLog(id, line, current);
         }
       }
 
@@ -792,16 +813,17 @@ class McpConnectionManager {
       return client;
     } on Object catch (error) {
       if (isCurrentConnection()) {
-        final reason = redactMcpDiagnostic(server, _describe(error));
+        final reason = _describe(error);
         _setError(
           id,
           error is McpRpcException ? 'initialize: $reason' : reason,
+          server,
         );
         if (_reconnectCooldown > Duration.zero) {
           _failures[id] = _ConnectFailure(
             fingerprint,
             _now().add(_reconnectCooldown),
-            reason,
+            redactMcpDiagnostic(server, reason),
           );
         }
       }
@@ -832,9 +854,9 @@ class McpConnectionManager {
     await live?.client.close();
   }
 
-  void _appendLog(String id, String line) {
+  void _appendLog(String id, String line, [McpServer? server]) {
     final queue = _logs.putIfAbsent(id, Queue.new);
-    queue.addLast(line);
+    queue.addLast(_diagnostic(line, server));
     while (queue.length > kMcpLogMaxLines) {
       queue.removeFirst();
     }
@@ -855,12 +877,10 @@ class McpConnectionManager {
     _notify(id);
   }
 
-  void _setError(String id, Object error) {
+  void _setError(String id, Object error, [McpServer? source]) {
     _status[id] = McpServerStatus.error;
-    final server = (_desired ?? _configured)?[id];
-    _errors[id] = server == null
-        ? redactMcpText(_describe(error))
-        : redactMcpDiagnostic(server, _describe(error));
+    final server = source ?? (_desired ?? _configured)?[id];
+    _errors[id] = _diagnostic(_describe(error), server);
     _notify(id);
   }
 

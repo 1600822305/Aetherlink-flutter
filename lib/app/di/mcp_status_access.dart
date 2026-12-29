@@ -44,6 +44,17 @@ final _runtimeProvider = StreamProvider.autoDispose
       }).distinct();
     });
 
+final mcpRuntimeProvider = Provider.autoDispose
+    .family<McpServerSnapshot, McpServer>((ref, server) {
+      ref.watch(_runtimeProvider(server.id));
+      return McpServerSnapshot(
+        ref.watch(mcpConnectionManagerProvider),
+        server,
+        attached: null,
+        activated: null,
+      );
+    });
+
 final mcpStatusProvider = Provider.autoDispose
     .family<McpServerSnapshot, McpServer>((ref, server) {
       ref.watch(_runtimeProvider(server.id));

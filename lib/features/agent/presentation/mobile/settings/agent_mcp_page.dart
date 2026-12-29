@@ -41,7 +41,7 @@ class AgentMcpPage extends ConsumerWidget {
         if (s.isExternal) s,
     ];
     final selected = profile?.mcpServerIds ?? const <String>{};
-    final connected = external.where((s) => selected.contains(s.id)).length;
+    final attachedCount = external.where((s) => selected.contains(s.id)).length;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
 
     return Scaffold(
@@ -87,18 +87,18 @@ class AgentMcpPage extends ConsumerWidget {
                     children: [
                       Expanded(
                         child: Text(
-                          '开关仅修改「${profile.emoji} ${profile.name}」的接入范围。全局启停请到右上角设置，装载状态对应当前话题（Code / Auto）。',
+                          '开关仅影响「${profile.emoji} ${profile.name}」',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall?.copyWith(
-                            fontSize: 11,
                             color: cs.onSurfaceVariant,
                           ),
                         ),
                       ),
                       const SizedBox(width: 8),
                       Text(
-                        '$connected 已接入',
+                        '已接入 $attachedCount 个',
                         style: theme.textTheme.bodySmall?.copyWith(
-                          fontSize: 11,
                           color: cs.onSurfaceVariant,
                         ),
                       ),
@@ -134,7 +134,7 @@ class AgentMcpPage extends ConsumerWidget {
                                 theme,
                                 server: s,
                                 profileId: profileId,
-                                enabled: selected.contains(s.id),
+                                isAttached: selected.contains(s.id),
                               ),
                           ],
                         ),
@@ -150,12 +150,14 @@ class AgentMcpPage extends ConsumerWidget {
     ThemeData theme, {
     required McpServer server,
     required String profileId,
-    required bool enabled,
+    required bool isAttached,
   }) {
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final isStdio = server.isStdio;
+    final source = _serverSource(server);
     return Padding(
+      key: ValueKey(server.id),
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
         color: isDark
@@ -163,7 +165,7 @@ class AgentMcpPage extends ConsumerWidget {
             : Colors.black.withValues(alpha: 0.02),
         borderRadius: BorderRadius.circular(8),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+          padding: const EdgeInsets.fromLTRB(12, 6, 10, 6),
           child: Row(
             children: [
               Icon(
@@ -185,21 +187,31 @@ class AgentMcpPage extends ConsumerWidget {
                         fontWeight: FontWeight.w500,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    McpStatusLine(server),
+                    const SizedBox(height: 3),
+                    if (isAttached)
+                      McpStatusLine(server, isAttached: true, source: source)
+                    else
+                      Text(
+                        source,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
                   ],
                 ),
               ),
               McpServerActions(server),
               CustomSwitch(
-                value: enabled,
+                value: isAttached,
                 onChanged: (v) async {
                   try {
                     await ref
                         .read(mcpServersProvider.notifier)
                         .setAttached(server, profileId, attach: v);
                     if (v && !server.isActive && context.mounted) {
-                      AppToast.info(context, '已接入，服务器仍处于全局停用状态');
+                      AppToast.info(context, '请在右上角设置中启用「${server.name}」');
                     }
                   } on Object {
                     if (context.mounted) {
@@ -214,4 +226,14 @@ class AgentMcpPage extends ConsumerWidget {
       ),
     );
   }
+}
+
+String _serverSource(McpServer server) {
+  if (server.isStdio) {
+    final command = server.command?.trim() ?? '';
+    return command.isEmpty ? 'stdio' : command;
+  }
+  final uri = Uri.tryParse(server.baseUrl ?? '');
+  if (uri == null || uri.host.isEmpty) return '远程服务器';
+  return uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
 }

@@ -404,6 +404,37 @@ void main() {
       expect(state.logs, ['launch #1']);
     });
 
+    test('本机日志保留进程原文，普通快照隐藏环境变量值，换配置清空旧日志', () async {
+      final server = config.copyWith(env: const {'TOKEN': 'launch #1'});
+      manager.setDesiredServers([server]);
+      await manager.listTools(server);
+      expect(manager.localLogOf(server.id).logs, ['launch #1']);
+      expect(manager.stateOf(server.id).logs, ['***']);
+      expect(manager.stateOf(server.id, includeLogs: false).logs, isEmpty);
+      manager.setDesiredServers([config]);
+      expect(manager.localLogOf(server.id).logs, isEmpty);
+    });
+
+    test('本机保留原始错误，连接状态和重试提示不回显凭据', () async {
+      final pool = McpConnectionManager(connectors: [_FailingConnector()]);
+      addTearDown(pool.dispose);
+      final server = config.copyWith(env: const {'TOKEN': 'cannot start'});
+      await pool.reconcile([server]);
+      await pool.ensureStarted(server.id);
+      expect(pool.localLogOf(server.id).error, 'cannot start');
+      expect(pool.stateOf(server.id).error, '***');
+      await expectLater(
+        pool.listTools(server),
+        throwsA(
+          isA<McpTransportException>().having(
+            (error) => error.message,
+            'message',
+            isNot(contains('cannot start')),
+          ),
+        ),
+      );
+    });
+
     test('连接意外断开：标错误并剔除，下次调用自动重连', () async {
       await manager.listTools(config);
 
