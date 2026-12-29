@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:aetherlink_flutter/app/di/mcp_binding_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_management_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_run_environment.dart';
@@ -11,6 +12,7 @@ import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runti
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_approval.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_diagnostics.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_request.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_result.dart';
 
@@ -29,7 +31,8 @@ const McpToolDefinition kMcpManageToolDefinition = McpToolDefinition(
   description:
       '管理外部 MCP 服务器（全局配置）：list 列出 / workspaces 列出 stdio '
       '可用运行环境 / validate 校验配置 / add 添加 / update 局部更新 / '
-      'toggle 启停 / remove 删除。add/update 的 config 格式与完整流程见'
+      'toggle 启停 / remove 删除 / attach、detach 当前档案接入与移出 / '
+      'get 脱敏配置 / status 状态 / tools 工具清单 / test 验证 / logs 日志 / restart 重启。完整流程见'
       '内置技能「MCP 服务器管理」（先 read_skill 再调用）。',
   inputSchema: {
     'type': 'object',
@@ -39,10 +42,7 @@ const McpToolDefinition kMcpManageToolDefinition = McpToolDefinition(
         'enum': McpManageActions.all,
         'description': '操作类型',
       },
-      'id': {
-        'type': 'string',
-        'description': 'update/toggle/remove 定位用服务器 id（优先使用）',
-      },
+      'id': {'type': 'string', 'description': '已保存服务器的稳定 ID（优先使用）'},
       'name': {
         'type': 'string',
         'description': 'add 必填：服务器名称；update/toggle/remove 可用名称（须唯一）',
@@ -52,6 +52,18 @@ const McpToolDefinition kMcpManageToolDefinition = McpToolDefinition(
         'description':
             'add 必填、update 为局部补丁：服务器配置（Claude Desktop '
             'mcpServers 条目格式，详见技能）',
+      },
+      'attach': {
+        'type': 'string',
+        'enum': ['current_profile'],
+        'description': 'add 时同时接入当前任务档案',
+      },
+      'refresh': {'type': 'boolean', 'description': 'tools 默认只读缓存，true 主动连接刷新'},
+      'tail': {
+        'type': 'integer',
+        'minimum': 1,
+        'maximum': 200,
+        'description': 'logs 最近行数，默认 30',
       },
       'workspace': {
         'type': 'string',
@@ -71,7 +83,10 @@ const McpToolDefinition kMcpManageToolDefinition = McpToolDefinition(
 /// 只读操作免审批；其余（含未知 action）都要用户确认。
 bool mcpManageNeedsConfirmation(Map<String, Object?> args) {
   final action = args['action']?.toString().trim().toLowerCase();
-  return !McpManageActions.readOnly.contains(action);
+  return McpManageActions.requiresApproval(
+    action ?? '',
+    refresh: args['refresh'] == true,
+  );
 }
 
 /// 审批卡摘要：展示操作、目标与脱敏后的配置要点，不回显凭据值。
@@ -82,6 +97,12 @@ String mcpManageConfirmSummary(
   final action = args['action']?.toString().trim().toLowerCase();
   final target = snapshot?.server.name ?? args['name'] ?? args['id'] ?? '';
   final head = switch (action) {
+    McpManageActions.attach => '将「$target」接入当前档案',
+    McpManageActions.detach => '从当前档案移出「$target」',
+    McpManageActions.test => '测试「$target」的连接和工具发现，可能联网或启动进程',
+    McpManageActions.tools => '连接「$target」并刷新工具清单',
+    McpManageActions.logs => '向模型提供「$target」的脱敏日志（最近 ${args['tail'] ?? 30} 行）',
+    McpManageActions.restart => '重启「$target」，将中断所有使用者的当前连接',
     McpManageActions.add => '添加 MCP 服务器「$target」',
     McpManageActions.update => '修改 MCP 服务器「$target」',
     McpManageActions.remove => '删除 MCP 服务器「$target」',
@@ -111,7 +132,16 @@ String mcpManageConfirmSummary(
       'workspace': server.workspaceId ?? '本机',
     if (action == McpManageActions.add) 'enabled': args['enabled'] ?? true,
   });
-  return redactMcpText(detail.isEmpty ? head : '$head\n$detail');
+  return redactMcpText(
+    [
+      head,
+      if (snapshot?.profileName != null)
+        '接入范围    ${snapshot!.profileName}（${snapshot.profileId}）',
+      if (action == McpManageActions.remove && snapshot != null)
+        '同时清理 ${snapshot.references.length} 个档案的接入记录',
+      if (detail.isNotEmpty) detail,
+    ].join('\n'),
+  );
 }
 
 /// 审批卡里的配置要点：运行环境、启动程序、参数摘要、环境变量键名、
@@ -167,53 +197,77 @@ Future<McpToolResult> runMcpManageTool(
   Ref ref,
   Map<String, Object?> args, {
   McpApprovalSnapshot? approvalSnapshot,
+  McpTaskContext? task,
+  Future<void>? cancelSignal,
+  bool Function()? isCanceled,
 }) async {
   final parsed = McpManageRequest.parse(args);
   final request = parsed.request;
   if (request == null) return mcpManageError(parsed.error!);
-  // 档案接入（attach）属于阶段 2：现在显式要求接入时必须拒绝，而不是
-  // 静默按全局添加处理，否则模型会以为工具已对当前任务可用。
-  if (args['attach'] != null) {
-    return mcpManageError(
-      const McpManageError(
-        code: McpManageErrorCode.profileRequired,
-        message:
-            '当前还没有任务档案上下文，暂不支持 attach；请先保存配置，'
-            '再到档案页接入该服务器',
-        stage: McpManageStage.parse,
-      ),
-    );
+  if (request.needsProfile && task == null) {
+    return mcpManageError(kMcpProfileRequired);
   }
-
-  final service = McpManagementService(ref);
+  final service = McpManagementService(ref, isCanceled: isCanceled);
+  final diagnostics = McpDiagnostics(ref, task);
   try {
-    if (!McpManageActions.readOnly.contains(request.action)) {
+    if (request.requiresApproval) {
       if (approvalSnapshot == null) return mcpManageError(kMcpApprovalConflict);
-      final check = await captureMcpApprovalSnapshot(ref, args);
+      final check = await captureMcpApprovalSnapshot(ref, args, task: task);
       if (check.snapshot?.scopeKey != approvalSnapshot.scopeKey) {
         return mcpManageError(kMcpApprovalConflict);
       }
     }
+    if (isCanceled?.call() == true) throw const McpWriteCancelled();
     switch (request.action) {
       case McpManageActions.list:
-        return await _list(ref, service);
+        final ids = await diagnostics.attachments();
+        return mcpManageOk([
+          for (final s in await service.listExternal())
+            diagnostics.summary(s, ids),
+        ]);
+      case McpManageActions.get:
+      case McpManageActions.status:
+      case McpManageActions.tools:
+      case McpManageActions.test:
+      case McpManageActions.logs:
+      case McpManageActions.restart:
+        return await diagnostics.run(
+          request,
+          request.requiresApproval ? approvalSnapshot : null,
+          cancelSignal: cancelSignal,
+        );
+      case McpManageActions.attach:
+      case McpManageActions.detach:
+        final current = approvalSnapshot!.server;
+        final attach = request.action == McpManageActions.attach;
+        await service.setAttached(current, task!.profileId, attach: attach);
+        return mcpManageOk({
+          ...diagnostics.summary(current, await diagnostics.attachments()),
+          'hint': attach ? '已接入当前档案，全局开关不变' : '已移出当前档案，其他使用者不受影响',
+        });
       case McpManageActions.workspaces:
         return await _workspaces(ref);
       case McpManageActions.validate:
         return await _validate(ref, service, request);
       case McpManageActions.add:
-        return await _add(ref, service, approvalSnapshot!);
+        return await _add(ref, service, approvalSnapshot!, diagnostics);
       case McpManageActions.update:
-        return await _update(ref, service, request, approvalSnapshot!);
+        return await _update(
+          ref,
+          service,
+          request,
+          approvalSnapshot!,
+          diagnostics,
+        );
       case McpManageActions.toggle:
         return await _toggle(
-          ref,
           service,
           request.enabled!,
           approvalSnapshot!.server,
+          diagnostics,
         );
       case McpManageActions.remove:
-        return await _remove(ref, service, approvalSnapshot!.server);
+        return await _remove(ref, service, approvalSnapshot!);
     }
     return mcpManageError(
       McpManageError(
@@ -221,11 +275,45 @@ Future<McpToolResult> runMcpManageTool(
         message: '未处理的 action: ${request.action}',
       ),
     );
-  } on Object catch (error) {
+  } on McpBindingConflict {
+    return mcpManageError(kMcpApprovalConflict);
+  } on McpConfigConflictException {
+    return mcpManageError(kMcpApprovalConflict);
+  } on McpWriteCancelled {
+    return mcpManageError(
+      const McpManageError(
+        code: McpManageErrorCode.cancelled,
+        message: '已取消写入',
+      ),
+    );
+  } on McpReconcileException catch (error) {
+    final saved = error.committed
+        .where(
+          (s) =>
+              s.id == approvalSnapshot?.server.id ||
+              (request.action == McpManageActions.add &&
+                  s.name == request.name),
+        )
+        .firstOrNull;
+    return mcpManageError(
+      const McpManageError(
+        code: McpManageErrorCode.reconcileFailed,
+        message: '配置已提交，连接对账失败，请先核对状态',
+        stage: McpManageStage.reconcile,
+      ),
+      data: {
+        'configured': saved != null,
+        'id': saved?.id ?? request.id,
+        'nextAction': 'status',
+      },
+    );
+  } on Object {
     return mcpManageError(
       McpManageError(
-        code: McpManageErrorCode.unknownError,
-        message: 'mcp_manage 执行失败: $error',
+        code: request.needsProfile
+            ? McpManageErrorCode.persistenceFailed
+            : McpManageErrorCode.unknownError,
+        message: '无法完成 MCP 操作，请先核对配置和档案状态',
       ),
     );
   }
@@ -246,13 +334,6 @@ Map<String, Object?> _summary(McpServer s, McpServerStatus status) => {
 
 McpServerStatus _statusOf(Ref ref, String id) =>
     ref.read(mcpConnectionManagerProvider).stateOf(id).status;
-
-Future<McpToolResult> _list(Ref ref, McpManagementService service) async {
-  final servers = await service.listExternal();
-  return mcpManageOk([
-    for (final server in servers) _summary(server, _statusOf(ref, server.id)),
-  ]);
-}
 
 Future<McpToolResult> _workspaces(Ref ref) async {
   final candidates = await mcpExecWorkspaces(ref);
@@ -340,12 +421,14 @@ Future<McpToolResult> _add(
   Ref ref,
   McpManagementService service,
   McpApprovalSnapshot approval,
+  McpDiagnostics diagnostics,
 ) async {
   final draft = approval.server;
   final runEnv = approval.workspace;
   final result = await service.add(
     draft.copyWith(id: generateId('mcp')),
     startWhenEnabled: true,
+    attachProfileId: approval.profileId,
   );
   final saved = result.server;
   if (saved == null) return mcpManageError(result.error!);
@@ -353,13 +436,8 @@ Future<McpToolResult> _add(
   final status = _statusOf(ref, saved.id);
   return mcpManageOk({
     'added': _summary(saved, status),
-    'id': saved.id,
-    'name': saved.name,
-    'configured': true,
-    'enabled': saved.isActive,
-    'runtime': status.name,
+    ...diagnostics.summary(saved, await diagnostics.attachments()),
     if (draft.isStdio) 'runEnvironment': runEnv?.name ?? '本机',
-    'nextAction': 'validate',
     'hint':
         '已保存${saved.isActive ? '并启用' : '（未启用）'}。'
         '${runEnv != null ? '运行环境：${runEnv.name}。' : ''}'
@@ -372,6 +450,7 @@ Future<McpToolResult> _update(
   McpManagementService service,
   McpManageRequest request,
   McpApprovalSnapshot approval,
+  McpDiagnostics diagnostics,
 ) async {
   final patch = request.config ?? const <String, Object?>{};
   if (patch.isEmpty && request.name == null && request.workspace == null) {
@@ -397,13 +476,9 @@ Future<McpToolResult> _update(
   final status = _statusOf(ref, saved.id);
   return mcpManageOk({
     'updated': _summary(saved, status),
-    'id': saved.id,
-    'name': saved.name,
-    'configured': true,
-    'enabled': saved.isActive,
-    'runtime': status.name,
+    ...diagnostics.summary(saved, await diagnostics.attachments()),
     if (result.credentialsDropped) 'credentialsDropped': true,
-    'nextAction': result.credentialsDropped ? 'update' : 'validate',
+    if (result.credentialsDropped) 'nextAction': 'update',
     'hint': result.credentialsDropped
         ? '目标已变更，旧凭据未自动带到新目标；请用 update 重新提供 headers / env。'
         : '已更新，ID 与未指定字段保持不变。',
@@ -411,21 +486,17 @@ Future<McpToolResult> _update(
 }
 
 Future<McpToolResult> _toggle(
-  Ref ref,
   McpManagementService service,
   bool enabled,
   McpServer current,
+  McpDiagnostics diagnostics,
 ) async {
   final result = await service.setActive(current, isActive: enabled);
   final saved = result.server;
   if (saved == null) return mcpManageError(result.error!);
 
   return mcpManageOk({
-    'id': saved.id,
-    'name': saved.name,
-    'isActive': saved.isActive,
-    'enabled': saved.isActive,
-    'runtime': _statusOf(ref, saved.id).name,
+    ...diagnostics.summary(saved, await diagnostics.attachments()),
     if (saved.isActive && saved.isStdio)
       'hint': '已尝试拉起 stdio 进程；启动失败不会回滚开关，可在设置页查看日志。',
   });
@@ -434,14 +505,19 @@ Future<McpToolResult> _toggle(
 Future<McpToolResult> _remove(
   Ref ref,
   McpManagementService service,
-  McpServer current,
+  McpApprovalSnapshot approval,
 ) async {
-  final result = await service.remove(current);
+  final result = await service.remove(
+    approval.server,
+    expectedReferences: approval.references,
+  );
   final removed = result.server;
   if (removed == null) return mcpManageError(result.error!);
 
   return mcpManageOk({
     'removed': _summary(removed, _statusOf(ref, removed.id)),
+    'configured': false,
+    'detachedProfiles': approval.references.length,
     'id': removed.id,
     'name': removed.name,
     'hint': '已删除配置，连接由连接池释放。',

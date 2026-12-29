@@ -20,7 +20,7 @@ Dio buildMcpDio({NetworkProxyConfig? proxy}) => buildAppDio(
 );
 
 /// Connects to servers reached over HTTP (Streamable HTTP / legacy SSE).
-class HttpMcpConnector implements McpConnector {
+class HttpMcpConnector implements CancellableMcpConnector {
   HttpMcpConnector({required Dio Function() dio}) : _dio = dio;
 
   /// 每次建连时取：代理设置变更后新连接自动用新配置，不必重建整个连接池。
@@ -36,6 +36,7 @@ class HttpMcpConnector implements McpConnector {
   Future<McpClient> connect(
     McpServer server, {
     required void Function(String line) onLog,
+    Future<void>? cancelSignal,
   }) {
     final baseUrl = server.baseUrl?.trim();
     if (baseUrl == null || baseUrl.isEmpty) {
@@ -49,10 +50,8 @@ class HttpMcpConnector implements McpConnector {
         ? StreamableHttpTransport(dio: dio, url: uri, headers: server.headers)
         : SseClientTransport(dio: dio, url: uri, headers: server.headers);
     return connectOrClose(
-      McpClient(
-        transport: transport,
-        requestTimeout: server.requestTimeout,
-      ),
+      McpClient(transport: transport, requestTimeout: server.requestTimeout),
+      cancelSignal: cancelSignal,
     );
   }
 }

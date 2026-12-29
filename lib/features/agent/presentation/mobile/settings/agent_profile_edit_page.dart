@@ -110,9 +110,12 @@ class _AgentProfileEditPageState extends ConsumerState<AgentProfileEditPage> {
     super.dispose();
   }
 
-  void _save() {
+  bool _saving = false;
+
+  Future<void> _save() async {
     final name = _name.text.trim();
-    if (name.isEmpty) return;
+    if (name.isEmpty || _saving) return;
+    setState(() => _saving = true);
     final base =
         widget.profile ??
         AgentProfile(
@@ -122,18 +125,29 @@ class _AgentProfileEditPageState extends ConsumerState<AgentProfileEditPage> {
           systemPrompt: _prompt.text.trim(),
           tools: _tools,
         );
-    ref
-        .read(agentProfilesProvider.notifier)
-        .upsert(
-          base.copyWith(
-            name: name,
-            emoji: _emoji,
-            systemPrompt: _prompt.text.trim(),
-            tools: _tools,
-            workspaceId: _workspaceId,
-            workspaceName: _workspaceName,
-          ),
-        );
+    try {
+      await ref
+          .read(agentProfilesProvider.notifier)
+          .upsert(
+            base.copyWith(
+              name: name,
+              emoji: _emoji,
+              systemPrompt: _prompt.text.trim(),
+              tools: _tools,
+              workspaceId: _workspaceId,
+              workspaceName: _workspaceName,
+            ),
+          );
+    } on Object {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('档案保存失败，请重试')));
+      }
+      return;
+    }
+    if (!mounted) return;
     if (_isNew) {
       ref.read(selectedAgentProfileIdProvider.notifier).select(base.id);
     }
@@ -151,7 +165,7 @@ class _AgentProfileEditPageState extends ConsumerState<AgentProfileEditPage> {
           ValueListenableBuilder(
             valueListenable: _name,
             builder: (_, value, _) => TextButton(
-              onPressed: value.text.trim().isEmpty ? null : _save,
+              onPressed: _saving || value.text.trim().isEmpty ? null : _save,
               child: Text(
                 _isNew ? '创建' : '保存',
                 style: const TextStyle(fontWeight: FontWeight.w600),

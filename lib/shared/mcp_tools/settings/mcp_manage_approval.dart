@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:aetherlink_flutter/app/di/mcp_binding_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_management_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_run_environment.dart';
 import 'package:aetherlink_flutter/features/settings/domain/mcp_config_validator.dart';
@@ -11,6 +12,12 @@ import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_request.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_result.dart';
+
+const kMcpProfileRequired = McpManageError(
+  code: McpManageErrorCode.profileRequired,
+  message: '需要有效的当前任务档案，未修改配置',
+  stage: McpManageStage.validate,
+);
 
 const kMcpApprovalConflict = McpManageError(
   code: McpManageErrorCode.configConflict,
@@ -23,11 +30,15 @@ String mcpManageScopeKey(
   Map<String, Object?> args, {
   McpServer? server,
   Workspace? workspace,
+  String? profileId,
+  Set<String> references = const {},
 }) {
   final action = args['action']?.toString().trim().toLowerCase();
   final target = jsonEncode([
     {...args, 'action': action},
     server?.toJson(),
+    profileId,
+    references.toList()..sort(),
     if (workspace != null)
       [
         workspace.id,
@@ -43,11 +54,21 @@ String mcpManageScopeKey(
 
 /// 新增时 server 是待保存的草稿，其余操作保存审批前的原配置。
 class McpApprovalSnapshot {
-  const McpApprovalSnapshot._(this.server, this.workspace, this.scopeKey);
+  const McpApprovalSnapshot._(
+    this.server,
+    this.workspace,
+    this.scopeKey,
+    this.profileId,
+    this.profileName,
+    this.references,
+  );
 
   final McpServer server;
   final Workspace? workspace;
   final String scopeKey;
+  final String? profileId;
+  final String? profileName;
+  final Set<String> references;
 }
 
 typedef McpApprovalCheck = ({
@@ -58,25 +79,38 @@ typedef McpApprovalCheck = ({
 /// 失败与无需审批分开表示。读取失败、目标不唯一时不能按执行时的配置补授权。
 Future<McpApprovalCheck> captureMcpApprovalSnapshot(
   Ref ref,
-  Map<String, Object?> args,
-) async {
+  Map<String, Object?> args, {
+  McpTaskContext? task,
+}) async {
   final parsed = McpManageRequest.parse(args);
   final request = parsed.request;
   if (request == null) return (snapshot: null, error: parsed.error);
-  if (McpManageActions.readOnly.contains(request.action)) {
+  if (!request.requiresApproval) {
     return (snapshot: null, error: null);
   }
   try {
+    final bindings = McpBindings(ref);
+    final profile = request.needsProfile && task != null
+        ? await bindings.profile(task.profileId)
+        : null;
+    if (request.needsProfile && profile == null) {
+      return (snapshot: null, error: kMcpProfileRequired);
+    }
     final servers = await McpManagementService(ref).listExternal();
     final isAdd = request.action == McpManageActions.add;
+    final isNew = isAdd || request.isDraft;
+    final isProbe =
+        request.action == McpManageActions.test ||
+        request.action == McpManageActions.restart ||
+        request.refresh;
     final isUpdate = request.action == McpManageActions.update;
     final isEnable =
         request.action == McpManageActions.toggle && request.enabled == true;
     McpServer server;
-    if (isAdd) {
+    if (isNew) {
       final validation = validateMcpServerConfig(
         id: 'draft',
-        name: request.name ?? '',
+        name: request.name ?? (request.isDraft ? '草稿' : ''),
         config: request.config ?? const {},
         isActive: request.enabled ?? true,
       );
@@ -91,7 +125,7 @@ Future<McpApprovalCheck> captureMcpApprovalSnapshot(
         );
       }
       server = validation.server!;
-      if (servers.any((s) => s.name == server.name)) {
+      if (isAdd && servers.any((s) => s.name == server.name)) {
         return (
           snapshot: null,
           error: const McpManageError(
@@ -110,13 +144,56 @@ Future<McpApprovalCheck> captureMcpApprovalSnapshot(
       server = located.server!;
     }
 
+    if ((request.refresh || request.action == McpManageActions.restart) &&
+        !server.isActive) {
+      return (
+        snapshot: null,
+        error: const McpManageError(
+          code: McpManageErrorCode.serverDisabled,
+          message: '服务器已停用，可用 test 隔离验证',
+        ),
+      );
+    }
+    final references = request.action == McpManageActions.remove
+        ? await bindings.references(server.id)
+        : <String>{};
+    if (isProbe && !isNew) {
+      final validation = validateMcpServerConfig(
+        id: server.id,
+        name: server.name,
+        config: mcpConfigViewOf(server),
+      );
+      if (!validation.isValid) {
+        return (
+          snapshot: null,
+          error: McpManageError(
+            code: McpManageErrorCode.invalidConfig,
+            message: validation.summary,
+            stage: McpManageStage.validate,
+          ),
+        );
+      }
+    }
     Workspace? workspace;
     final useSavedWorkspace =
-        (isUpdate || isEnable) &&
+        (isUpdate || isEnable || isProbe) &&
         server.isStdio &&
         (server.workspaceId?.isNotEmpty ?? false) &&
         !(isUpdate && request.workspace != null);
-    if ((isAdd && server.isStdio) ||
+    if (!isNew &&
+        (isProbe || isEnable) &&
+        server.isStdio &&
+        !useSavedWorkspace &&
+        !canRunMcpLocally(ref)) {
+      return (
+        snapshot: null,
+        error: const McpManageError(
+          code: McpManageErrorCode.workspaceUnavailable,
+          message: '未绑定可执行的工作区，请用 update 指定 workspace',
+        ),
+      );
+    }
+    if ((isNew && server.isStdio) ||
         (isUpdate && request.workspace != null) ||
         useSavedWorkspace) {
       final resolved = await resolveMcpWorkspace(
@@ -128,13 +205,22 @@ Future<McpApprovalCheck> captureMcpApprovalSnapshot(
         return (snapshot: null, error: resolved.error);
       }
       workspace = resolved.workspace;
-      if (isAdd) server = server.copyWith(workspaceId: workspace?.id);
+      if (isNew) server = server.copyWith(workspaceId: workspace?.id);
     }
     return (
       snapshot: McpApprovalSnapshot._(
         server,
         workspace,
-        mcpManageScopeKey(args, server: server, workspace: workspace),
+        mcpManageScopeKey(
+          args,
+          server: server,
+          workspace: workspace,
+          profileId: profile?.id,
+          references: references,
+        ),
+        profile?.id,
+        profile?.name,
+        references,
       ),
       error: null,
     );

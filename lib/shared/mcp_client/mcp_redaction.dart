@@ -6,6 +6,47 @@
 
 import 'dart:convert';
 
+import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
+
+/// 进程可能直接打印环境变量值，不能仅凭日志行中的字段名判断。
+String redactMcpDiagnostic(McpServer server, String text) {
+  final raw = server.args ?? const <String>[];
+  final safe = redactMcpCommandArgs(raw)!;
+  final secrets = <String>{
+    ...?server.headers?.values,
+    ...?server.env?.values,
+    for (var i = 0; i < raw.length; i++)
+      if (raw[i] != safe[i]) raw[i].substring(raw[i].indexOf('=') + 1),
+    if (server.baseUrl case final url?)
+      ...?Uri.tryParse(url)?.queryParameters.values,
+  }..removeWhere((s) => s.isEmpty);
+  var result = text;
+  if (text.trimLeft().startsWith('{')) {
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is Map) result = jsonEncode(redactMcpArguments(decoded));
+    } on FormatException {
+      if (_sensitiveLogField.hasMatch(text)) return kMcpRedacted;
+    }
+  }
+  for (final value
+      in secrets.toList()..sort((a, b) => b.length.compareTo(a.length))) {
+    result = result.replaceAll(value, kMcpRedacted);
+  }
+  return redactMcpText(
+    result,
+  ).replaceAllMapped(_logHeader, (m) => '${m.group(1)}$kMcpRedacted');
+}
+
+final _logHeader = RegExp(
+  r'\b((?:authorization|cookie|api[-_]?key|password|secret|token)\s*:\s*)[^\r\n]+',
+  caseSensitive: false,
+);
+final _sensitiveLogField = RegExp(
+  r'"(?:env|headers|args|arguments|config)"\s*:',
+  caseSensitive: false,
+);
+
 /// 敏感值统一替换成的占位符。
 const String kMcpRedacted = '***';
 

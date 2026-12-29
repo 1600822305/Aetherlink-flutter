@@ -28,8 +28,14 @@ const McpToolDefinition kLoadMcpToolsToolDefinition = McpToolDefinition(
 /// 激活恢复两侧共用，避免装载成功但没激活的错位。
 McpServer? matchMcpServerByName(List<McpServer> servers, String raw) {
   final lower = raw.toLowerCase();
-  return servers.where((s) => s.id == raw).firstOrNull ??
-      servers.where((s) => s.name == raw).firstOrNull ??
-      servers.where((s) => s.name.toLowerCase() == lower).firstOrNull ??
-      servers.where((s) => s.name.toLowerCase().contains(lower)).firstOrNull;
+  if (lower.isEmpty) return null;
+  for (final matches in [
+    servers.where((s) => s.id == raw),
+    servers.where((s) => s.name == raw),
+    servers.where((s) => s.name.toLowerCase() == lower),
+    servers.where((s) => s.name.toLowerCase().contains(lower)),
+  ]) {
+    if (matches.isNotEmpty) return matches.length == 1 ? matches.single : null;
+  }
+  return null;
 }

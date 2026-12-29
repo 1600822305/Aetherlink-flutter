@@ -9,7 +9,23 @@ import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runti
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_client.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_discovered_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_exceptions.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
+
+class McpProbeFailure implements Exception {
+  const McpProbeFailure(this.stage, this.cause);
+  final String stage;
+  final Object cause;
+  @override
+  String toString() => '$stage: $cause';
+}
+
+typedef McpProbeResult = ({
+  List<McpDiscoveredTool> tools,
+  bool reused,
+  bool isolated,
+  int elapsedMs,
+});
 
 /// The single entry point to external MCP servers: caches one live
 /// [McpClient] per configured server, whatever its transport. Callers hand it
@@ -53,6 +69,128 @@ class McpConnectionManager {
   final _changes = StreamController<String>.broadcast();
   Map<String, McpServer>? _configured;
   bool _isDisposed = false;
+  Completer<void>? _probeStop;
+  Map<String, McpServer>? _desired;
+  final _discoveryErrors = <String, String>{};
+  final _catalogChanges = StreamController<String>.broadcast();
+  final _catalogVersions = <String, int>{};
+  int catalogVersion(String id) => _catalogVersions[id] ?? 0;
+  Stream<String> get catalogChanges => _catalogChanges.stream;
+
+  // 配置提交后立即撤销旧路由，不等慢速进程退出或对账队列排空。
+  void setDesiredServers(List<McpServer> servers) {
+    _desired = {for (final s in servers) s.id: s};
+  }
+
+  bool _isCurrent(McpServer server) {
+    final current = _desired ?? _configured;
+    return !_isDisposed &&
+        (current == null || (server.isActive && current[server.id] == server));
+  }
+
+  void _checkCurrent(McpServer server) {
+    if (!_isCurrent(server)) {
+      throw const McpTransportException('服务器已停用、删除或配置已变更');
+    }
+  }
+
+  void _changed(String id) {
+    _catalogVersions[id] = catalogVersion(id) + 1;
+    if (!_catalogChanges.isClosed) _catalogChanges.add(id);
+  }
+
+  String? discoveryError(String id) => _discoveryErrors[id];
+
+  List<McpDiscoveredTool>? cachedTools(
+    McpServer server, {
+    bool includeDisabled = false,
+  }) {
+    final live = _live[server.id];
+    if (!_isCurrent(server) ||
+        live == null ||
+        live.fingerprint != _fingerprint(server) ||
+        live.toolsServerName != server.name ||
+        live.tools == null) {
+      return null;
+    }
+    return List.unmodifiable(
+      live.tools!.where(
+        (t) =>
+            includeDisabled ||
+            !(server.disabledTools?.contains(t.toolName) ?? false),
+      ),
+    );
+  }
+
+  Future<McpProbeResult> probe(
+    McpServer server, {
+    required bool isolated,
+    bool restart = false,
+    Future<void>? cancelSignal,
+  }) async {
+    final pool = isolated
+        ? (McpConnectionManager(connectors: _connectors)
+            .._probeStop = Completer<void>())
+        : this;
+    final watch = Stopwatch()..start();
+    final reused =
+        !isolated &&
+        !restart &&
+        _live[server.id]?.fingerprint == _fingerprint(server);
+    var stage = 'connect';
+    var cancelled = false;
+    Future<List<McpDiscoveredTool>> run() async {
+      if (!isolated && !server.isActive) {
+        throw const McpTransportException('服务器已停用');
+      }
+      if (restart) {
+        pool._checkCurrent(server);
+        await pool.closeServer(server);
+        pool._logs.remove(server.id);
+      }
+      if (cancelled) throw const McpCancelledException();
+      pool._failures.remove(server.id);
+      final client = await pool._clientFor(server);
+      if (cancelled) throw const McpCancelledException();
+      stage = 'discovery';
+      final List<McpDiscoveredTool> tools;
+      try {
+        tools = await pool._toolsOf(server, client, refresh: true);
+      } on McpTransportException catch (error) {
+        await pool._evict(server.id, client, error);
+        rethrow;
+      }
+      return tools
+          .where((t) => !(server.disabledTools?.contains(t.toolName) ?? false))
+          .toList();
+    }
+
+    try {
+      final tools = await Future.any([
+        run(),
+        if (cancelSignal != null)
+          cancelSignal.then<List<McpDiscoveredTool>>((_) {
+            cancelled = true;
+            throw const McpCancelledException();
+          }),
+      ]);
+      return (
+        tools: tools,
+        reused: reused,
+        isolated: isolated,
+        elapsedMs: watch.elapsedMilliseconds,
+      );
+    } on McpCancelledException {
+      rethrow;
+    } on Object catch (error) {
+      throw McpProbeFailure(
+        stage == 'connect' && error is McpRpcException ? 'handshake' : stage,
+        error,
+      );
+    } finally {
+      if (isolated) await pool.dispose();
+    }
+  }
 
   /// Whether some connector can reach [server] (i.e. it is an external server
   /// of a supported transport).
@@ -91,7 +229,10 @@ class McpConnectionManager {
           current != null &&
           old.isActive &&
           (!current.isActive || !isUnchanged(old, current));
-      if (isGone || isStale) stops.add(closeServer(old));
+      if (isGone || isStale) {
+        _logs.remove(old.id);
+        stops.add(closeServer(old));
+      }
     }
     if (stops.isNotEmpty) await Future.wait(stops);
 
@@ -111,7 +252,7 @@ class McpConnectionManager {
     final server = _configured?[id];
     if (_isDisposed ||
         server == null ||
-        !server.isActive ||
+        !_isCurrent(server) ||
         _connectorFor(server)?.connectsEagerly != true) {
       return;
     }
@@ -149,6 +290,7 @@ class McpConnectionManager {
       (client) => _toolsOf(server, client, refresh: refresh),
       isIdempotent: true,
     );
+    _checkCurrent(server);
     final disabled = server.disabledTools?.toSet() ?? const <String>{};
     if (disabled.isEmpty) return tools;
     return tools.where((t) => !disabled.contains(t.toolName)).toList();
@@ -187,16 +329,21 @@ class McpConnectionManager {
     String toolName,
     Map<String, Object?> arguments, {
     Future<void>? cancelSignal,
-  }) => _run(
-    server,
-    (client) => client.callTool(
-      toolName,
-      arguments,
-      timeout: server.requestTimeout,
-      cancelSignal: cancelSignal,
-    ),
-    isIdempotent: false,
-  );
+  }) async {
+    _checkCurrent(server);
+    if (server.disabledTools?.contains(toolName) ?? false) {
+      throw const McpTransportException('工具已禁用');
+    }
+    return _run(server, (client) {
+      _checkCurrent(server);
+      return client.callTool(
+        toolName,
+        arguments,
+        timeout: server.requestTimeout,
+        cancelSignal: cancelSignal,
+      );
+    }, isIdempotent: false);
+  }
 
   Future<List<McpDiscoveredTool>> _toolsOf(
     McpServer server,
@@ -215,16 +362,47 @@ class McpConnectionManager {
         cached!.toolsServerName == server.name) {
       return cached.tools!;
     }
-    final version = cached?.toolsVersion;
-    final tools = await client.listTools(server.name);
-    // 拉取期间连接可能已被替换、或服务端又通知了变更，那样的结果不能进缓存。
-    final live = current();
-    if (live != null && live.toolsVersion == version) {
-      live
-        ..tools = tools
-        ..toolsServerName = server.name;
+    if (cached == null) throw const McpTransportException('连接已替换');
+    if (!refresh &&
+        cached.pendingTools != null &&
+        cached.pendingName == server.name) {
+      return cached.pendingTools!;
     }
-    return tools;
+    final version = ++cached.toolsVersion;
+    Future<List<McpDiscoveredTool>> fetch() async {
+      try {
+        final tools = await client.listTools(server.name);
+        _checkCurrent(server);
+        if (current() == null || cached.toolsVersion != version) {
+          throw const McpRpcException('工具清单已失效，请重新获取');
+        }
+        cached
+          ..tools = tools
+          ..toolsServerName = server.name;
+        _discoveryErrors.remove(server.id);
+        _changed(server.id);
+        return tools;
+      } on Object catch (error) {
+        if (current() != null &&
+            cached.toolsVersion == version &&
+            _isCurrent(server)) {
+          cached.tools = null;
+          _discoveryErrors[server.id] = redactMcpDiagnostic(
+            server,
+            _describe(error),
+          );
+          _changed(server.id);
+        }
+        rethrow;
+      } finally {
+        if (cached.toolsVersion == version) cached.pendingTools = null;
+      }
+    }
+
+    cached.pendingName = server.name;
+    final pending = fetch();
+    cached.pendingTools = pending;
+    return pending;
   }
 
   /// Closes [server]'s connection (stopping its process, for stdio) and drops
@@ -237,6 +415,8 @@ class McpConnectionManager {
 
   /// 停掉再重新拉起（设置页「重启」按钮 / stdio 启用开关）。
   Future<void> restartServer(McpServer server) async {
+    _checkCurrent(server);
+    if (!server.isActive) throw const McpTransportException('服务器已停用');
     await closeServer(server);
     _logs.remove(server.id);
     await _clientFor(server);
@@ -245,6 +425,8 @@ class McpConnectionManager {
   /// Closes every cached connection (owning provider disposes).
   Future<void> dispose() async {
     _isDisposed = true;
+    _probeStop?.complete();
+    _probeStop = null;
     _logNotifyTimer?.cancel();
     final live = _live.values.toList();
     _live.clear();
@@ -253,6 +435,7 @@ class McpConnectionManager {
       await connection.client.close();
     }
     await _changes.close();
+    await _catalogChanges.close();
   }
 
   /// Runs [action] on [server]'s connection. A transport failure means the
@@ -283,6 +466,7 @@ class McpConnectionManager {
   }
 
   Future<McpClient> _clientFor(McpServer server) async {
+    _checkCurrent(server);
     final id = server.id;
     final fingerprint = _fingerprint(server);
     final live = _live[id];
@@ -305,6 +489,7 @@ class McpConnectionManager {
       }
       _failures.remove(id);
     }
+    _checkCurrent(server);
     final future = _connect(server, fingerprint);
     final entry = _PendingConnection(future, fingerprint);
     _pending[id] = entry;
@@ -318,22 +503,37 @@ class McpConnectionManager {
   Future<McpClient> _connect(McpServer server, String fingerprint) async {
     final id = server.id;
     final generation = _generations[id] ?? 0;
+    _discoveryErrors.remove(id);
     _setStatus(id, McpServerStatus.starting);
     try {
       final connector = _connectorFor(server);
       if (connector == null) {
         throw McpTransportException('不支持的 MCP 服务器类型: ${server.type.name}');
       }
-      final client = await connector.connect(
-        server,
-        onLog: (line) => _appendLog(id, line),
-      );
-      if (_isDisposed || (_generations[id] ?? 0) != generation) {
+      void onLog(String line) {
+        if (_isCurrent(server) && (_generations[id] ?? 0) == generation) {
+          _appendLog(id, redactMcpDiagnostic(server, line));
+        }
+      }
+
+      final client = connector is CancellableMcpConnector
+          ? await connector.connect(
+              server,
+              onLog: onLog,
+              cancelSignal: _probeStop?.future,
+            )
+          : await connector.connect(server, onLog: onLog);
+      if (!_isCurrent(server) || (_generations[id] ?? 0) != generation) {
         await client.close();
         throw const McpTransportException('MCP 服务器已停止');
       }
       final live = _LiveConnection(client, fingerprint);
-      client.onToolsChanged = live.invalidateTools;
+      client.onToolsChanged = () {
+        if (!identical(_live[id], live)) return;
+        live.invalidateTools();
+        _discoveryErrors.remove(id);
+        _changed(id);
+      };
       _live[id] = live;
       _setStatus(id, McpServerStatus.running);
       // 连接意外断开（进程被杀、SSE 长连接中断）→ 剔除并标错误，下次调用重连。
@@ -347,13 +547,17 @@ class McpConnectionManager {
       );
       return client;
     } on Object catch (error) {
-      if (!_isDisposed && (_generations[id] ?? 0) == generation) {
-        _setError(id, error);
+      if (_isCurrent(server) && (_generations[id] ?? 0) == generation) {
+        final reason = redactMcpDiagnostic(server, _describe(error));
+        _setError(
+          id,
+          error is McpRpcException ? 'initialize: $reason' : reason,
+        );
         if (_reconnectCooldown > Duration.zero) {
           _failures[id] = _ConnectFailure(
             fingerprint,
             _now().add(_reconnectCooldown),
-            _describe(error),
+            reason,
           );
         }
       }
@@ -373,6 +577,8 @@ class McpConnectionManager {
 
   /// Closes whatever is live or in flight for [id] without touching status.
   Future<void> _drop(String id) async {
+    _discoveryErrors.remove(id);
+    _changed(id);
     _generations[id] = (_generations[id] ?? 0) + 1;
     _failures.remove(id);
     _pending.remove(id);
@@ -404,7 +610,11 @@ class McpConnectionManager {
 
   void _setError(String id, Object error) {
     _status[id] = McpServerStatus.error;
-    _errors[id] = _describe(error);
+    final server = (_desired ?? _configured)?[id];
+    _errors[id] = server == null
+        ? redactMcpText(_describe(error))
+        : redactMcpDiagnostic(server, _describe(error));
+    _changed(id);
     _notify(id);
   }
 
@@ -452,8 +662,11 @@ class _LiveConnection {
   List<McpDiscoveredTool>? tools;
   String? toolsServerName;
   int toolsVersion = 0;
+  Future<List<McpDiscoveredTool>>? pendingTools;
+  String? pendingName;
 
   void invalidateTools() {
+    pendingTools = null;
     tools = null;
     toolsVersion++;
   }

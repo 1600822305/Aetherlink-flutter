@@ -37,19 +37,34 @@ class AgentProfiles extends _$AgentProfiles {
 
   /// 新增或按 id 覆盖一个档案（编辑页保存），等待落库完成。
   Future<void> upsert(AgentProfile profile) async {
-    final index = state.indexWhere((p) => p.id == profile.id);
-    final previous = index < 0 ? null : state[index];
+    final dao = ref.read(agentDaoProvider);
+    final previous = state.where((p) => p.id == profile.id).firstOrNull;
+    final saved = await dao.transaction(() async {
+      final current = await dao.getProfile(profile.id);
+      final next = current == null
+          ? profile
+          : profile.copyWith(mcpServerIds: current.mcpServerIds);
+      await dao.upsertProfile(next);
+      return next;
+    });
     state = [
-      for (var i = 0; i < state.length; i++)
-        if (i == index) profile else state[i],
-      if (index < 0) profile,
+      for (final p in state)
+        if (p.id == saved.id) saved else p,
+      if (!state.any((p) => p.id == saved.id)) saved,
     ];
-    await ref.read(agentDaoProvider).upsertProfile(profile);
     if (previous != null && previous.workspaceId != profile.workspaceId) {
       await ref
           .read(agentTasksProvider.notifier)
           .followProfileWorkspace(previous, profile);
     }
+  }
+
+  void publishMcpBindings(Map<String, Set<String>> changes) {
+    if (changes.isEmpty) return;
+    state = [
+      for (final p in state)
+        if (changes[p.id] case final ids?) p.copyWith(mcpServerIds: ids) else p,
+    ];
   }
 
   Future<void> remove(String profileId) async {

@@ -9,4 +9,7 @@ library;
 export 'package:aetherlink_flutter/features/settings/application/mcp_management_service.dart'
     show McpManagementService;
 export 'package:aetherlink_flutter/features/settings/application/mcp_servers_controller.dart'
-    show McpConfigConflictException, McpNameConflictException;
+    show
+        McpConfigConflictException,
+        McpNameConflictException,
+        McpReconcileException;

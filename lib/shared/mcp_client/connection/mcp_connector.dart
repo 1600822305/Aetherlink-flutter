@@ -1,4 +1,5 @@
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_exceptions.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_client.dart';
 
 /// Opens connections for one family of transports. `McpConnectionManager`
@@ -21,11 +22,28 @@ abstract interface class McpConnector {
   });
 }
 
+/// 临时验证被取消时，握手尚未返回，连接池此时还拿不到可关闭的客户端。
+abstract interface class CancellableMcpConnector implements McpConnector {
+  @override
+  Future<McpClient> connect(
+    McpServer server, {
+    required void Function(String line) onLog,
+    Future<void>? cancelSignal,
+  });
+}
+
 /// Completes the handshake on a freshly built [client], closing it if the
 /// handshake fails so no socket / process leaks.
-Future<McpClient> connectOrClose(McpClient client) async {
+Future<McpClient> connectOrClose(
+  McpClient client, {
+  Future<void>? cancelSignal,
+}) async {
   try {
-    await client.connect();
+    await Future.any<void>([
+      client.connect(),
+      if (cancelSignal != null)
+        cancelSignal.then<void>((_) => throw const McpCancelledException()),
+    ]);
   } on Object {
     await client.close();
     rethrow;

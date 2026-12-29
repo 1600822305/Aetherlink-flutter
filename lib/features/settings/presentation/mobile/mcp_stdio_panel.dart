@@ -8,10 +8,12 @@ import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/app/di/workspace_access.dart';
 import 'package:aetherlink_flutter/core/platform/platform_providers.dart';
 import 'package:aetherlink_flutter/features/settings/application/mcp_servers_controller.dart';
+import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_server_delete_dialog.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_server_edit_page.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 
@@ -183,6 +185,7 @@ class _StdioServerRow extends ConsumerStatefulWidget {
 class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
   StreamSubscription<String>? _sub;
   bool _busy = false;
+  Completer<void>? _cancelTest;
 
   @override
   void initState() {
@@ -194,6 +197,7 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
 
   @override
   void dispose() {
+    _cancelTest?.complete();
     _sub?.cancel();
     super.dispose();
   }
@@ -217,7 +221,7 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
 
     final commandLine = [
       server.command ?? '',
-      ...?server.args,
+      ...?redactMcpCommandArgs(server.args),
     ].join(' ').trim();
 
     return Padding(
@@ -317,11 +321,17 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
                   ),
                   onSelected: (action) => _onAction(context, action),
                   itemBuilder: (_) => [
+                    if (server.isActive)
+                      const PopupMenuItem(
+                        value: 'restart',
+                        child: Text('启动 / 重启'),
+                      ),
+                    if (server.isActive)
+                      const PopupMenuItem(value: 'stop', child: Text('停止')),
                     const PopupMenuItem(
-                      value: 'restart',
-                      child: Text('启动 / 重启'),
+                      value: 'test',
+                      child: Text('测试连接（独立进程）'),
                     ),
-                    const PopupMenuItem(value: 'stop', child: Text('停止')),
                     const PopupMenuItem(value: 'logs', child: Text('查看日志')),
                     const PopupMenuItem(value: 'edit', child: Text('编辑')),
                     const PopupMenuItem(value: 'delete', child: Text('删除')),
@@ -336,13 +346,36 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
     final manager = ref.read(mcpConnectionManagerProvider);
     final server = widget.server;
     switch (action) {
+      case 'test':
+        setState(() => _busy = true);
+        try {
+          _cancelTest = Completer<void>();
+          final result = await manager.probe(
+            server,
+            isolated: true,
+            cancelSignal: _cancelTest!.future,
+          );
+          if (context.mounted) {
+            AppToast.info(context, '连接成功，发现 ${result.tools.length} 个工具');
+          }
+        } on Object {
+          if (context.mounted) AppToast.info(context, '测试失败，请检查运行环境和启动参数');
+        } finally {
+          _cancelTest = null;
+          if (mounted) setState(() => _busy = false);
+        }
       case 'restart':
         setState(() => _busy = true);
         try {
           await manager.restartServer(server);
           if (context.mounted) AppToast.info(context, '${server.name} 已启动');
         } catch (e) {
-          if (context.mounted) AppToast.info(context, '启动失败：$e');
+          if (context.mounted) {
+            AppToast.info(
+              context,
+              '启动失败：${redactMcpDiagnostic(server, e.toString())}',
+            );
+          }
         } finally {
           if (mounted) setState(() => _busy = false);
         }
@@ -361,26 +394,12 @@ class _StdioServerRowState extends ConsumerState<_StdioServerRow> {
       case 'edit':
         await _openEdit(context);
       case 'delete':
-        final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('删除服务器'),
-            content: Text('确定删除「${server.name}」吗？'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('删除'),
-              ),
-            ],
-          ),
+        final deleted = await confirmMcpServerDeletion(
+          context,
+          ref.read(mcpServersProvider.notifier),
+          server,
         );
-        if (confirmed != true) return;
-        await ref.read(mcpServersProvider.notifier).remove(server.id);
-        if (context.mounted) AppToast.info(context, '已删除');
+        if (deleted && context.mounted) AppToast.info(context, '已删除');
     }
   }
 

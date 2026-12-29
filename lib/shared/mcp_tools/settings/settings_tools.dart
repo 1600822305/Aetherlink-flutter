@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:aetherlink_flutter/app/di/mcp_binding_access.dart';
 import 'package:aetherlink_flutter/app/di/model_access.dart';
 import 'package:aetherlink_flutter/core/utils/id_generator.dart';
 import 'package:aetherlink_flutter/features/models/domain/current_model.dart';
@@ -105,7 +106,7 @@ const Map<String, List<SettingsToolMeta>> kSettingsToolMeta = {
     SettingsToolMeta(
       name: kMcpManageToolName,
       permission: SettingsToolPermission.read,
-      description: '管理外部 MCP 服务器（列出/添加/删除/启停，写操作需确认）',
+      description: '管理、接入和诊断外部 MCP 服务器，写入和主动连接需确认',
     ),
     // skill_manage 同款分级（list 免审，其余走确认），
     // 见 tool_confirmation 的 skillManageNeedsConfirmation。
@@ -138,6 +139,9 @@ Future<McpToolResult> runSettingsTool(
   String toolName,
   Map<String, Object?> args, {
   McpApprovalSnapshot? mcpApprovalSnapshot,
+  McpTaskContext? mcpTask,
+  Future<void>? cancelSignal,
+  bool Function()? isCanceled,
 }) async {
   switch (toolName) {
     case 'list_providers':
@@ -165,7 +169,14 @@ Future<McpToolResult> runSettingsTool(
     case 'delete_model':
       return _deleteModel(ref, args);
     case kMcpManageToolName:
-      return runMcpManageTool(ref, args, approvalSnapshot: mcpApprovalSnapshot);
+      return runMcpManageTool(
+        ref,
+        args,
+        approvalSnapshot: mcpApprovalSnapshot,
+        task: mcpTask,
+        cancelSignal: cancelSignal,
+        isCanceled: isCanceled,
+      );
     case kSkillManageToolName:
       return runSkillManageTool(ref, args);
     default:

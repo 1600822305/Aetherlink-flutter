@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -6,6 +7,10 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/app/router/app_router.dart';
 import 'package:aetherlink_flutter/features/settings/application/mcp_servers_controller.dart';
+import 'package:aetherlink_flutter/features/settings/presentation/mobile/mcp_server_delete_dialog.dart';
+import 'package:aetherlink_flutter/features/settings/domain/mcp_config_validator.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_diagnostics.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_connection_manager.dart';
 import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
@@ -64,6 +69,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
   // the in-flight flag, and the last error.
   List<McpToolDefinition>? _discovered;
   bool _testing = false;
+  Completer<void>? _cancelTest;
   String? _testError;
 
   @override
@@ -92,6 +98,7 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
 
   @override
   void dispose() {
+    _cancelTest?.complete();
     _name.dispose();
     _baseUrl.dispose();
     _command.dispose();
@@ -172,19 +179,35 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
       _toast('请先填写服务器 URL');
       return;
     }
+    final validated = validateMcpServerConfig(
+      id: base.id,
+      name: _name.text.trim(),
+      config: {
+        'type': _type.name,
+        'url': url,
+        'headers': _mapFrom(_headers),
+        'timeout': _timeout.text.trim().isEmpty ? 60 : _timeout.text.trim(),
+      },
+      base: base,
+    );
+    final snapshot = validated.server;
+    if (snapshot == null) {
+      _toast(validated.summary);
+      return;
+    }
     setState(() {
       _testing = true;
       _testError = null;
+      _discovered = null;
     });
-    final snapshot = base.copyWith(
-      type: _type,
-      baseUrl: url,
-      headers: _mapFrom(_headers),
-      timeout: int.tryParse(_timeout.text.trim()) ?? 60,
-    );
     final manager = ref.read(mcpConnectionManagerProvider);
+    _cancelTest = Completer<void>();
     try {
-      final tools = await manager.listTools(snapshot, refresh: true);
+      final tools = (await manager.probe(
+        snapshot,
+        isolated: true,
+        cancelSignal: _cancelTest!.future,
+      )).tools;
       if (!mounted) return;
       setState(() {
         _discovered = [for (final tool in tools) tool.definition];
@@ -193,50 +216,28 @@ class _McpServerDetailPageState extends ConsumerState<McpServerDetailPage> {
       _toast('连接成功，发现 ${tools.length} 个工具');
     } on Object catch (error) {
       if (!mounted) return;
-      final message = _describeError(error);
+      final message = error is McpProbeFailure
+          ? mcpDiagnosticError(error.cause, error.stage).message
+          : '测试未完成';
       setState(() {
         _testing = false;
         _testError = message;
       });
       _toast('连接失败: $message');
     } finally {
-      // Close the temporary test connection so it doesn't linger in the pool
-      // when the snapshot's URL/type differs from the persisted server config.
-      manager.closeServer(snapshot);
+      _cancelTest = null;
     }
-  }
-
-  static String _describeError(Object error) {
-    final text = error.toString();
-    final colon = text.indexOf(': ');
-    return colon == -1 ? text : text.substring(colon + 2);
   }
 
   Future<void> _delete() async {
     final base = _server;
     if (base == null) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        content: Text('确定要删除服务器 "${base.name}" 吗？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            style: TextButton.styleFrom(
-              foregroundColor: Theme.of(ctx).colorScheme.error,
-            ),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
+    final deleted = await confirmMcpServerDeletion(
+      context,
+      ref.read(mcpServersProvider.notifier),
+      base,
     );
-    if (!(confirmed ?? false)) return;
-    await ref.read(mcpServersProvider.notifier).remove(base.id);
-    if (!mounted) return;
+    if (!mounted || !deleted) return;
     context.canPop() ? context.pop() : context.go(AppRouter.mcpServerPath);
   }
 

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:aetherlink_flutter/app/di/app_settings_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_binding_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/core/utils/id_generator.dart';
 import 'package:aetherlink_flutter/features/settings/domain/mcp_config_validator.dart';
@@ -28,6 +29,13 @@ class McpConfigConflictException implements Exception {
 
   @override
   String toString() => message;
+}
+
+class McpReconcileException implements Exception {
+  const McpReconcileException(this.committed);
+  final List<McpServer> committed;
+  @override
+  String toString() => '配置已提交，连接对账失败，请检查状态';
 }
 
 /// 新增/改名后与已有服务器重名：并发新增同名时只有一个能成功。
@@ -65,6 +73,7 @@ class McpServers extends _$McpServers {
   Future<List<McpServer>> build() async {
     final servers = await _readPersisted();
     // 让连接池记下初始配置，之后的每次变更才能对出差异。
+    ref.read(mcpConnectionManagerProvider).setDesiredServers(servers);
     await ref.read(mcpConnectionManagerProvider).reconcile(servers);
     return servers;
   }
@@ -93,24 +102,48 @@ class McpServers extends _$McpServers {
     List<McpServer> Function(List<McpServer> latest) change, {
     McpServer? expected,
     List<String> startIds = const <String>[],
+    McpBindingChange? binding,
+    String? removeId,
+    Set<String>? expectedReferences,
+    bool bindingOnly = false,
+    bool Function()? isCanceled,
   }) {
     final run = _queue.then((_) async {
-      // 读取失败时直接抛错：不能用空列表覆盖已有配置。
-      final latest = await _readPersisted();
-      if (expected != null) {
-        final current = latest.where((s) => s.id == expected.id).firstOrNull;
-        if (current == null || current != expected) {
-          throw McpConfigConflictException(
-            '服务器「${expected.name}」在审批后被修改，请重新确认后再执行',
-          );
+      await future;
+      Future<List<McpServer>> persist() async {
+        if (isCanceled?.call() == true) throw const McpWriteCancelled();
+        // 读取失败时直接抛错：不能用空列表覆盖已有配置。
+        final latest = await _readPersisted();
+        if (expected != null) {
+          final current = latest.where((s) => s.id == expected.id).firstOrNull;
+          if (current == null || current != expected) {
+            throw McpConfigConflictException(
+              '服务器「${expected.name}」在审批后被修改，请重新确认后再执行',
+            );
+          }
         }
+        final next = change(latest);
+        if (bindingOnly) return next;
+        if (isCanceled?.call() == true) throw const McpWriteCancelled();
+        await ref
+            .read(appSettingsStoreProvider)
+            .saveSetting(kMcpServersSettingKey, _encode(next));
+        return next;
       }
-      final next = change(latest);
-      await ref
-          .read(appSettingsStoreProvider)
-          .saveSetting(kMcpServersSettingKey, _encode(next));
-      // 提交成功后才发布状态：事务失败时界面不能显示成功。
-      state = AsyncData<List<McpServer>>(next);
+
+      final next = binding != null || removeId != null
+          ? await McpBindings(ref).commit(
+              writeSettings: persist,
+              binding: binding,
+              removeId: removeId,
+              expectedReferences: expectedReferences,
+              isCanceled: isCanceled,
+            )
+          : await persist();
+      if (!bindingOnly) {
+        ref.read(mcpConnectionManagerProvider).setDesiredServers(next);
+        state = AsyncData<List<McpServer>>(next);
+      }
       return next;
     });
     _queue = run.then<void>((_) {}, onError: (_) {});
@@ -118,6 +151,7 @@ class McpServers extends _$McpServers {
     // 连接生命周期在写入队列之外按提交顺序串行：配置变更到连接变更的唯一
     // 出口仍是 reconcile，但慢服务器不会阻塞其它配置操作。
     return run.then((next) {
+      if (bindingOnly) return next;
       final settled = _reconcileQueue.then((_) async {
         final manager = ref.read(mcpConnectionManagerProvider);
         await manager.reconcile(next);
@@ -126,7 +160,10 @@ class McpServers extends _$McpServers {
         }
       });
       _reconcileQueue = settled.then<void>((_) {}, onError: (_) {});
-      return settled.then((_) => next);
+      return settled.then(
+        (_) => next,
+        onError: (Object _) => throw McpReconcileException(next),
+      );
     });
   }
 
@@ -167,8 +204,36 @@ class McpServers extends _$McpServers {
   }
 
   /// Removes the server with [id] and persists (port of `MCPService.removeServer`).
-  Future<void> remove(String id) async {
-    await commit((latest) => latest.where((s) => s.id != id).toList());
+  Future<Set<String>> references(String id) => McpBindings(ref).references(id);
+
+  Future<void> remove(
+    String id, {
+    McpServer? expected,
+    Set<String>? expectedReferences,
+    bool Function()? isCanceled,
+  }) async {
+    await commit(
+      (latest) => latest.where((s) => s.id != id).toList(),
+      expected: expected,
+      removeId: id,
+      expectedReferences: expectedReferences,
+      isCanceled: isCanceled,
+    );
+  }
+
+  Future<void> setAttached(
+    McpServer server,
+    String profileId, {
+    required bool attach,
+    bool Function()? isCanceled,
+  }) async {
+    await commit(
+      (latest) => latest,
+      expected: server,
+      bindingOnly: true,
+      binding: (profileId: profileId, serverId: server.id, attach: attach),
+      isCanceled: isCanceled,
+    );
   }
 
   /// Flips a server's `isActive` and persists (port of `MCPService.toggleServer`).

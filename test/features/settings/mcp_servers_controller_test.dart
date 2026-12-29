@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:drift/native.dart';
+import 'package:aetherlink_flutter/core/database/app_database.dart';
+import 'package:aetherlink_flutter/core/database/database_provider.dart';
 import 'package:aetherlink_flutter/app/di/app_settings_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/features/chat/domain/repositories/chat_repository.dart';
@@ -62,8 +65,11 @@ void main() {
 
   setUp(() {
     store = _FakeKvStore();
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
     container = ProviderContainer(
       overrides: [
+        appDatabaseProvider.overrideWithValue(db),
         appSettingsStoreProvider.overrideWithValue(store),
         // 空 connectors：不支持任何服务器，reconcile 只记录配置基线。
         mcpConnectionManagerProvider.overrideWithValue(

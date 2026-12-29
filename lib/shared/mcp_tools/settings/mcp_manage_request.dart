@@ -13,6 +13,15 @@ class McpManageActions {
   static const String toggle = 'toggle';
   static const String remove = 'remove';
 
+  static const String attach = 'attach';
+  static const String detach = 'detach';
+  static const String get = 'get';
+  static const String status = 'status';
+  static const String tools = 'tools';
+  static const String test = 'test';
+  static const String logs = 'logs';
+  static const String restart = 'restart';
+
   static const List<String> all = [
     list,
     workspaces,
@@ -21,10 +30,28 @@ class McpManageActions {
     update,
     toggle,
     remove,
+    attach,
+    detach,
+    get,
+    status,
+    tools,
+    test,
+    logs,
+    restart,
   ];
 
   /// 只读操作：不写配置、不联网、不启动进程，因此免审批。
-  static const Set<String> readOnly = {list, workspaces, validate};
+  static const Set<String> readOnly = {
+    list,
+    workspaces,
+    validate,
+    get,
+    status,
+    tools,
+  };
+
+  static bool requiresApproval(String action, {required bool refresh}) =>
+      !readOnly.contains(action) || (action == tools && refresh);
 
   static bool isKnown(String action) => all.contains(action);
 }
@@ -39,6 +66,9 @@ class McpManageRequest {
     this.config,
     this.workspace,
     this.enabled,
+    this.attachCurrent = false,
+    this.refresh = false,
+    this.tail = 30,
   });
 
   final String action;
@@ -47,6 +77,16 @@ class McpManageRequest {
   final Map<String, Object?>? config;
   final String? workspace;
   final bool? enabled;
+  final bool attachCurrent;
+  final bool refresh;
+  final int tail;
+  bool get requiresApproval =>
+      McpManageActions.requiresApproval(action, refresh: refresh);
+  bool get needsProfile =>
+      attachCurrent ||
+      action == McpManageActions.attach ||
+      action == McpManageActions.detach;
+  bool get isDraft => action == McpManageActions.test && config != null;
 
   bool get hasEnabled => enabled != null;
 
@@ -62,8 +102,7 @@ class McpManageRequest {
         request: null,
         error: const McpManageError(
           code: McpManageErrorCode.invalidConfig,
-          message:
-              '缺少 action（可用：list/workspaces/validate/add/update/toggle/remove）',
+          message: '缺少 action，请按工具定义选择操作',
           stage: McpManageStage.parse,
         ),
       );
@@ -80,6 +119,38 @@ class McpManageRequest {
           stage: McpManageStage.parse,
         ),
       );
+    }
+
+    ({McpManageRequest? request, McpManageError? error}) invalid(
+      String message,
+    ) => (
+      request: null,
+      error: McpManageError(
+        code: McpManageErrorCode.invalidConfig,
+        message: message,
+        stage: McpManageStage.parse,
+      ),
+    );
+    if (args['profileId'] != null || args['profile'] != null) {
+      return invalid('只能使用运行时绑定的当前档案');
+    }
+    if (args['attach'] != null &&
+        (action != McpManageActions.add ||
+            args['attach'] != 'current_profile')) {
+      return invalid('仅 add 支持 attach=current_profile');
+    }
+    if (args['refresh'] != null &&
+        (action != McpManageActions.tools || args['refresh'] is! bool)) {
+      return invalid('仅 tools 支持布尔值 refresh');
+    }
+    final tail = args['tail'] ?? 30;
+    if (tail is! int || tail < 1 || tail > 200) {
+      return invalid('tail 需要 1 到 200 之间的整数');
+    }
+    if (action == McpManageActions.test &&
+        args['config'] != null &&
+        args['id'] != null) {
+      return invalid('草稿测试请只提供 config，不传正式服务器 id');
     }
 
     final id = _optionalString(args, 'id');
@@ -158,6 +229,9 @@ class McpManageRequest {
         config: config,
         workspace: workspace,
         enabled: enabled,
+        attachCurrent: args['attach'] != null,
+        refresh: args['refresh'] == true,
+        tail: tail,
       ),
       error: null,
     );

@@ -160,10 +160,11 @@ class _FakeTransport implements McpTransport {
   }
 }
 
-class _FakeConnector implements McpConnector {
+class _FakeConnector implements CancellableMcpConnector {
   _FakeConnector({this.connectsEagerly = true});
 
   final transports = <_FakeTransport>[];
+  bool muteDiscovery = false;
 
   @override
   final bool connectsEagerly;
@@ -175,11 +176,15 @@ class _FakeConnector implements McpConnector {
   Future<McpClient> connect(
     McpServer server, {
     required void Function(String line) onLog,
+    Future<void>? cancelSignal,
   }) {
-    final transport = _FakeTransport();
+    final transport = _FakeTransport()..isMute = muteDiscovery;
     transports.add(transport);
     onLog('launch #${transports.length}');
-    return connectOrClose(McpClient(transport: transport));
+    return connectOrClose(
+      McpClient(transport: transport),
+      cancelSignal: cancelSignal,
+    );
   }
 }
 
@@ -668,14 +673,54 @@ void main() {
       expect(connector.transports, hasLength(1));
     });
 
-    test('删除服务器会关闭它的连接，即使它是未启用时手动拉起的', () async {
+    test('取消隔离测试关闭临时传输，不关闭正在使用的正式连接', () async {
+      await manager.reconcile([config]);
+      await manager.listTools(config);
+      connector.muteDiscovery = true;
+      final cancel = Completer<void>();
+      final pending = manager.probe(
+        config,
+        isolated: true,
+        cancelSignal: cancel.future,
+      );
+      await pumpEventQueue();
+      expect(connector.transports.last.listRequests, 1);
+      cancel.complete();
+      await expectLater(pending, throwsA(isA<McpCancelledException>()));
+      expect(connector.transports.last.isClosed, isTrue);
+      expect(connector.transports.first.isClosed, isFalse);
+      expect((await manager.callTool(config, 'tool', {})).text, 'ok');
+    });
+
+    test('停用目标禁止重启，隔离验证后临时连接关闭', () async {
       await manager.reconcile([disabled]);
-      await manager.restartServer(disabled);
-
-      await manager.reconcile(const []);
-
+      await expectLater(
+        manager.restartServer(disabled),
+        throwsA(isA<McpTransportException>()),
+      );
+      final result = await manager.probe(disabled, isolated: true);
+      expect(result.tools, hasLength(1));
       expect(connector.transports.single.isClosed, isTrue);
       expect(manager.stateOf(config.id).status, McpServerStatus.stopped);
+      expect(manager.cachedTools(disabled), isNull);
+    });
+
+    test('草稿验证不影响同 ID 的正式连接，提交停用后旧路由立即失效', () async {
+      await manager.reconcile([config]);
+      await manager.listTools(config);
+      final draft = config.copyWith(command: 'another');
+      await manager.probe(draft, isolated: true);
+      expect(connector.transports.first.isClosed, isFalse);
+      expect(connector.transports.last.isClosed, isTrue);
+      expect(manager.cachedTools(config), hasLength(1));
+      manager.setDesiredServers([disabled]);
+      expect(manager.cachedTools(config), isNull);
+      await expectLater(
+        manager.callTool(config, 'tool', {}),
+        throwsA(isA<McpTransportException>()),
+      );
+      await manager.reconcile([disabled]);
+      expect(connector.transports.first.isClosed, isTrue);
     });
 
     test('启用中改了连接参数：旧连接关闭，下次使用按新配置连；只改名称不动', () async {

@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:drift/native.dart';
+import 'package:aetherlink_flutter/core/database/app_database.dart';
+import 'package:aetherlink_flutter/core/database/database_provider.dart';
 import 'package:aetherlink_flutter/app/di/app_settings_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/core/platform/device_info_api.dart';
@@ -74,9 +77,12 @@ void main() {
   setUp(() async {
     store = _Store();
     store.values[kMcpServersSettingKey] = jsonEncode([_settings, _server]);
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
     final container = ProviderContainer(
       retry: (_, _) => null,
       overrides: [
+        appDatabaseProvider.overrideWithValue(db),
         appSettingsStoreProvider.overrideWithValue(store),
         deviceInfoApiProvider.overrideWithValue(_MobileDevice()),
         mcpConnectionManagerProvider.overrideWithValue(

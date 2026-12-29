@@ -11,6 +11,7 @@ import 'package:aetherlink_flutter/app/di/agent_hooks_access.dart';
 import 'package:aetherlink_flutter/app/di/agent_project_skills_access.dart';
 import 'package:aetherlink_flutter/app/di/agent_subagent_access.dart';
 import 'package:aetherlink_flutter/app/di/dynamic_tool_catalog.dart';
+import 'package:aetherlink_flutter/app/di/mcp_binding_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_servers_access.dart';
 import 'package:aetherlink_flutter/app/di/model_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
@@ -63,6 +64,7 @@ import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/skill.dart';
 import 'package:aetherlink_flutter/shared/domain/terminal_output_buffer.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
@@ -134,27 +136,13 @@ class AgentRuntime {
     //（交接给用户后，下一轮还能回到那一页），共驾页也据此找回所属话题。
     String? taskId,
   }) async {
-    // 模式动态目录（免重启模式切换）：按模式懒装配并缓存，LLM
-    // 客户端每轮按任务当前模式解析，enter/exit_plan_mode 落库后
-    // 下一轮自动生效，无需重启运行。
-    final catalogsByMode = <AgentSessionMode, Future<DynamicToolCatalog>>{};
-    Future<DynamicToolCatalog> catalogForMode(AgentSessionMode m) =>
-        catalogsByMode.putIfAbsent(m, () async {
-          final c = _catalogFor(
-            profile.tools,
-            mode: m,
-            enableSubagents: enableSubagents,
-          );
-          await _addMcpServerTools(
-            _refOf(),
-            profile,
-            m,
-            c,
-            defer: enableSubagents,
-          );
-          return c;
-        });
-    final catalog = AgentRunCatalog(await catalogForMode(mode), catalogForMode);
+    final catalog = await createAgentRunCatalog(
+      _refOf,
+      profile,
+      mode: mode,
+      enableSubagents: enableSubagents,
+      taskId: taskId,
+    );
     final executor = _McpAgentToolExecutor(
       _refOf,
       catalog,
@@ -201,6 +189,69 @@ class AgentRuntime {
   }
 }
 
+Future<AgentRunCatalog> createAgentRunCatalog(
+  Ref Function() refOf,
+  AgentProfile profile, {
+  required AgentSessionMode mode,
+  bool enableSubagents = true,
+  String? taskId,
+}) async {
+  final task = enableSubagents && taskId != null
+      ? McpTaskContext(profile.id)
+      : null;
+  final catalogsByMode = <AgentSessionMode, DynamicToolCatalog>{};
+  Future<DynamicToolCatalog> catalogForMode(AgentSessionMode m) async {
+    final ref = refOf();
+    final latest = task == null
+        ? profile
+        : ref
+              .read(agentProfilesProvider)
+              .where((p) => p.id == task.profileId)
+              .firstOrNull;
+    final eligible = await _eligibleServers(ref, latest, m);
+    final previous = catalogsByMode[m];
+    final pool = ref.read(mcpConnectionManagerProvider);
+    if (previous != null &&
+        previous.mcpServers.length == eligible.length &&
+        eligible.indexed.every(
+          (entry) =>
+              previous.mcpServers[entry.$1] == entry.$2 &&
+              previous.mcpVersions[entry.$2.id] ==
+                  pool.catalogVersion(entry.$2.id),
+        )) {
+      return previous;
+    }
+    final c = _catalogFor(
+      profile.tools,
+      mode: m,
+      enableSubagents: enableSubagents,
+    );
+    if (eligible.isNotEmpty) {
+      await pool.discoverTools(eligible, deadline: kMcpDiscoveryDeadline);
+      final current = task == null
+          ? profile
+          : ref
+                .read(agentProfilesProvider)
+                .where((p) => p.id == task.profileId)
+                .firstOrNull;
+      final allowed = await _eligibleServers(ref, current, m);
+      _addMcpServerTools(
+        ref,
+        allowed.where(eligible.contains).toList(),
+        c,
+        defer: enableSubagents,
+      );
+    }
+    return catalogsByMode[m] = c;
+  }
+
+  return AgentRunCatalog(
+    await catalogForMode(mode),
+    catalogForMode,
+    task: task,
+  );
+}
+
 /// 上下文占用分解（工作台「上下文」tab，对标 CC /context）：按与
 /// 真实请求相同的构建路径重建系统提示 / 工具定义 / 消息重放，
 /// 估算各部分 token 占用。事件流变化时自动重算。
@@ -231,7 +282,15 @@ Future<AgentContextBreakdown> agentContextBreakdown(
       );
   final catalog = _catalogFor(profile.tools, mode: task.mode);
   try {
-    await _addMcpServerTools(ref, profile, task.mode, catalog);
+    if (profile.mcpServerIds.isNotEmpty) {
+      ref.watch(mcpServersProvider);
+      ref.watch(mcpCatalogChangesProvider);
+    }
+    _addMcpServerTools(
+      ref,
+      await _eligibleServers(ref, profile, task.mode),
+      catalog,
+    );
   } catch (_) {
     // MCP 服务不可用时分解仍可用（少算 MCP 工具定义）。
   }
@@ -414,8 +473,7 @@ DynamicToolCatalog _catalogFor(
 }
 
 /// 按原始事件流重建已激活的延迟组（技能绑定组 + 外部 MCP 组）。
-/// 技能库 / 服务器配置加载失败时对应侧 fail-open（视为全部激活）：
-/// 宁可多发几个定义，不能让已激活的工具在续跑时消失。
+/// 技能库读取失败时保留旧策略，外部 MCP 仅从当前有权访问的组恢复。
 Future<Set<String>> _activatedDeferredKeys(
   Ref ref,
   DynamicToolCatalog catalog,
@@ -434,61 +492,55 @@ Future<Set<String>> _activatedDeferredKeys(
       activated.addAll(skillKeys);
     }
   }
-  final mcpKeys = catalog.deferred.keys
-      .where((k) => k.startsWith(kMcpDeferredKeyPrefix))
-      .toSet();
-  if (mcpKeys.isNotEmpty) {
-    try {
-      final servers = await ref.read(mcpServersProvider.future);
-      activated.addAll(activatedMcpServerKeysFromEvents(events, servers));
-    } catch (_) {
-      activated.addAll(mcpKeys);
-    }
+  if (catalog.mcpServers.isNotEmpty) {
+    activated.addAll(
+      activatedMcpServerKeysFromEvents(
+        events,
+        catalog.mcpServers,
+      ).where((key) => catalog.deferred[key]?.isNotEmpty == true),
+    );
   }
   return activated;
 }
 
-/// 档案勾选的外部 MCP 服务器（远程 / stdio）：在线发现工具并并入目录。
-/// Ask/Plan 只读模式不注入（外部工具无法静态判定副作用，整组不暴露，
-/// 与终端组同策略）；server 连不上静默跳过不阻塞任务；工具名与
-/// 内置工具冲突时内置优先（first-wins）。
-///
-/// [defer] 时（顶层任务）定义进按服务器分组的延迟组（`mcp:<id>`），
-/// 常驻侧只加一个 load_mcp_tools 发现入口；装载成功后下一轮注入该
-/// 服务器全部定义。子代理上下文短、保持常驻（与浏览器组同策略）。
-/// routes 两种情况下都全量（执行 / 审批 / 重放不受激活状态影响）。
-Future<void> _addMcpServerTools(
+Future<List<McpServer>> _eligibleServers(
   Ref ref,
-  AgentProfile profile,
+  AgentProfile? profile,
   AgentSessionMode mode,
+) async {
+  if (profile == null ||
+      profile.mcpServerIds.isEmpty ||
+      mode == AgentSessionMode.ask ||
+      mode == AgentSessionMode.plan) {
+    return const [];
+  }
+  try {
+    return [
+      for (final s in await ref.read(mcpServersProvider.future))
+        if (s.isActive && s.isExternal && profile.mcpServerIds.contains(s.id))
+          s,
+    ];
+  } on Object {
+    return const [];
+  }
+}
+
+void _addMcpServerTools(
+  Ref ref,
+  List<McpServer> eligible,
   DynamicToolCatalog catalog, {
   bool defer = true,
-}) async {
-  if (profile.mcpServerIds.isEmpty) return;
-  if (mode == AgentSessionMode.ask || mode == AgentSessionMode.plan) return;
-  List<McpServer> servers;
-  try {
-    servers = await ref.read(mcpServersProvider.future);
-  } catch (_) {
-    return;
+}) {
+  if (eligible.isEmpty) return;
+  final pool = ref.read(mcpConnectionManagerProvider);
+  if (defer) {
+    catalog.resident.add(kLoadMcpToolsToolDefinition);
+    catalog.routes[kLoadMcpToolsToolName] = const McpToolsLoadToolRoute();
   }
-  var hasDeferredGroup = false;
-  final eligible = [
-    for (final server in servers)
-      if (server.isActive &&
-          server.isExternal &&
-          profile.mcpServerIds.contains(server.id))
-        server,
-  ];
-  // 并行发现；目录每次运行只装配一次，所以不设时限（冷启动慢的服务器
-  // 等它起来，而不是整次运行都没有它的工具）。
-  final discoveredByServer = await ref
-      .read(mcpConnectionManagerProvider)
-      .discoverTools(eligible);
   for (final server in eligible) {
-    // 连不上 / 进程拉不起：本次运行跳过该 server。
-    final discovered = discoveredByServer[server.id];
-    if (discovered == null) continue;
+    catalog.mcpServers.add(server);
+    catalog.mcpVersions[server.id] = pool.catalogVersion(server.id);
+    final discovered = pool.cachedTools(server) ?? const [];
     final defs = <McpToolDefinition>[];
     for (final tool in discovered) {
       final exposed = tool.definition.name;
@@ -496,20 +548,13 @@ Future<void> _addMcpServerTools(
       defs.add(tool.definition);
       catalog.routes[exposed] = externalToolRoute(server, tool.toolName);
     }
-    if (defs.isEmpty) continue;
     if (defer) {
       final key = mcpDeferredKey(server.id);
       catalog.deferred[key] = defs;
       catalog.deferredMcpLabels[key] = server.name;
-      hasDeferredGroup = true;
     } else {
       catalog.resident.addAll(defs);
     }
-  }
-  if (hasDeferredGroup &&
-      !catalog.resident.any((d) => d.name == kLoadMcpToolsToolName)) {
-    catalog.resident.add(kLoadMcpToolsToolDefinition);
-    catalog.routes[kLoadMcpToolsToolName] = const McpToolsLoadToolRoute();
   }
 }
 
@@ -605,15 +650,24 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
 
     // 模式动态目录：每轮按任务当前模式解析，模式切换落库后下一轮
     // 自动用新目录（工具定义 + 执行/审批路由同步更新）。
+    final previous = _catalog.current;
     final catalog = await _catalog.syncToMode(context.task.mode);
     // 渐进披露：扫原始事件流里成功的 read_skill / load_mcp_tools 调用
     // 确定已激活延迟组，本轮 tools = 常驻 + 已激活组。无状态重算天然
     // 覆盖续跑/重启恢复，与 agentContextBreakdown 同源。
-    final definitions = catalog.definitionsFor(
-      await _activatedDeferredKeys(ref, catalog, context.events),
+    final activated = await _activatedDeferredKeys(
+      ref,
+      catalog,
+      context.events,
     );
-
-    if (_envContextCache == null || _envCacheMode != context.task.mode) {
+    _catalog.task?.loadedServerIds = {
+      for (final server in catalog.mcpServers)
+        if (activated.contains(mcpDeferredKey(server.id))) server.id,
+    };
+    final definitions = catalog.definitionsFor(activated);
+    if (!identical(previous, catalog) ||
+        _envContextCache == null ||
+        _envCacheMode != context.task.mode) {
       _envContextCache = await _environmentContext(ref, context.task);
       _envCacheMode = context.task.mode;
     }
@@ -901,11 +955,11 @@ class _GatewayAgentLlmClient implements AgentLlmClient {
         .toList();
     if (entries.isEmpty) return const [];
     return [
-      '外部 MCP 服务器（工具定义未装载：需要时先调 load_mcp_tools 装载，'
+      '外部 MCP 服务器（未装载的组先调用 load_mcp_tools，优先传服务器 ID，'
           '下一轮起可直接调用；重复装载无副作用）：',
       for (final e in entries)
-        '- ${_catalog.current.deferredMcpLabels[e.key] ?? e.key}：'
-            '${[for (final d in e.value) d.name].join('、')}',
+        '- ${_catalog.current.deferredMcpLabels[e.key] ?? e.key} [${e.key.substring(kMcpDeferredKeyPrefix.length)}]：'
+            '${e.value.isEmpty ? '暂无工具，可用 manage_mcp status 查询' : [for (final d in e.value) d.name].join('、')}',
     ];
   }
 
@@ -1358,6 +1412,7 @@ class _McpAgentToolExecutor extends AgentToolExecutor {
     _executor = ChatToolExecutor(
       refOf,
       assistantId: () => '',
+      mcpTask: _catalog.task,
       // 每次 forProfile 组装一个执行器 ≈ 一次智能体运行；用实例级会话键
       // 隔离 file-editor 的读取去重 / 陈旧检测状态。
       sessionId: () => fileReads.session,
@@ -1786,6 +1841,7 @@ class _PolicyApprovalGate implements ApprovalGate {
         _refOf(),
         route!,
         _decodeArgs(call.argsJson),
+        task: _catalog.task,
       );
       if (check.error case final error?) {
         return ApprovalFailure(

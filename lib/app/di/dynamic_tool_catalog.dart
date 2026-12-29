@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:aetherlink_flutter/app/di/mcp_binding_access.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_task.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
@@ -48,6 +49,8 @@ class DynamicToolCatalog {
   /// 外部 MCP 延迟组的展示名：`mcp:<serverId>` → 服务器名称（系统提示
   /// 「外部 MCP 服务器」清单用）。
   final Map<String, String> deferredMcpLabels;
+  final List<McpServer> mcpServers = [];
+  final Map<String, int> mcpVersions = {};
 
   /// 本轮发送给模型的定义：常驻 + 已激活延迟组（技能 id 或 mcp: key）。
   List<McpToolDefinition> definitionsFor(Set<String> activatedSkillIds) => [
@@ -67,7 +70,8 @@ class DynamicToolCatalog {
 /// 阶段读到与模型可见定义一致的路由。目录按模式缓存（含外部 MCP
 /// 发现），只在首次进入某模式时有装配成本。
 class AgentRunCatalog {
-  AgentRunCatalog(this._current, this._forMode);
+  AgentRunCatalog(this._current, this._forMode, {this.task});
+  final McpTaskContext? task;
 
   DynamicToolCatalog _current;
   final Future<DynamicToolCatalog> Function(AgentSessionMode mode) _forMode;
@@ -122,10 +126,23 @@ Set<String> activatedMcpServerKeysFromEvents(
     if (event is! ToolCallEvent) continue;
     if (event.toolName != kLoadMcpToolsToolName) continue;
     if (event.state != AgentToolCallState.success) continue;
+    final detail = event.resultDetail;
+    if (detail != null && detail.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(detail);
+        final id = decoded is Map ? decoded['serverId'] : null;
+        if (id is String && servers.any((s) => s.id == id && s.isActive)) {
+          activated.add(mcpDeferredKey(id));
+        }
+      } on FormatException {
+        // 新记录不能按名称回退到另一台同名服务器。
+      }
+      continue;
+    }
     final requested = _requestedServerName(event);
     if (requested == null) continue;
     final server = matchMcpServerByName(servers, requested);
-    if (server == null) continue;
+    if (server == null || !server.isActive) continue;
     activated.add(mcpDeferredKey(server.id));
   }
   return activated;

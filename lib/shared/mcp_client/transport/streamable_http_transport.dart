@@ -22,6 +22,7 @@ class StreamableHttpTransport implements McpTransport {
        _url = url,
        _headers = headers;
 
+  final _cancel = CancelToken();
   final Dio _dio;
   final Uri _url;
   final Map<String, String>? _headers;
@@ -47,6 +48,7 @@ class StreamableHttpTransport implements McpTransport {
       response = await _dio.postUri<ResponseBody>(
         _url,
         data: jsonEncode(message),
+        cancelToken: _cancel,
         options: Options(
           responseType: ResponseType.stream,
           validateStatus: (_) => true,
@@ -105,6 +107,7 @@ class StreamableHttpTransport implements McpTransport {
 
   @override
   Future<void> close() async {
+    _cancel.cancel('closed');
     await _controller.close();
   }
 

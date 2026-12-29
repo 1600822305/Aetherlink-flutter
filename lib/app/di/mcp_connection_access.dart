@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show StreamProvider;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'package:aetherlink_flutter/app/di/mcp_workspace_process_launcher.dart';
@@ -12,6 +13,10 @@ import 'package:aetherlink_flutter/shared/mcp_client/process/local_process_launc
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
 
 part 'mcp_connection_access.g.dart';
+
+final mcpCatalogChangesProvider = StreamProvider.autoDispose<String>(
+  (ref) => ref.watch(mcpConnectionManagerProvider).catalogChanges,
+);
 
 /// The live connection pool for every external MCP server (HTTP + stdio),
 /// shared by the whole app: the chat / agent tool-call loops dispatch through

@@ -9,7 +9,7 @@ import 'package:aetherlink_flutter/shared/mcp_client/transport/stdio_transport.d
 /// Connects to stdio servers: asks the [launchers] in order for one able to
 /// start the server's process（工作区后端 / 桌面端本机），then speaks
 /// JSON-RPC over its stdio.
-class StdioMcpConnector implements McpConnector {
+class StdioMcpConnector implements CancellableMcpConnector {
   const StdioMcpConnector({required List<McpProcessLauncher> launchers})
     : _launchers = launchers;
 
@@ -21,11 +21,11 @@ class StdioMcpConnector implements McpConnector {
   @override
   bool get connectsEagerly => true;
 
-
   @override
   Future<McpClient> connect(
     McpServer server, {
     required void Function(String line) onLog,
+    Future<void>? cancelSignal,
   }) async {
     final command = server.command?.trim();
     if (command == null || command.isEmpty) {
@@ -41,6 +41,7 @@ class StdioMcpConnector implements McpConnector {
         transport: StdioMcpTransport(process, onLog: onLog),
         requestTimeout: server.requestTimeout,
       ),
+      cancelSignal: cancelSignal,
     );
   }
 }

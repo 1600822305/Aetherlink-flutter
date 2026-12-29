@@ -1,11 +1,3 @@
-// 智能体 MCP 页（设计初稿 §决策 30）：顶栏三点菜单 →「MCP」。
-// 管理当前智能体档案接入的外部 MCP 服务器（远程 SSE/HTTP + 移动端
-// stdio），底层复用 settings 的 MCP 服务器库（经 app/di/mcp_servers_access
-// seam）。开关与真实服务器状态联动：开 = 启用服务器（isActive）+ 接入
-// 档案 mcpServerIds；关 = 移出档案 + 停用服务器（同步关掉 stdio 进程 /
-// 远程连接，与设置 → MCP 服务器列表双向一致）。stdio 行实时显示运行状态。
-// UI 风格对齐技能页（agent_skills_page.dart）：列表行 + 开关 + 说明行。
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -18,6 +10,8 @@ import 'package:aetherlink_flutter/features/agent/application/agent_providers.da
 import 'package:aetherlink_flutter/features/settings/presentation/widgets/model_settings_widgets.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
+import 'package:aetherlink_flutter/shared/widgets/app_toast.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 
 Future<void> showAgentMcpPage(BuildContext context) {
@@ -49,9 +43,7 @@ class AgentMcpPage extends ConsumerWidget {
         if (s.isExternal) s,
     ];
     final selected = profile?.mcpServerIds ?? const <String>{};
-    final connected = external
-        .where((s) => s.isActive && selected.contains(s.id))
-        .length;
+    final connected = external.where((s) => selected.contains(s.id)).length;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
 
     return Scaffold(
@@ -90,8 +82,7 @@ class AgentMcpPage extends ConsumerWidget {
                     children: [
                       Expanded(
                         child: Text(
-                          '接入后「${profile.emoji} ${profile.name}」可调用该服务器的工具'
-                          '（仅 Code/Auto 模式；Code 逐次审批）',
+                          '仅修改「${profile.emoji} ${profile.name}」的接入范围。全局启停请到右上角设置，启用后可在 Code / Auto 模式使用。',
                           style: theme.textTheme.bodySmall?.copyWith(
                             fontSize: 11,
                             color: cs.onSurfaceVariant,
@@ -137,7 +128,8 @@ class AgentMcpPage extends ConsumerWidget {
                                 ref,
                                 theme,
                                 server: s,
-                                enabled: s.isActive && selected.contains(s.id),
+                                profileId: profileId,
+                                enabled: selected.contains(s.id),
                               ),
                           ],
                         ),
@@ -147,39 +139,12 @@ class AgentMcpPage extends ConsumerWidget {
     );
   }
 
-  /// 开 = 启用服务器 + 接入当前档案；关 = 移出档案 + 停用服务器
-  /// （toggleActive 内部同步关掉 stdio 进程 / 远程连接），与设置 →
-  /// MCP 服务器列表双向联动。
-  Future<void> _toggle(
-    WidgetRef ref,
-    McpServer server, {
-    required bool enabled,
-  }) async {
-    final profileId = ref.read(selectedAgentProfileIdProvider);
-    final profile = ref
-        .read(agentProfilesProvider)
-        .where((p) => p.id == profileId)
-        .firstOrNull;
-    if (profile == null) return;
-    final servers = ref.read(mcpServersProvider.notifier);
-    final manager = ref.read(mcpConnectionManagerProvider);
-    final ids = {...profile.mcpServerIds};
-    enabled ? ids.add(server.id) : ids.remove(server.id);
-    await ref
-        .read(agentProfilesProvider.notifier)
-        .upsert(profile.copyWith(mcpServerIds: ids));
-    if (server.isActive != enabled) {
-      await servers.toggleActive(server.id, isActive: enabled);
-    } else if (enabled) {
-      await manager.ensureStarted(server.id);
-    }
-  }
-
   Widget _row(
     BuildContext context,
     WidgetRef ref,
     ThemeData theme, {
     required McpServer server,
+    required String profileId,
     required bool enabled,
   }) {
     final cs = theme.colorScheme;
@@ -233,7 +198,8 @@ class AgentMcpPage extends ConsumerWidget {
                               cs.onSurfaceVariant,
                             ),
                           };
-                          final canStart = enabled && st.canStart;
+                          final canStart =
+                              server.isActive && enabled && st.canStart;
                           final detail = st.error ?? server.command ?? '';
                           return InkWell(
                             onTap: canStart
@@ -255,7 +221,7 @@ class AgentMcpPage extends ConsumerWidget {
                       Text(
                         '${server.type.name}'
                         '${server.isActive ? '' : ' · 已停用'}'
-                        ' · ${server.baseUrl ?? ''}',
+                        ' · ${redactMcpUrl(server.baseUrl ?? '')}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
@@ -268,7 +234,20 @@ class AgentMcpPage extends ConsumerWidget {
               ),
               CustomSwitch(
                 value: enabled,
-                onChanged: (v) => _toggle(ref, server, enabled: v),
+                onChanged: (v) async {
+                  try {
+                    await ref
+                        .read(mcpServersProvider.notifier)
+                        .setAttached(server, profileId, attach: v);
+                    if (v && !server.isActive && context.mounted) {
+                      AppToast.info(context, '已接入，服务器仍处于全局停用状态');
+                    }
+                  } on Object {
+                    if (context.mounted) {
+                      AppToast.info(context, '接入状态保存失败，请刷新后重试');
+                    }
+                  }
+                },
               ),
             ],
           ),

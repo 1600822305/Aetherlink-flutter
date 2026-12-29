@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import 'package:aetherlink_flutter/app/di/mcp_binding_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_servers_access.dart';
 import 'package:aetherlink_flutter/app/di/media_generation_access.dart';
 import 'package:aetherlink_flutter/app/di/media_model_access.dart';
@@ -46,11 +47,13 @@ class ChatToolExecutor {
   const ChatToolExecutor(
     this._refOf, {
     required String Function() assistantId,
+    this.mcpTask,
     String Function()? sessionId,
   }) : _assistantId = assistantId,
        _sessionId = sessionId;
 
   final Ref Function() _refOf;
+  final McpTaskContext? mcpTask;
   final String Function() _assistantId;
 
   /// 会话键（聊天话题 / 智能体任务 ID），用于 file-editor 的读取去重与
@@ -85,6 +88,9 @@ class ChatToolExecutor {
           route.toolName,
           args,
           mcpApprovalSnapshot: mcpApprovalSnapshot,
+          mcpTask: mcpTask,
+          cancelSignal: cancelSignal,
+          isCanceled: isCanceled,
         );
       case FileEditorToolRoute():
         return await runFileEditorTool(
@@ -106,6 +112,12 @@ class ChatToolExecutor {
             McpToolResult('工具 $exposedName 无法在本地执行', isError: true);
       case RemoteToolRoute(:final server) || StdioToolRoute(:final server):
         try {
+          if (!await _canUse(server, toolName: route.toolName)) {
+            return const McpToolResult(
+              'MCP 路由已失效，请重新检查接入状态和工具清单',
+              isError: true,
+            );
+          }
           return await _ref
               .read(mcpConnectionManagerProvider)
               .callTool(
@@ -128,7 +140,12 @@ class ChatToolExecutor {
       case McpToolsLoadToolRoute():
         return _runLoadMcpTools(args);
       case BridgeToolRoute():
-        return _runBridgeTool(args, mcpApprovalSnapshot);
+        return _runBridgeTool(
+          args,
+          mcpApprovalSnapshot,
+          cancelSignal,
+          isCanceled,
+        );
       case WebSearchToolRoute():
         return _runWebSearch(args);
       case MemorySearchToolRoute():
@@ -154,11 +171,38 @@ class ChatToolExecutor {
     }
   }
 
+  Future<bool> _canUse(McpServer server, {String? toolName}) async {
+    if (!server.isActive ||
+        !server.isExternal ||
+        (toolName != null &&
+            (server.disabledTools?.contains(toolName) ?? false))) {
+      return false;
+    }
+    final task = mcpTask;
+    if (task == null) return true;
+    final profile = await McpBindings(_ref).profile(task.profileId);
+    if (profile == null || !profile.mcpServerIds.contains(server.id)) {
+      return false;
+    }
+    if (!(await _ref.read(mcpServersProvider.future)).contains(server)) {
+      return false;
+    }
+    if (toolName == null) return true;
+    return task.loadedServerIds.contains(server.id) &&
+        (_ref
+                .read(mcpConnectionManagerProvider)
+                .cachedTools(server)
+                ?.any((t) => t.toolName == toolName) ??
+            false);
+  }
+
   /// Executes one `load_mcp_tools` call: locates the external MCP server and
   /// lists its tools as confirmation. 成功事件即激活记录（agent 侧扫描
   /// 事件流后下一轮注入该服务器的完整定义）；失败返回 error 结果不激活。
   Future<McpToolResult> _runLoadMcpTools(Map<String, Object?> args) async {
-    final raw = (args['server'] as String?)?.trim() ?? '';
+    final raw = args['server'] is String
+        ? (args['server'] as String).trim()
+        : '';
     if (raw.isEmpty) {
       return const McpToolResult(
         'load_mcp_tools 需要 server 参数（服务器名称或 id）',
@@ -166,38 +210,45 @@ class ChatToolExecutor {
       );
     }
     final servers = await _ref.read(mcpServersProvider.future);
-    final server = matchMcpServerByName(servers, raw);
+    final task = mcpTask;
+    final profile = task == null
+        ? null
+        : await McpBindings(_ref).profile(task.profileId);
+    final server = matchMcpServerByName([
+      for (final s in servers)
+        if (s.isExternal &&
+            s.isActive &&
+            (task == null || (profile?.mcpServerIds.contains(s.id) ?? false)))
+          s,
+    ], raw);
     if (server == null) {
       return McpToolResult(
         '未找到服务器 "$raw"（可装载清单见系统提示「外部 MCP 服务器」）',
         isError: true,
       );
     }
-    if (!server.isActive) {
-      return McpToolResult('服务器「${server.name}」未启用', isError: true);
-    }
     try {
-      if (!server.isExternal) {
-        return McpToolResult(
-          '服务器「${server.name}」不是外部 MCP 服务器，无需装载',
-          isError: true,
-        );
-      }
       final discovered = await _ref
           .read(mcpConnectionManagerProvider)
           .listTools(server);
-      final lines = [
-        for (final t in discovered)
-          '- ${t.definition.name}'
-              '${t.definition.description.isEmpty ? '' : '：${t.definition.description.split('\n').first}'}',
-      ];
+      if (!await _canUse(server)) {
+        return const McpToolResult('服务器接入或配置已变化，请重新装载', isError: true);
+      }
+      if (discovered.isEmpty) {
+        return const McpToolResult('没有可用工具，请检查工具禁用状态', isError: true);
+      }
       return McpToolResult(
-        '已装载服务器「${server.name}」的 ${discovered.length} 个工具，'
-        '定义自下一轮起可直接调用（重复装载无副作用）：\n${lines.join('\n')}',
+        jsonEncode({
+          'serverId': server.id,
+          'name': server.name,
+          'toolCount': discovered.length,
+          'tools': [for (final t in discovered.take(40)) t.definition.name],
+          'hint': '已装载，下一轮起可直接调用',
+        }),
       );
-    } on Object catch (error) {
+    } on Object {
       return McpToolResult(
-        '装载服务器「${server.name}」失败: ${_errorMessage(error)}',
+        '装载服务器「${server.name}」失败，请用 manage_mcp status 检查状态',
         isError: true,
       );
     }
@@ -210,6 +261,8 @@ class ChatToolExecutor {
   Future<McpToolResult> _runBridgeTool(
     Map<String, Object?> args,
     McpApprovalSnapshot? snapshot,
+    Future<void>? cancelSignal,
+    bool Function()? isCanceled,
   ) async {
     final target = parseMcpBridgeArgs(args);
     if (target == null) {
@@ -228,6 +281,8 @@ class ChatToolExecutor {
             target.toolName,
             target.arguments,
             snapshot,
+            cancelSignal,
+            isCanceled,
           );
         default:
           return McpToolResult(
@@ -295,6 +350,9 @@ class ChatToolExecutor {
       );
     }
     try {
+      if (server.isExternal && !await _canUse(server)) {
+        return const McpToolResult('该服务器未接入当前任务', isError: true);
+      }
       final tools = await _bridgeServerTools(server);
       if (tools.isEmpty) {
         return McpToolResult('服务器 "${server.name}" 没有提供任何工具。');
@@ -329,6 +387,8 @@ class ChatToolExecutor {
     String? toolName,
     Map<String, Object?> toolArgs,
     McpApprovalSnapshot? snapshot,
+    Future<void>? cancelSignal,
+    bool Function()? isCanceled,
   ) async {
     if (serverName == null || serverName.isEmpty) {
       return const McpToolResult('call 需要提供 server 参数（服务器名称）', isError: true);
@@ -379,6 +439,9 @@ class ChatToolExecutor {
         toolName,
         toolArgs,
         mcpApprovalSnapshot: snapshot,
+        mcpTask: mcpTask,
+        cancelSignal: cancelSignal,
+        isCanceled: isCanceled,
       );
     }
     if (kLocallyRunnableBuiltins.contains(server.name)) {
@@ -397,9 +460,12 @@ class ChatToolExecutor {
         isError: true,
       );
     }
+    if (!await _canUse(server, toolName: toolName)) {
+      return const McpToolResult('该服务器未接入当前任务或工具未装载', isError: true);
+    }
     return _ref
         .read(mcpConnectionManagerProvider)
-        .callTool(server, toolName, toolArgs);
+        .callTool(server, toolName, toolArgs, cancelSignal: cancelSignal);
   }
 
   /// The tools a server exposes for the bridge: built-ins use the static

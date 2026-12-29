@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:aetherlink_flutter/app/di/mcp_binding_access.dart';
 import 'package:aetherlink_flutter/features/chat/application/tools/tool_routes.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
@@ -72,11 +73,12 @@ Map<String, Object?>? mcpManagementArgs(
 Future<McpApprovalCheck> prepareMcpApproval(
   Ref ref,
   ToolRoute route,
-  Map<String, Object?> args,
-) async {
+  Map<String, Object?> args, {
+  McpTaskContext? task,
+}) async {
   final inner = mcpManagementArgs(route, args);
   if (inner == null) return (snapshot: null, error: null);
-  return captureMcpApprovalSnapshot(ref, inner);
+  return captureMcpApprovalSnapshot(ref, inner, task: task);
 }
 
 String approvalGraceKey(

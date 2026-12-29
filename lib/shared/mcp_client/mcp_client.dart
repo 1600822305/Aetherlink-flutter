@@ -51,6 +51,7 @@ class McpClient {
   Future<void> connect() async {
     if (_initialized) return;
     await _transport.start();
+    if (isClosed) throw const McpCancelledException();
     _subscription = _transport.messages.listen(
       _onMessage,
       onError: _onStreamError,
@@ -88,25 +89,26 @@ class McpClient {
         cursor == null ? null : {'cursor': cursor},
       );
       final tools = result['tools'];
-      if (tools is List) {
-        for (final raw in tools) {
-          if (raw is! Map) continue;
-          final name = raw['name'];
-          if (name is! String || name.isEmpty) continue;
-          final schema = raw['inputSchema'];
-          out.add(
-            McpDiscoveredTool(
-              toolName: name,
-              definition: McpToolDefinition(
-                name: buildFunctionCallToolName(serverName, name),
-                description: (raw['description'] as String?) ?? '',
-                inputSchema: schema is Map
-                    ? schema.map((k, v) => MapEntry('$k', v))
-                    : const <String, Object?>{},
-              ),
+      if (tools is! List) {
+        throw const McpRpcException('tools/list 缺少有效的工具数组');
+      }
+      for (final raw in tools) {
+        if (raw is! Map) continue;
+        final name = raw['name'];
+        if (name is! String || name.isEmpty) continue;
+        final schema = raw['inputSchema'];
+        out.add(
+          McpDiscoveredTool(
+            toolName: name,
+            definition: McpToolDefinition(
+              name: buildFunctionCallToolName(serverName, name),
+              description: (raw['description'] as String?) ?? '',
+              inputSchema: schema is Map
+                  ? schema.map((k, v) => MapEntry('$k', v))
+                  : const <String, Object?>{},
             ),
-          );
-        }
+          ),
+        );
       }
       final next = result['nextCursor'];
       if (next is! String || next.isEmpty) break;
@@ -179,9 +181,7 @@ class McpClient {
     final completer = Completer<Map<String, Object?>>();
     _pending[id] = completer;
     if (cancelSignal != null) {
-      unawaited(
-        cancelSignal.then((_) => _cancel(id), onError: (Object _) {}),
-      );
+      unawaited(cancelSignal.then((_) => _cancel(id), onError: (Object _) {}));
     }
 
     final envelope = <String, Object?>{

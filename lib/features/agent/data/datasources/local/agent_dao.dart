@@ -21,6 +21,13 @@ class AgentDao extends DatabaseAccessor<AppDatabase> with _$AgentDaoMixin {
     return rows.map((row) => row.data).toList();
   }
 
+  Future<AgentProfile?> getProfile(String id) async {
+    final row = await (select(
+      agentProfileRows,
+    )..where((t) => t.id.equals(id))).getSingleOrNull();
+    return row?.data;
+  }
+
   Future<void> upsertProfile(AgentProfile profile) {
     return into(agentProfileRows).insertOnConflictUpdate(
       AgentProfileRowsCompanion.insert(id: profile.id, data: profile),
