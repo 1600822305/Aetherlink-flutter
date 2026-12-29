@@ -33,6 +33,9 @@ class SettingsToolMeta {
 /// Domain → tools mapping for the settings assistant.
 const String kSettingsDomainProviders = 'providers';
 
+/// 内置设置助手服务器名（Bridge 内层路由与审批判定要识别它）。
+const String kSettingsServerName = '@aether/settings';
+
 /// All settings tool metadata, grouped by domain.
 const Map<String, List<SettingsToolMeta>> kSettingsToolMeta = {
   kSettingsDomainProviders: [

@@ -74,6 +74,7 @@ import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/read/file_read_d
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/workspace_context.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/knowledge/knowledge_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/mcp_bridge_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/pptx/pptx_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/skill_manage_tool.dart';
@@ -1871,18 +1872,33 @@ class _PolicyApprovalGate implements ApprovalGate {
         break;
     }
 
-    if (!toolNeedsConfirmation(
-      route,
-      call.name,
-      args,
-      workspaces: workspaces,
-    )) {
+    final bridgeTarget = route is BridgeToolRoute
+        ? parseMcpBridgeArgs(args)
+        : null;
+    final isExternalRoute = route is RemoteToolRoute || route is StdioToolRoute;
+    // 外部 MCP 工具与 Bridge 内层调用必须进入规则引擎：显式拒绝优先，不能
+    // 被通用只读判断提前放行（管理工具重构方案 §6.1）。
+    if (!isExternalRoute &&
+        !(bridgeTarget?.isCall ?? false) &&
+        !toolNeedsConfirmation(
+          route,
+          call.name,
+          args,
+          workspaces: workspaces,
+        )) {
       return ApprovalRequirement.allow;
     }
 
+    final target = await _approvalTarget(
+      ref,
+      route,
+      call.name,
+      args,
+      bridgeTarget,
+    );
     final decision = evaluatePermissionRequest(
-      permissionOfToolRoute(route, call.name),
-      patternsOfToolCall(route, call.name, args),
+      target.permission,
+      target.patterns,
       await _ruleLayers(ref, task, workspaces),
     );
     if (decision.action == PermissionAction.deny) {
@@ -1894,10 +1910,9 @@ class _PolicyApprovalGate implements ApprovalGate {
         terminalCommandIsHighRisk(call.name, args)) {
       return ApprovalRequirement.needsUser;
     }
-    // 外部 MCP 工具（远程 / stdio）：外部代码无法静态判定副作用，
-    // auto 模式免审直通；其余模式靠规则（含会话临时层）放行。
-    if ((route is RemoteToolRoute || route is StdioToolRoute) &&
-        task.mode == AgentSessionMode.auto) {
+    // 外部 MCP 工具（远程 / stdio / Bridge 内层外部目标）：外部代码无法静态
+    // 判定副作用，auto 模式免审直通；其余模式靠规则（含会话临时层）放行。
+    if (target.isExternal && task.mode == AgentSessionMode.auto) {
       return ApprovalRequirement.allow;
     }
     // auto 模式：终端命令除高危外免审直通；文件编辑限任务绑定
@@ -1910,6 +1925,59 @@ class _PolicyApprovalGate implements ApprovalGate {
       return ApprovalRequirement.allow;
     }
     return ApprovalRequirement.needsUser;
+  }
+
+  /// 审批判定的真实目标：Bridge 内层调用按内层服务器 + 工具判定，外部工具
+  /// 用 `mcp:<server>/<tool>` 权限域，会话授权也据此落规则。
+  Future<({String permission, List<String> patterns, bool isExternal})>
+  _approvalTarget(
+    Ref ref,
+    ToolRoute route,
+    String toolName,
+    Map<String, Object?> args,
+    McpBridgeTarget? bridge,
+  ) async {
+    if (bridge != null && bridge.isCall) {
+      final inner = builtinToolRouteOf(
+        bridge.serverName,
+        bridge.toolName ?? '',
+      );
+      if (inner != null) {
+        return (
+          permission: permissionOfToolRoute(inner, inner.toolName),
+          patterns: patternsOfToolCall(inner, inner.toolName, bridge.arguments),
+          isExternal: false,
+        );
+      }
+      final server = await _bridgeServer(ref, bridge.serverName);
+      if (server != null && server.isExternal) {
+        return (
+          permission: 'mcp:${server.name}/${bridge.toolName}',
+          patterns: const <String>['*'],
+          isExternal: true,
+        );
+      }
+      return (
+        permission: permissionOfToolRoute(route, toolName),
+        patterns: patternsOfToolCall(route, toolName, args),
+        isExternal: true,
+      );
+    }
+    return (
+      permission: permissionOfToolRoute(route, toolName),
+      patterns: patternsOfToolCall(route, toolName, args),
+      isExternal: route is RemoteToolRoute || route is StdioToolRoute,
+    );
+  }
+
+  Future<McpServer?> _bridgeServer(Ref ref, String? name) async {
+    if (name == null || name.isEmpty) return null;
+    try {
+      final servers = await ref.read(mcpServersProvider.future);
+      return servers.where((s) => s.name == name).firstOrNull;
+    } on Object {
+      return null;
+    }
   }
 
   /// 规则层低→高：旧工具授权白名单（换算为整工具 allow，保留存量
@@ -1981,12 +2049,19 @@ class _PolicyApprovalGate implements ApprovalGate {
     final command = route is TerminalToolRoute
         ? terminalCommandText(call.name, args)
         : null;
+    final target = route == null
+        ? null
+        : await _approvalTarget(
+            _refOf(),
+            route,
+            call.name,
+            args,
+            route is BridgeToolRoute ? parseMcpBridgeArgs(args) : null,
+          );
     final future = registry.request(
       task.id,
       call,
-      permission: route == null
-          ? call.name
-          : permissionOfToolRoute(route, call.name),
+      permission: target?.permission ?? call.name,
       alwaysPatterns: command == null
           ? const []
           : terminalAlwaysPatterns(command),
@@ -2026,7 +2101,9 @@ class _PolicyApprovalGate implements ApprovalGate {
             .read(agentPermissionRulesProvider.notifier)
             .add(
               PermissionRule(
-                permission: permissionOfToolRoute(route, call.name),
+                permission:
+                    target?.permission ??
+                    permissionOfToolRoute(route, call.name),
                 action: PermissionAction.allow,
                 layer: PermissionRuleLayer.userGlobal,
               ),

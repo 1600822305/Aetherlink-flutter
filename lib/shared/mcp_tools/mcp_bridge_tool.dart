@@ -8,6 +8,42 @@ const String kMcpBridgeToolName = 'mcp_bridge';
 /// so dispatch routes it in-process. Matches the web `'__bridge__'`.
 const String kBridgeVirtualServer = '__bridge__';
 
+/// `mcp_bridge` 的内层目标。审批判定与执行前检查都要按真实目标（服务器 +
+/// 工具 + 参数）进行，不能只看外层工具名（管理工具重构方案 §6.1）。
+class McpBridgeTarget {
+  const McpBridgeTarget({
+    required this.action,
+    this.serverName,
+    this.toolName,
+    this.arguments = const <String, Object?>{},
+  });
+
+  final String action;
+  final String? serverName;
+  final String? toolName;
+  final Map<String, Object?> arguments;
+
+  bool get isCall => action == 'call';
+
+  /// 只读操作：列服务器 / 列工具，不改配置也不执行外部副作用。
+  bool get isReadOnly => action == 'list_servers' || action == 'list_tools';
+}
+
+/// 解析 `mcp_bridge` 参数；action 缺失或非法时返回 null。
+McpBridgeTarget? parseMcpBridgeArgs(Map<String, Object?> args) {
+  final action = (args['action'] as String?)?.trim();
+  if (action == null || action.isEmpty) return null;
+  final rawArguments = args['arguments'];
+  return McpBridgeTarget(
+    action: action,
+    serverName: (args['server'] as String?)?.trim(),
+    toolName: (args['tool'] as String?)?.trim(),
+    arguments: rawArguments is Map
+        ? rawArguments.map((k, v) => MapEntry(k.toString(), v))
+        : const <String, Object?>{},
+  );
+}
+
 /// The `mcp_bridge` tool definition — the port of `MCP_BRIDGE_TOOL_DEFINITION`.
 /// When bridge mode is on, this single tool replaces injecting every server's
 /// tools: the model discovers servers/tools and calls them on demand via the

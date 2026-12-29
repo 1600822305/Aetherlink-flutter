@@ -5,8 +5,8 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:aetherlink_flutter/app/di/app_settings_access.dart';
 import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
 import 'package:aetherlink_flutter/core/utils/id_generator.dart';
+import 'package:aetherlink_flutter/features/settings/domain/mcp_config_validator.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
-
 
 part 'mcp_servers_controller.g.dart';
 
@@ -19,71 +19,146 @@ const String kMcpServersSettingKey = 'mcp_servers';
 /// `name: error` messages (mirrors the web `handleImportJson` partial result).
 typedef McpImportResult = ({int imported, List<String> errors});
 
+/// 写入前核对的目标与最新配置不一致：审批后目标被改过，必须重新确认。
+class McpConfigConflictException implements Exception {
+  const McpConfigConflictException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// 新增/改名后与已有服务器重名：并发新增同名时只有一个能成功。
+class McpNameConflictException implements Exception {
+  const McpNameConflictException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// The configured MCP servers, persisted through the app-level key/value store
 /// as a JSON list — the Phase A port of the web `MCPServerStore` + the
 /// configuration slice of `MCPService` (add / update / remove / toggle / import
 /// / addBuiltin). No connections are opened and no tools run yet; those depend
 /// on the request layer (Phase C). The 外部服务器 tab is everything whose name is
-/// not a built-in; the 内置工具 / 智能助手 tabs are driven by [kBuiltinMcpServers].
+/// not a built-in; the 内置工具 / 智能助手 tabs are driven by `kBuiltinMcpServers`.
+///
+/// 全部写入都走 [commit]：串行执行、重新读取最新配置、核对审批时的目标、
+/// 提交后再发布状态并对账（管理工具重构方案 §5.1）。
 @Riverpod(keepAlive: true)
 class McpServers extends _$McpServers {
   @override
   Future<List<McpServer>> build() async {
-    final raw = await ref
-        .read(appSettingsStoreProvider)
-        .getSetting(kMcpServersSettingKey);
-    final servers = _decode(raw);
+    final servers = await _readPersisted();
     // 让连接池记下初始配置，之后的每次变更才能对出差异。
     await ref.read(mcpConnectionManagerProvider).reconcile(servers);
     return servers;
   }
 
-  List<McpServer> get _current => state.asData?.value ?? const <McpServer>[];
+  /// 串行化短时的读-改-写：并发新增不同服务器都要保留，不能后写覆盖先写。
+  Future<void> _queue = Future<void>.value();
+
+  Future<List<McpServer>> _readPersisted() async {
+    final raw = await ref
+        .read(appSettingsStoreProvider)
+        .getSetting(kMcpServersSettingKey);
+    return _decode(raw);
+  }
+
+  /// 统一的配置写入入口。
+  ///
+  /// [change] 收到最新配置并返回新列表；[expected] 是审批时看到的目标，
+  /// 最新配置里同 ID 的记录与它不一致时抛 [McpConfigConflictException]，
+  /// 由调用方重新展示差异并再次审批。[startIds] 在提交并对账后显式补启动
+  /// （管理工具添加并启用时用），普通导入与冷启动保持按需连接。
+  Future<List<McpServer>> commit(
+    List<McpServer> Function(List<McpServer> latest) change, {
+    McpServer? expected,
+    List<String> startIds = const <String>[],
+  }) {
+    final run = _queue.then((_) async {
+      // 读取失败时直接抛错：不能用空列表覆盖已有配置。
+      final latest = await _readPersisted();
+      if (expected != null) {
+        final current = latest.where((s) => s.id == expected.id).firstOrNull;
+        if (current == null || current != expected) {
+          throw McpConfigConflictException(
+            '服务器「${expected.name}」在审批后被修改，请重新确认后再执行',
+          );
+        }
+      }
+      final next = change(latest);
+      await ref
+          .read(appSettingsStoreProvider)
+          .saveSetting(kMcpServersSettingKey, _encode(next));
+      // 提交成功后才发布状态：事务失败时界面不能显示成功。
+      state = AsyncData<List<McpServer>>(next);
+      // 配置变更到连接变更的唯一出口：删除 / 停用 / 改配置后的关闭与重启都由
+      // 连接池对账完成，上面的增删改方法不直接碰连接。
+      await ref.read(mcpConnectionManagerProvider).reconcile(next);
+      for (final id in startIds) {
+        await ref.read(mcpConnectionManagerProvider).ensureStarted(id);
+      }
+      return next;
+    });
+    _queue = run.then<void>((_) {}, onError: (_) {});
+    return run;
+  }
 
   /// Appends a freshly-built server and persists (port of `MCPService.addServer`).
   Future<void> add(McpServer server) async {
-    await _commit(<McpServer>[..._current, server]);
+    await commit((latest) => <McpServer>[...latest, server]);
   }
 
   /// Replaces the server sharing [server.id] and persists (port of
   /// `MCPService.updateServer`). Named [edit] to avoid `AsyncNotifier.update`.
   Future<void> edit(McpServer server) async {
-    final next = _current.map((s) => s.id == server.id ? server : s).toList();
-    await _commit(next);
+    await commit(
+      (latest) => latest.map((s) => s.id == server.id ? server : s).toList(),
+    );
   }
 
   /// Removes the server with [id] and persists (port of `MCPService.removeServer`).
   Future<void> remove(String id) async {
-    await _commit(_current.where((s) => s.id != id).toList());
+    await commit((latest) => latest.where((s) => s.id != id).toList());
   }
 
   /// Flips a server's `isActive` and persists (port of `MCPService.toggleServer`).
-  /// 开关直接驱动真实运行状态（见 [_commit]）：stdio 启用即拉起子进程、
+  /// 开关直接驱动真实运行状态（见 [commit]）：stdio 启用即拉起子进程、
   /// 停用即结束进程；远程服务器停用时关掉活连接，启用后按需重连。
   /// 启动失败不回滚开关：状态/日志面板会显示 error，便于排查。
   Future<void> toggleActive(String id, {required bool isActive}) async {
-    final next = _current
-        .map((s) => s.id == id ? s.copyWith(isActive: isActive) : s)
-        .toList();
-    await _commit(next);
+    await commit(
+      (latest) => latest
+          .map((s) => s.id == id ? s.copyWith(isActive: isActive) : s)
+          .toList(),
+    );
   }
 
   /// Adds a built-in server from the catalog, giving it a fresh id and turning
   /// it on (port of `MCPService.addBuiltinServer`, which defaults `isActive`
   /// to `true`). A no-op when a server with the same name is already added.
   Future<void> addBuiltin(McpServer builtin) async {
-    if (_current.any((s) => s.name == builtin.name)) return;
-    final server = builtin.copyWith(
-      id: 'builtin-${DateTime.now().millisecondsSinceEpoch}',
-      isActive: true,
-    );
-    await _commit(<McpServer>[..._current, server]);
+    await commit((latest) {
+      if (latest.any((s) => s.name == builtin.name)) return latest;
+      return <McpServer>[
+        ...latest,
+        builtin.copyWith(
+          id: 'builtin-${DateTime.now().millisecondsSinceEpoch}',
+          isActive: true,
+        ),
+      ];
+    });
   }
 
   /// Parses a `{ "mcpServers": { name: {...} } }` document (Claude-desktop
   /// shape) and appends every entry, persisting once. Mirrors the web
   /// `handleImportJson`: each server gets a fresh id, type inference and
   /// `isActive: false`; per-server failures are collected rather than aborting.
+  /// 解析与校验与管理工具共用 [validateMcpServerConfig]。
   Future<McpImportResult> importFromJson(String raw) async {
     final decoded = jsonDecode(raw);
     final servers = decoded is Map<String, dynamic>
@@ -97,73 +172,27 @@ class McpServers extends _$McpServers {
     final errors = <String>[];
     servers.forEach((name, config) {
       try {
-        if (config is! Map<String, dynamic>) {
+        if (config is! Map) {
           throw const FormatException('配置必须是对象');
         }
-        added.add(_serverFromImport(name, config));
+        final validation = validateMcpServerConfig(
+          id: generateId('mcp'),
+          name: name,
+          config: config.map((k, v) => MapEntry(k.toString(), v)),
+          isActive: false,
+        );
+        final server = validation.server;
+        if (server == null) throw FormatException(validation.summary);
+        added.add(server.copyWith(description: '从 JSON 导入：$name'));
       } catch (error) {
         errors.add('$name: $error');
       }
     });
 
     if (added.isNotEmpty) {
-      await _commit(<McpServer>[..._current, ...added]);
+      await commit((latest) => <McpServer>[...latest, ...added]);
     }
     return (imported: added.length, errors: errors);
-  }
-
-  McpServer _serverFromImport(String name, Map<String, dynamic> config) {
-    return McpServer(
-      id: generateId('mcp'),
-      name: name,
-      type: _normalizeType(config['type'] as String?, config),
-      description: '从 JSON 导入：$name',
-      baseUrl: (config['url'] ?? config['baseUrl']) as String?,
-      command: config['command'] as String?,
-      headers: _stringMap(config['headers']),
-      env: _stringMap(config['env']),
-      args: _stringList(config['args']),
-    );
-  }
-
-  /// Port of `mcpServerUtils.normalizeType`: tolerant alias matching plus
-  /// inference from `command` (→ stdio) or `url` (→ sse).
-  static McpServerType _normalizeType(String? type, Map<String, dynamic> cfg) {
-    if (type != null) {
-      final t = type.toLowerCase().replaceAll(RegExp('[-_]'), '');
-      if (t == 'streamablehttp' || t == 'streamable') {
-        return McpServerType.streamableHttp;
-      }
-      if (t == 'httpstream') return McpServerType.httpStream;
-      if (t == 'inmemory' || t == 'memory') return McpServerType.inMemory;
-      if (t == 'sse' || t == 'serversent' || t == 'serversentevents') {
-        return McpServerType.sse;
-      }
-      if (t == 'stdio' || t == 'standardio') return McpServerType.stdio;
-    }
-    if (cfg['command'] != null) return McpServerType.stdio;
-    if (cfg['url'] != null || cfg['baseUrl'] != null) return McpServerType.sse;
-    return McpServerType.sse;
-  }
-
-  static Map<String, String>? _stringMap(Object? value) {
-    if (value is! Map) return null;
-    return value.map((k, v) => MapEntry(k.toString(), v?.toString() ?? ''));
-  }
-
-  static List<String>? _stringList(Object? value) {
-    if (value is! List) return null;
-    return value.map((e) => e.toString()).toList();
-  }
-
-  Future<void> _commit(List<McpServer> next) async {
-    await ref
-        .read(appSettingsStoreProvider)
-        .saveSetting(kMcpServersSettingKey, _encode(next));
-    state = AsyncData<List<McpServer>>(next);
-    // 配置变更到连接变更的唯一出口：删除 / 停用 / 改配置后的关闭与重启都由
-    // 连接池对账完成，上面的增删改方法不直接碰连接。
-    await ref.read(mcpConnectionManagerProvider).reconcile(next);
   }
 
   static String _encode(List<McpServer> servers) =>

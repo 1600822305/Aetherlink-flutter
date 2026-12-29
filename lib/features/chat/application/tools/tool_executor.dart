@@ -335,6 +335,13 @@ class ChatToolExecutor {
         isError: true,
       );
     }
+    // 桥接按原始工具名直发，不经过发现层的过滤，禁用工具必须在执行前拦下。
+    if (server.disabledTools?.contains(toolName) ?? false) {
+      return McpToolResult(
+        '工具 "$toolName" 已在服务器 "${server.name}" 上被禁用',
+        isError: true,
+      );
+    }
     if (kRefDependentBuiltins.contains(server.name)) {
       if (server.name == kFileEditorServerName) {
         return await runFileEditorTool(

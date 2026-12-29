@@ -1,0 +1,159 @@
+// MCP 敏感信息脱敏。
+//
+// 执行阶段始终使用原始参数；审批卡、工具结果、日志、历史记录与模型重放
+// 共用这里的同一套安全视图，避免凭据在任一路径以明文出现（管理工具重构
+// 方案 §6.2）。判断不出是否敏感时只保留安全字段，不猜测、不回显原文。
+
+import 'dart:convert';
+
+/// 敏感值统一替换成的占位符。
+const String kMcpRedacted = '***';
+
+/// 键名是否可能承载凭据。用于 headers / env / 任意工具参数与 URL 查询参数。
+///
+/// 用词边界而非子串匹配：`author`、`monkey` 这类普通键不能被误判；camelCase
+/// 键先拆成下划线形式再判定，否则 `accessToken` 会被漏掉。
+bool isSensitiveMcpKey(String key) =>
+    _sensitiveKey.hasMatch(key) ||
+    _sensitiveKey.hasMatch(
+      key.replaceAllMapped(
+        RegExp('([a-z0-9])([A-Z])'),
+        (m) => '${m.group(1)}_${m.group(2)}',
+      ),
+    );
+
+final RegExp _sensitiveKey = RegExp(
+  r'(^|[^a-z0-9])'
+  r'(token|secret|password|passwd|pwd|api[-_]?key|apikey|authorization|'
+  r'credentials?|cookie|private[-_]?key|access[-_]?key|session[-_]?key|'
+  r'client[-_]?secret|refresh[-_]?token)'
+  r'([^a-z0-9]|$)',
+  caseSensitive: false,
+);
+
+final RegExp _urlUserInfo = RegExp(r'([a-zA-Z][a-zA-Z0-9+.\-]*://)([^/@\s]+)@');
+
+final RegExp _queryPair = RegExp(r'([?&])([^=&\s]+)=([^&\s]*)');
+
+final RegExp _bearer = RegExp(r'(bearer\s+)[^\s,;)]+', caseSensitive: false);
+
+final RegExp _keyValue = RegExp(r'([A-Za-z0-9_.\-]+)(\s*=\s*)([^\s,;]+)');
+
+/// 常见凭据前缀（GitHub / OpenAI / Slack / AWS）。命中即整体隐藏。
+final RegExp _knownToken = RegExp(
+  r'\b(ghp|gho|ghu|ghs|ghr|github_pat|sk|xoxb|xoxp|AKIA|ASIA)[-_][A-Za-z0-9_\-]{8,}',
+);
+
+/// 隐藏 URL 里的用户信息与敏感查询参数值。
+String redactMcpUrl(String url) {
+  var out = url.replaceAllMapped(
+    _urlUserInfo,
+    (m) => '${m.group(1)}$kMcpRedacted@',
+  );
+  return _redactQuery(out);
+}
+
+/// 文本（原始异常、日志行、错误消息）脱敏。
+String redactMcpText(String text) {
+  var out = text.replaceAllMapped(_bearer, (m) => '${m.group(1)}$kMcpRedacted');
+  out = out.replaceAllMapped(
+    _urlUserInfo,
+    (m) => '${m.group(1)}$kMcpRedacted@',
+  );
+  out = _redactQuery(out);
+  out = out.replaceAllMapped(_keyValue, (m) {
+    final key = m.group(1)!;
+    if (!isSensitiveMcpKey(key)) return m.group(0)!;
+    return '$key${m.group(2)}$kMcpRedacted';
+  });
+  return out.replaceAll(_knownToken, kMcpRedacted);
+}
+
+String _redactQuery(String input) => input.replaceAllMapped(_queryPair, (m) {
+  final key = m.group(2)!;
+  if (!isSensitiveMcpKey(_safeDecode(key))) return m.group(0)!;
+  return '${m.group(1)}$key=$kMcpRedacted';
+});
+
+/// 请求头 / 环境变量：只保留键名，值一律隐藏（审批卡与结果同款）。
+Map<String, String>? redactMcpSecretMap(Map<String, String>? map) {
+  if (map == null) return null;
+  return {for (final key in map.keys) key: kMcpRedacted};
+}
+
+/// 命令行参数：隐藏 `--token=xxx`、敏感开关的下一个值与参数里的 URL 凭据。
+List<String>? redactMcpCommandArgs(List<String>? args) {
+  if (args == null) return null;
+  final out = <String>[];
+  var hideNext = false;
+  for (final arg in args) {
+    if (hideNext) {
+      out.add(kMcpRedacted);
+      hideNext = false;
+      continue;
+    }
+    final eq = arg.indexOf('=');
+    if (arg.startsWith('-') &&
+        eq > 0 &&
+        isSensitiveMcpKey(arg.substring(0, eq))) {
+      out.add('${arg.substring(0, eq)}=$kMcpRedacted');
+      continue;
+    }
+    if (arg.startsWith('-') && isSensitiveMcpKey(arg)) {
+      out.add(arg);
+      hideNext = true;
+      continue;
+    }
+    out.add(redactMcpText(arg));
+  }
+  return out;
+}
+
+/// 任意工具参数的安全视图：敏感键的值整体隐藏，其余值做文本脱敏。
+Map<String, Object?> redactMcpArguments(Map<String, Object?> args) => {
+  for (final entry in args.entries)
+    entry.key: isSensitiveMcpKey(entry.key)
+        ? kMcpRedacted
+        : _redactAny(entry.value),
+};
+
+/// 工具参数 JSON 的安全视图（落库 / 重放 / 展示用）。
+///
+/// 可解析时按键脱敏；无法解析（流式半截）时只做文本脱敏，调用方需要更严格
+/// 的策略时改用占位符。
+String redactMcpArgumentsJson(String raw) {
+  if (raw.isEmpty) return raw;
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is Map) {
+      return jsonEncode(
+        redactMcpArguments(decoded.map((k, v) => MapEntry(k.toString(), v))),
+      );
+    }
+  } on FormatException {
+    // 未闭合的流式片段：退化为文本脱敏。
+  }
+  return redactMcpText(raw);
+}
+
+Object? _redactAny(Object? value) {
+  if (value is Map) {
+    return {
+      for (final entry in value.entries)
+        entry.key.toString(): isSensitiveMcpKey(entry.key.toString())
+            ? kMcpRedacted
+            : _redactAny(entry.value),
+    };
+  }
+  if (value is List) return [for (final item in value) _redactAny(item)];
+  if (value is String) return redactMcpText(value);
+  return value;
+}
+
+String _safeDecode(String raw) {
+  try {
+    return Uri.decodeComponent(raw);
+  } on FormatException {
+    return raw;
+  }
+}

@@ -3,9 +3,16 @@ import 'package:aetherlink_flutter/features/chat/application/mcp_tools_controlle
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/builtin_tool_catalog.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_tools.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/knowledge/knowledge_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/load_mcp_tools_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/mcp_bridge_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/pptx/pptx_tools.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/settings_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/skill_read_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/terminal/terminal_tools.dart';
 
 /// The MCP tool context assembled for one chat turn: the resolved [mode], the
 /// [tools] to expose (启用 built-ins + 启用 remote servers' discovered tools) and
@@ -149,10 +156,29 @@ class StdioToolRoute extends ToolRoute {
 }
 
 /// The route for a tool discovered on the external [server].
-ToolRoute externalToolRoute(McpServer server, String toolName) =>
-    server.isStdio
+ToolRoute externalToolRoute(McpServer server, String toolName) => server.isStdio
     ? StdioToolRoute(server, toolName)
     : RemoteToolRoute(server, toolName);
+
+/// Bridge 内层目标 → 等效内置路由；外部服务器与未知服务器返回 null。
+///
+/// Bridge 只负责解析与转发：审批与执行前检查必须按真实目标判定，否则内层
+/// 写操作会绕过外层的只读判断（管理工具重构方案 §6.1）。
+ToolRoute? builtinToolRouteOf(String? serverName, String toolName) {
+  if (serverName == null || serverName.isEmpty) return null;
+  if (serverName == kSettingsServerName) return SettingsToolRoute(toolName);
+  if (serverName == kFileEditorServerName) {
+    return FileEditorToolRoute(toolName);
+  }
+  if (serverName == kKnowledgeServerName) return KnowledgeToolRoute(toolName);
+  if (serverName == kTerminalServerName) return TerminalToolRoute(toolName);
+  if (serverName == kPptxServerName) return PptxToolRoute(toolName);
+  if (serverName == kBrowserServerName ||
+      kLocallyRunnableBuiltins.contains(serverName)) {
+    return BuiltinToolRoute(serverName, toolName);
+  }
+  return null;
+}
 
 // ── 只读（并发安全）工具分类 ────────────────────────────────────────────────
 

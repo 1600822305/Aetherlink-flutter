@@ -1,6 +1,7 @@
 import 'package:aetherlink_flutter/features/agent/application/engine/agent_llm_client.dart';
 import 'package:aetherlink_flutter/features/agent/data/datasources/local/agent_dao.dart';
 import 'package:aetherlink_flutter/features/agent/domain/agent_event.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 
 /// 事件落库抽象（企业级红线：任何路径不得跳过事件落库直接产生副作用；
 /// 每步先落库再继续——循环设计稿 §2.1 / §2.2）。
@@ -347,9 +348,9 @@ class DriftAgentEventStore implements AgentEventStore {
       seq: await _nextSeq(taskId),
       at: DateTime.now(),
       toolName: call.name,
-      argSummary: call.argSummary,
+      argSummary: redactMcpText(call.argSummary),
       state: state,
-      argsDetail: call.argsJson,
+      argsDetail: redactMcpArgumentsJson(call.argsJson),
     );
     await _dao.upsertEvents(taskId, [event]);
     return event;
@@ -375,11 +376,15 @@ class DriftAgentEventStore implements AgentEventStore {
       seq: event.seq,
       at: event.at,
       toolName: event.toolName,
-      argSummary: argSummary ?? event.argSummary,
+      argSummary: argSummary == null
+          ? event.argSummary
+          : redactMcpText(argSummary),
       state: state,
       resultSummary: resultSummary ?? event.resultSummary,
       elapsed: elapsed ?? event.elapsed,
-      argsDetail: argsDetail ?? event.argsDetail,
+      argsDetail: argsDetail == null
+          ? event.argsDetail
+          : redactMcpArgumentsJson(argsDetail),
       resultDetail: resultDetail ?? event.resultDetail,
       resultOverflowPath: resultOverflowPath ?? event.resultOverflowPath,
       imagePath: imagePath ?? event.imagePath,

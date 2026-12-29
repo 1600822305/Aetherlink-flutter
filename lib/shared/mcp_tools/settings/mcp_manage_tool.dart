@@ -1,22 +1,26 @@
-import 'dart:convert';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:aetherlink_flutter/app/di/mcp_servers_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_connection_access.dart';
+import 'package:aetherlink_flutter/app/di/mcp_management_access.dart';
 import 'package:aetherlink_flutter/core/platform/platform_providers.dart';
+import 'package:aetherlink_flutter/core/utils/id_generator.dart';
+import 'package:aetherlink_flutter/features/settings/domain/mcp_config_validator.dart';
 import 'package:aetherlink_flutter/features/workspace/application/primary_terminal_store.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/primary_terminal.dart';
 import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
-import 'package:aetherlink_flutter/shared/config/builtin_mcp_servers.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_server.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/connection/mcp_server_runtime.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_client/mcp_server_kind.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_support.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_request.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_result.dart';
 
 /// `manage_mcp`：让模型自助管理外部 MCP 服务器（全局配置，与设置页
 /// 同一份存储）。单一工具 + 最小 schema，详细参数格式与操作流程放在
 /// 内置技能「MCP 服务器管理」里按需 read_skill 加载（渐进披露，
-/// 不占常驻上下文）。写操作（add/remove/toggle）走 HITL 审批。
+/// 不占常驻上下文）。写操作走 HITL 审批。
 ///
 /// 名字不能用 `mcp_` 单下划线前缀：Anthropic 把它视为伪装的 Claude Code
 /// MCP 工具名（官方格式是 `mcp__server__tool` 双下划线），OAuth 通道
@@ -26,116 +30,185 @@ const String kMcpManageToolName = 'manage_mcp';
 const McpToolDefinition kMcpManageToolDefinition = McpToolDefinition(
   name: kMcpManageToolName,
   description:
-      '管理外部 MCP 服务器（全局配置）：list 列出 / add 添加 / '
-      'remove 删除 / toggle 启停 / workspaces 列出 stdio 可用运行环境。'
-      'add 的 config 格式与完整流程见内置技能'
-      '「MCP 服务器管理」（先 read_skill 再调用）。',
+      '管理外部 MCP 服务器（全局配置）：list 列出 / workspaces 列出 stdio '
+      '可用运行环境 / validate 校验配置 / add 添加 / update 局部更新 / '
+      'toggle 启停 / remove 删除。add/update 的 config 格式与完整流程见'
+      '内置技能「MCP 服务器管理」（先 read_skill 再调用）。',
   inputSchema: {
     'type': 'object',
     'properties': {
       'action': {
         'type': 'string',
-        'enum': ['list', 'add', 'remove', 'toggle', 'workspaces'],
+        'enum': McpManageActions.all,
         'description': '操作类型',
+      },
+      'id': {
+        'type': 'string',
+        'description': 'update/toggle/remove 定位用服务器 id（优先使用）',
       },
       'name': {
         'type': 'string',
-        'description': 'add 必填：服务器名称；remove/toggle 可用名称或 id 定位',
+        'description': 'add 必填：服务器名称；update/toggle/remove 可用名称（须唯一）',
       },
       'config': {
         'type': 'object',
         'description':
-            'add 必填：服务器配置（Claude Desktop mcpServers 条目'
-            '格式，详见技能）',
+            'add 必填、update 为局部补丁：服务器配置（Claude Desktop '
+            'mcpServers 条目格式，详见技能）',
       },
-      'id': {'type': 'string', 'description': 'remove/toggle 定位用服务器 id'},
       'workspace': {
         'type': 'string',
         'description':
-            'add stdio 可选：运行环境工作区（id 或名称，用 '
-            'workspaces 查看）；缺省自动选（主终端后端优先）',
+            'stdio 可选：运行环境工作区（id 或名称，用 workspaces 查看）；'
+            '缺省自动选（主终端后端优先）',
       },
       'enabled': {
         'type': 'boolean',
-        'description':
-            'toggle 必填：是否启用；add 时可选（默认 true，'
-            '添加后立即启用）',
+        'description': 'toggle 必填：是否启用；add 时可选（默认 true，添加后立即启用）',
       },
     },
     'required': ['action'],
   },
 );
 
-/// 除只读的 list / workspaces 外都会改配置/拉起子进程，需用户审批。
-bool mcpManageNeedsConfirmation(Map<String, Object?> args) => !const {
-  'list',
-  'workspaces',
-}.contains((args['action'] as String?)?.toLowerCase());
+/// 只读操作免审批；其余（含未知 action）都要用户确认。
+bool mcpManageNeedsConfirmation(Map<String, Object?> args) {
+  final action = (args['action'] as String?)?.trim().toLowerCase();
+  return !McpManageActions.readOnly.contains(action);
+}
 
-/// 审批卡摘要。
+/// 审批卡摘要：展示操作、目标与脱敏后的配置要点，不回显凭据值。
 String mcpManageConfirmSummary(Map<String, Object?> args) {
-  final action = (args['action'] as String?)?.toLowerCase();
+  final action = (args['action'] as String?)?.trim().toLowerCase();
   final target = args['name'] ?? args['id'] ?? '';
-  switch (action) {
-    case 'add':
-      return '添加 MCP 服务器「$target」';
-    case 'remove':
-      return '删除 MCP 服务器「$target」';
-    case 'toggle':
-      return '${args['enabled'] == false ? '停用' : '启用'} MCP 服务器「$target」';
-    default:
-      return '管理 MCP 服务器: ${action ?? '未知操作'}';
+  final head = switch (action) {
+    McpManageActions.add => '添加 MCP 服务器「$target」',
+    McpManageActions.update => '修改 MCP 服务器「$target」',
+    McpManageActions.remove => '删除 MCP 服务器「$target」',
+    McpManageActions.toggle =>
+      '${args['enabled'] == false ? '停用' : '启用'} MCP 服务器「$target」',
+    _ => '管理 MCP 服务器: ${action ?? '未知操作'}',
+  };
+  final detail = _confirmDetail(args);
+  return detail.isEmpty ? head : '$head\n$detail';
+}
+
+/// 审批卡里的配置要点：运行环境、启动程序、参数摘要、环境变量键名、
+/// 全局启用与影响范围。敏感值统一走脱敏视图。
+String _confirmDetail(Map<String, Object?> args) {
+  final lines = <String>[];
+  final rawConfig = args['config'];
+  final config = rawConfig is Map
+      ? rawConfig.map((k, v) => MapEntry(k.toString(), v))
+      : const <String, Object?>{};
+  final action = (args['action'] as String?)?.trim().toLowerCase();
+
+  final command = config['command'];
+  if (command is String && command.isNotEmpty) {
+    lines.add('启动程序    $command');
   }
+  final args_ = config['args'];
+  if (args_ is List && args_.isNotEmpty) {
+    final redacted = redactMcpCommandArgs(args_.map((e) => '$e').toList());
+    lines.add('启动参数    ${redacted?.join(' ') ?? ''}');
+  }
+  final url = config['url'] ?? config['baseUrl'];
+  if (url is String && url.isNotEmpty) {
+    lines.add('远程目标    ${redactMcpUrl(url)}');
+  }
+  final env = config['env'];
+  if (env is Map && env.isNotEmpty) {
+    lines.add('环境变量    ${env.keys.join('、')}（仅显示键名）');
+  }
+  final headers = config['headers'];
+  if (headers is Map && headers.isNotEmpty) {
+    lines.add('请求头      ${headers.keys.join('、')}（仅显示键名）');
+  }
+  final workspace = args['workspace'];
+  if (workspace is String && workspace.isNotEmpty) {
+    lines.add('运行环境    $workspace');
+  } else if (command is String && command.isNotEmpty) {
+    lines.add('运行环境    缺省自动选择');
+  }
+  if (action == McpManageActions.add && args['enabled'] is bool) {
+    lines.add('全局启用    ${args['enabled'] == true ? '是' : '否'}');
+  }
+  if (action == McpManageActions.remove || action == McpManageActions.toggle) {
+    lines.add('影响范围    所有使用该服务器的对话与任务');
+  }
+  return lines.join('\n');
 }
 
 Future<McpToolResult> runMcpManageTool(
   Ref ref,
   Map<String, Object?> args,
 ) async {
-  final action = (args['action'] as String?)?.toLowerCase() ?? '';
+  final parsed = McpManageRequest.parse(args);
+  final request = parsed.request;
+  if (request == null) return mcpManageError(parsed.error!);
+  // 档案接入（attach）属于阶段 2：现在显式要求接入时必须拒绝，而不是
+  // 静默按全局添加处理，否则模型会以为工具已对当前任务可用。
+  if (args['attach'] != null) {
+    return mcpManageError(
+      const McpManageError(
+        code: McpManageErrorCode.profileRequired,
+        message:
+            '当前还没有任务档案上下文，暂不支持 attach；请先保存配置，'
+            '再到档案页接入该服务器',
+        stage: McpManageStage.parse,
+      ),
+    );
+  }
+
+  final service = McpManagementService(ref);
   try {
-    switch (action) {
-      case 'list':
-        return await _list(ref);
-      case 'add':
-        return await _add(ref, args);
-      case 'remove':
-        return await _remove(ref, args);
-      case 'toggle':
-        return await _toggle(ref, args);
-      case 'workspaces':
+    switch (request.action) {
+      case McpManageActions.list:
+        return await _list(ref, service);
+      case McpManageActions.workspaces:
         return await _workspaces(ref);
-      default:
-        return _error(
-          '未知的 action: $action（可用：list/add/remove/toggle/workspaces）',
-        );
+      case McpManageActions.validate:
+        return await _validate(ref, service, request);
+      case McpManageActions.add:
+        return await _add(ref, service, request);
+      case McpManageActions.update:
+        return await _update(ref, service, request);
+      case McpManageActions.toggle:
+        return await _toggle(ref, service, request);
+      case McpManageActions.remove:
+        return await _remove(ref, service, request);
     }
-  } catch (e) {
-    return _error('mcp_manage 执行失败: $e');
+    return mcpManageError(
+      McpManageError(
+        code: McpManageErrorCode.unknownError,
+        message: '未处理的 action: ${request.action}',
+      ),
+    );
+  } on Object catch (error) {
+    return mcpManageError(
+      McpManageError(
+        code: McpManageErrorCode.unknownError,
+        message: 'mcp_manage 执行失败: $error',
+      ),
+    );
   }
 }
 
-McpToolResult _ok(Object? data) => McpToolResult(
-  const JsonEncoder.withIndent('  ').convert({'success': true, 'data': data}),
-);
-
-McpToolResult _error(String message) => McpToolResult(
-  jsonEncode({'success': false, 'error': message}),
-  isError: true,
-);
-
-Map<String, Object?> _summary(McpServer s) => {
+/// 摘要：稳定 ID、名称、类型、启用状态与运行快照。不回传完整命令、参数、
+/// URL 与描述（配置细节由 `get` 提供），凭据类字段一律不出现在结果里。
+Map<String, Object?> _summary(McpServer s, McpServerStatus status) => {
   'id': s.id,
   'name': s.name,
   'type': s.type.name,
   'isActive': s.isActive,
-  if (s.command != null) 'command': s.command,
-  if (s.args != null) 'args': s.args,
-  if (s.baseUrl != null) 'url': s.baseUrl,
+  'enabled': s.isActive,
+  'runtime': status.name,
   if (s.workspaceId != null && s.workspaceId!.isNotEmpty)
     'workspaceId': s.workspaceId,
-  if (s.description != null) 'description': s.description,
 };
+
+McpServerStatus _statusOf(Ref ref, String id) =>
+    ref.read(mcpConnectionManagerProvider).stateOf(id).status;
 
 /// 桌面端可不经工作区、直接在本机拉起 stdio 进程。
 bool _canRunLocally(Ref ref) => ref.read(deviceInfoApiProvider).isDesktop;
@@ -168,10 +241,55 @@ Future<Workspace?> _defaultStdioWorkspace(Ref ref) async {
   return candidates.first;
 }
 
+/// 解析 stdio 运行环境：显式指定失效时报错，不静默换到其他主机；
+/// 缺省时桌面端直接在本机运行，移动端自动选可执行工作区。
+Future<({Workspace? workspace, McpManageError? error})> _resolveStdioWorkspace(
+  Ref ref,
+  String? requested,
+) async {
+  if (requested != null && requested.isNotEmpty) {
+    final candidates = await _execWorkspaces(ref);
+    final match =
+        candidates.where((w) => w.id == requested).firstOrNull ??
+        candidates.where((w) => w.name == requested).firstOrNull;
+    if (match == null) {
+      return (
+        workspace: null,
+        error: McpManageError(
+          code: McpManageErrorCode.workspaceUnavailable,
+          message: '找不到运行环境「$requested」（用 action=workspaces 查看可用工作区）',
+        ),
+      );
+    }
+    return (workspace: match, error: null);
+  }
+  if (_canRunLocally(ref)) return (workspace: null, error: null);
+  final auto = await _defaultStdioWorkspace(ref);
+  if (auto == null) {
+    return (
+      workspace: null,
+      error: const McpManageError(
+        code: McpManageErrorCode.workspaceUnavailable,
+        message:
+            'stdio 服务器需要运行环境，但当前没有可执行的工作区'
+            '（proot / Termux / SSH）；请用户先到工作区页打开一个。',
+      ),
+    );
+  }
+  return (workspace: auto, error: null);
+}
+
+Future<McpToolResult> _list(Ref ref, McpManagementService service) async {
+  final servers = await service.listExternal();
+  return mcpManageOk([
+    for (final server in servers) _summary(server, _statusOf(ref, server.id)),
+  ]);
+}
+
 Future<McpToolResult> _workspaces(Ref ref) async {
   final candidates = await _execWorkspaces(ref);
   final auto = await _defaultStdioWorkspace(ref);
-  return _ok({
+  return mcpManageOk({
     'workspaces': [
       for (final w in candidates)
         {
@@ -188,136 +306,264 @@ Future<McpToolResult> _workspaces(Ref ref) async {
   });
 }
 
-/// mcp_manage 只管外部服务器：内置/助手类（@aether/* inMemory）与外部
-/// 配置同住一个存储，但它们由工具分组/设置页管理，不应在这里
-/// 被列出或被 remove/toggle 误伤。
-Future<List<McpServer>> _servers(Ref ref) async =>
-    (await ref.read(mcpServersProvider.future))
-        .where(
-          (s) =>
-              s.type != McpServerType.inMemory &&
-              !isBuiltinMcpServerName(s.name),
-        )
-        .toList();
+Future<McpToolResult> _validate(
+  Ref ref,
+  McpManagementService service,
+  McpManageRequest request,
+) async {
+  final name = request.name;
+  final config = request.config;
+  if (name == null || name.isEmpty) {
+    return mcpManageError(
+      const McpManageError(
+        code: McpManageErrorCode.invalidConfig,
+        message: 'validate 需要 name',
+        stage: McpManageStage.parse,
+      ),
+    );
+  }
+  if (config == null) {
+    return mcpManageError(
+      const McpManageError(
+        code: McpManageErrorCode.invalidConfig,
+        message: 'validate 需要 config 对象（格式见内置技能「MCP 服务器管理」）',
+        stage: McpManageStage.parse,
+      ),
+    );
+  }
 
-Future<McpServer?> _find(Ref ref, Map<String, Object?> args) async {
-  final id = (args['id'] as String?)?.trim();
-  final name = (args['name'] as String?)?.trim();
-  final servers = await _servers(ref);
-  if (id != null && id.isNotEmpty) {
-    return servers.where((s) => s.id == id).firstOrNull;
-  }
-  if (name != null && name.isNotEmpty) {
-    return servers.where((s) => s.name == name).firstOrNull;
-  }
-  return null;
-}
-
-Future<McpToolResult> _list(Ref ref) async {
-  final servers = await _servers(ref);
-  return _ok(servers.map(_summary).toList());
-}
-
-Future<McpToolResult> _add(Ref ref, Map<String, Object?> args) async {
-  final name = (args['name'] as String?)?.trim() ?? '';
-  final config = args['config'];
-  if (name.isEmpty) return _error('add 需要 name');
-  if (isBuiltinMcpServerName(name)) {
-    return _error('「$name」是内置工具服务器名称，不能用作外部服务器名');
-  }
-  if (config is! Map<String, Object?>) {
-    return _error('add 需要 config 对象（格式见内置技能「MCP 服务器管理」）');
-  }
-  final notifier = ref.read(mcpServersProvider.notifier);
-  final existing = await _servers(ref);
-  if (existing.any((s) => s.name == name)) {
-    return _error('已存在同名服务器「$name」；如需修改请先 remove 再 add');
-  }
-  // stdio 需要运行环境（工作区终端）：先解析好再写入，避免添加一半。
-  final isStdio =
-      config['command'] != null ||
-      (config['type'] as String?)?.toLowerCase().contains('stdio') == true;
-  Workspace? runEnv;
-  if (isStdio) {
-    final requested = (args['workspace'] as String?)?.trim();
-    if (requested != null && requested.isNotEmpty) {
-      final candidates = await _execWorkspaces(ref);
-      runEnv =
-          candidates.where((w) => w.id == requested).firstOrNull ??
-          candidates.where((w) => w.name == requested).firstOrNull;
-      if (runEnv == null) {
-        return _error('找不到运行环境「$requested」（用 action=workspaces 查看可用工作区）');
-      }
-    } else if (!_canRunLocally(ref)) {
-      runEnv = await _defaultStdioWorkspace(ref);
-      if (runEnv == null) {
-        return _error(
-          'stdio 服务器需要运行环境，但当前没有可执行的工作区'
-          '（proot / Termux / SSH）；请用户先到工作区页打开一个。',
-        );
-      }
-    }
-  }
-  // 复用设置页 JSON 导入的解析（Claude Desktop mcpServers 条目格式：
-  // command/args/env → stdio，url/headers → sse/http，type 可显式指定）。
-  final result = await notifier.importFromJson(
-    jsonEncode({
-      'mcpServers': {name: config},
-    }),
+  final validation = validateMcpServerConfig(
+    id: 'draft',
+    name: name,
+    config: config,
   );
-  if (result.imported == 0) {
-    return _error('添加失败: ${result.errors.join('; ')}');
+  final draft = validation.server;
+  if (draft == null) {
+    return mcpManageError(
+      McpManageError(
+        code: McpManageErrorCode.invalidConfig,
+        message: validation.summary,
+        stage: McpManageStage.validate,
+      ),
+    );
   }
-  final imported = (await _servers(
-    ref,
-  )).where((s) => s.name == name).lastOrNull;
-  if (imported == null) return _error('添加后未找到服务器「$name」');
-  final added = runEnv == null
-      ? imported
-      : imported.copyWith(workspaceId: runEnv.id);
-  if (runEnv != null) await notifier.edit(added);
-  if (args['enabled'] != false) {
-    await notifier.toggleActive(added.id, isActive: true);
+
+  String? runEnvironment;
+  if (draft.isStdio) {
+    final resolved = await _resolveStdioWorkspace(ref, request.workspace);
+    if (resolved.error != null) return mcpManageError(resolved.error!);
+    runEnvironment = resolved.workspace?.name ?? '本机';
   }
-  final addedId = added.id;
-  final current = (await _servers(
-    ref,
-  )).where((s) => s.id == addedId).firstOrNull;
-  return _ok({
-    'added': _summary(current ?? added),
-    if (isStdio) 'runEnvironment': runEnv?.name ?? '本机',
-    'hint':
-        '已添加${args['enabled'] != false ? '并启用' : '（未启用）'}。'
-        '${runEnv != null ? '运行环境：${runEnv.name}（可用 workspace 参数指定其他）。' : ''}'
-        'stdio 服务器启用即拉起子进程；如启动失败可在设置页查看日志。',
+
+  final existing = await service.listExternal();
+  final conflict = existing.where((s) => s.name == name).firstOrNull;
+  return mcpManageOk({
+    'valid': true,
+    'name': name,
+    'type': draft.type.name,
+    if (runEnvironment != null) 'runEnvironment': runEnvironment,
+    'nameConflict': conflict != null,
+    if (conflict != null) 'conflictId': conflict.id,
+    'nextAction': conflict == null ? 'add' : 'update',
   });
 }
 
-Future<McpToolResult> _remove(Ref ref, Map<String, Object?> args) async {
-  final server = await _find(ref, args);
-  if (server == null) return _error('未找到指定的服务器（用 list 查看现有列表）');
-  if (server.isActive) {
-    await ref
-        .read(mcpServersProvider.notifier)
-        .toggleActive(server.id, isActive: false);
+Future<McpToolResult> _add(
+  Ref ref,
+  McpManagementService service,
+  McpManageRequest request,
+) async {
+  final name = request.name;
+  final config = request.config;
+  if (name == null || name.isEmpty) {
+    return mcpManageError(
+      const McpManageError(
+        code: McpManageErrorCode.invalidConfig,
+        message: 'add 需要 name',
+        stage: McpManageStage.parse,
+      ),
+    );
   }
-  await ref.read(mcpServersProvider.notifier).remove(server.id);
-  return _ok({'removed': _summary(server)});
+  if (config == null) {
+    return mcpManageError(
+      const McpManageError(
+        code: McpManageErrorCode.invalidConfig,
+        message: 'add 需要 config 对象（格式见内置技能「MCP 服务器管理」）',
+        stage: McpManageStage.parse,
+      ),
+    );
+  }
+
+  final validation = validateMcpServerConfig(
+    id: generateId('mcp'),
+    name: name,
+    config: config,
+    isActive: request.enabled ?? true,
+  );
+  final draft = validation.server;
+  if (draft == null) {
+    return mcpManageError(
+      McpManageError(
+        code: McpManageErrorCode.invalidConfig,
+        message: validation.summary,
+        stage: McpManageStage.validate,
+      ),
+    );
+  }
+
+  Workspace? runEnv;
+  if (draft.isStdio) {
+    final resolved = await _resolveStdioWorkspace(ref, request.workspace);
+    if (resolved.error != null) return mcpManageError(resolved.error!);
+    runEnv = resolved.workspace;
+  }
+
+  // 一次提交完整配置（连接参数 + 运行环境 + 启用状态），不再分多次保存。
+  final result = await service.add(
+    runEnv == null ? draft : draft.copyWith(workspaceId: runEnv.id),
+    startWhenEnabled: true,
+  );
+  final saved = result.server;
+  if (saved == null) return mcpManageError(result.error!);
+
+  final status = _statusOf(ref, saved.id);
+  return mcpManageOk({
+    'added': _summary(saved, status),
+    'id': saved.id,
+    'name': saved.name,
+    'configured': true,
+    'enabled': saved.isActive,
+    'runtime': status.name,
+    if (draft.isStdio) 'runEnvironment': runEnv?.name ?? '本机',
+    'nextAction': 'validate',
+    'hint':
+        '已保存${saved.isActive ? '并启用' : '（未启用）'}。'
+        '${runEnv != null ? '运行环境：${runEnv.name}。' : ''}'
+        '启用不代表连接成功：stdio 进程按需拉起，失败可在设置页查看日志。',
+  });
 }
 
-Future<McpToolResult> _toggle(Ref ref, Map<String, Object?> args) async {
-  final enabled = args['enabled'];
-  if (enabled is! bool) return _error('toggle 需要 enabled（true/false）');
-  final server = await _find(ref, args);
-  if (server == null) return _error('未找到指定的服务器（用 list 查看现有列表）');
-  await ref
-      .read(mcpServersProvider.notifier)
-      .toggleActive(server.id, isActive: enabled);
-  return _ok({
-    'id': server.id,
-    'name': server.name,
-    'isActive': enabled,
-    if (enabled && server.isStdio)
+Future<McpToolResult> _update(
+  Ref ref,
+  McpManagementService service,
+  McpManageRequest request,
+) async {
+  final servers = await service.listExternal();
+  final located = McpManagementService.locate(
+    servers,
+    id: request.id,
+    name: request.name,
+  );
+  final current = located.server;
+  if (current == null) return mcpManageError(located.error!);
+
+  final patch = request.config ?? const <String, Object?>{};
+  if (patch.isEmpty && request.name == null && request.workspace == null) {
+    return mcpManageError(
+      const McpManageError(
+        code: McpManageErrorCode.invalidConfig,
+        message: 'update 需要至少一个可更新字段（config / name / workspace）',
+        stage: McpManageStage.parse,
+      ),
+    );
+  }
+
+  var applyWorkspace = false;
+  String? workspaceId;
+  if (request.workspace != null) {
+    final resolved = await _resolveStdioWorkspace(ref, request.workspace);
+    if (resolved.error != null) return mcpManageError(resolved.error!);
+    applyWorkspace = true;
+    workspaceId = resolved.workspace?.id;
+  }
+
+  final result = await service.update(
+    current: current,
+    patch: patch,
+    name: request.name,
+    applyWorkspace: applyWorkspace,
+    workspaceId: workspaceId,
+  );
+  final saved = result.server;
+  if (saved == null) return mcpManageError(result.error!);
+
+  final status = _statusOf(ref, saved.id);
+  return mcpManageOk({
+    'updated': _summary(saved, status),
+    'id': saved.id,
+    'name': saved.name,
+    'configured': true,
+    'enabled': saved.isActive,
+    'runtime': status.name,
+    if (result.credentialsDropped) 'credentialsDropped': true,
+    'nextAction': result.credentialsDropped ? 'update' : 'validate',
+    'hint': result.credentialsDropped
+        ? '目标已变更，旧凭据未自动带到新目标；请用 update 重新提供 headers / env。'
+        : '已更新，ID 与未指定字段保持不变。',
+  });
+}
+
+Future<McpToolResult> _toggle(
+  Ref ref,
+  McpManagementService service,
+  McpManageRequest request,
+) async {
+  final enabled = request.enabled;
+  if (enabled == null) {
+    return mcpManageError(
+      const McpManageError(
+        code: McpManageErrorCode.invalidConfig,
+        message: 'toggle 需要 enabled（true/false）',
+        stage: McpManageStage.parse,
+      ),
+    );
+  }
+  final servers = await service.listExternal();
+  final located = McpManagementService.locate(
+    servers,
+    id: request.id,
+    name: request.name,
+  );
+  final current = located.server;
+  if (current == null) return mcpManageError(located.error!);
+
+  final result = await service.setActive(current, isActive: enabled);
+  final saved = result.server;
+  if (saved == null) return mcpManageError(result.error!);
+
+  return mcpManageOk({
+    'id': saved.id,
+    'name': saved.name,
+    'isActive': saved.isActive,
+    'enabled': saved.isActive,
+    'runtime': _statusOf(ref, saved.id).name,
+    if (saved.isActive && saved.isStdio)
       'hint': '已尝试拉起 stdio 进程；启动失败不会回滚开关，可在设置页查看日志。',
+  });
+}
+
+Future<McpToolResult> _remove(
+  Ref ref,
+  McpManagementService service,
+  McpManageRequest request,
+) async {
+  final servers = await service.listExternal();
+  final located = McpManagementService.locate(
+    servers,
+    id: request.id,
+    name: request.name,
+  );
+  final current = located.server;
+  if (current == null) return mcpManageError(located.error!);
+
+  final result = await service.remove(current);
+  final removed = result.server;
+  if (removed == null) return mcpManageError(result.error!);
+
+  return mcpManageOk({
+    'removed': _summary(removed, _statusOf(ref, removed.id)),
+    'id': removed.id,
+    'name': removed.name,
+    'hint': '已删除配置，连接由连接池释放。',
   });
 }

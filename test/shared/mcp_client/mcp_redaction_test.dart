@@ -1,0 +1,93 @@
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
+
+void main() {
+  group('敏感键识别', () {
+    test('命中常见凭据键名，不误伤普通键', () {
+      expect(isSensitiveMcpKey('Authorization'), isTrue);
+      expect(isSensitiveMcpKey('GITHUB_TOKEN'), isTrue);
+      expect(isSensitiveMcpKey('api-key'), isTrue);
+      expect(isSensitiveMcpKey('apiKey'), isTrue);
+      expect(isSensitiveMcpKey('accessToken'), isTrue);
+      expect(isSensitiveMcpKey('X-Api-Key'), isTrue);
+      expect(isSensitiveMcpKey('author'), isFalse);
+      expect(isSensitiveMcpKey('monkey'), isFalse);
+      expect(isSensitiveMcpKey('path'), isFalse);
+      expect(isSensitiveMcpKey('command'), isFalse);
+    });
+  });
+
+  group('URL 与文本脱敏', () {
+    test('隐藏 URL 用户信息与敏感查询参数', () {
+      final out = redactMcpUrl(
+        'https://user:pass@example.com/mcp?token=abc123&mode=fast',
+      );
+      expect(out, isNot(contains('pass')));
+      expect(out, isNot(contains('abc123')));
+      expect(out, contains('mode=fast'));
+    });
+
+    test('隐藏 Bearer 与常见凭据前缀', () {
+      expect(
+        redactMcpText('请求失败：Authorization: Bearer sk-abcdefghijkl'),
+        isNot(contains('sk-abcdefghijkl')),
+      );
+      expect(
+        redactMcpText('token ghp_ABCDEFGHIJKLMNOP 泄露'),
+        isNot(contains('ghp_ABCDEFGHIJKLMNOP')),
+      );
+    });
+
+    test('键值形式只隐藏敏感键', () {
+      final out = redactMcpText('API_KEY=secret-value mode=fast');
+      expect(out, isNot(contains('secret-value')));
+      expect(out, contains('mode=fast'));
+    });
+  });
+
+  group('参数与命令行脱敏', () {
+    test('敏感键的值整体隐藏，其余值保留', () {
+      final out = redactMcpArguments({
+        'command': 'npx',
+        'env': {'TOKEN': 'x'},
+        'headers': {'Authorization': 'Bearer y'},
+        'path': '/root/project',
+      });
+      expect(out['command'], 'npx');
+      expect(out['path'], '/root/project');
+      expect((out['env'] as Map)['TOKEN'], kMcpRedacted);
+      expect((out['headers'] as Map)['Authorization'], kMcpRedacted);
+    });
+
+    test('命令行凭据被隐藏', () {
+      final out = redactMcpCommandArgs([
+        '-y',
+        '--token=cli-secret',
+        '--api-key',
+        'next-secret',
+        '/root',
+      ]);
+      expect(out, isNot(contains('cli-secret')));
+      expect(out, isNot(contains('next-secret')));
+      expect(out, contains('/root'));
+    });
+  });
+
+  group('参数 JSON 安全视图', () {
+    test('完整 JSON 按键脱敏', () {
+      final out = redactMcpArgumentsJson(
+        '{"command":"npx","env":{"TOKEN":"secret"},"path":"/root"}',
+      );
+      expect(out, isNot(contains('secret')));
+      expect(out, contains('/root'));
+    });
+
+    test('未闭合片段退化为文本脱敏', () {
+      final out = redactMcpArgumentsJson(
+        '{"headers":{"Authorization":"Bearer abc',
+      );
+      expect(out, isNot(contains('Bearer abc')));
+    });
+  });
+}

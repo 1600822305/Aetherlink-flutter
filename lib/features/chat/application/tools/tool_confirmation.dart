@@ -3,6 +3,7 @@ import 'package:aetherlink_flutter/features/workspace/domain/workspace.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/browser/browser_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/file_editor/file_editor_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/knowledge/knowledge_tools.dart';
+import 'package:aetherlink_flutter/shared/mcp_tools/mcp_bridge_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/pptx/pptx_tools.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/mcp_manage_tool.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/settings_tools.dart';
@@ -41,7 +42,29 @@ bool toolNeedsConfirmation(
       (route is PptxToolRoute && pptxToolNeedsConfirmation(toolName, args)) ||
       (route is BuiltinToolRoute &&
           route.serverName == kBrowserServerName &&
-          browserToolNeedsConfirmation(toolName, args));
+          browserToolNeedsConfirmation(toolName, args)) ||
+      (route is BridgeToolRoute &&
+          _bridgeCallNeedsConfirmation(args, workspaces: workspaces));
+}
+
+/// Bridge 内层调用按真实目标判定，与直接调用保持一致：内层写操作（如
+/// `manage_mcp add`）不能因为外层是 `mcp_bridge` 就绕过审批。
+bool _bridgeCallNeedsConfirmation(
+  Map<String, Object?> args, {
+  required List<Workspace> workspaces,
+}) {
+  final target = parseMcpBridgeArgs(args);
+  if (target == null || target.isReadOnly) return false;
+  if (!target.isCall) return true;
+  final inner = builtinToolRouteOf(target.serverName, target.toolName ?? '');
+  // 外部服务器：副作用无法静态判定，保守走审批。
+  if (inner == null) return true;
+  return toolNeedsConfirmation(
+    inner,
+    inner.toolName,
+    target.arguments,
+    workspaces: workspaces,
+  );
 }
 
 /// Whether the user's tool authorization whitelist ([policy], 工作区管理页
@@ -124,9 +147,26 @@ String toolConfirmSummary(String toolName, Map<String, Object?> args) {
     // 技能库管理（skill_manage，list 外均需确认）。
     case kSkillManageToolName:
       return skillManageConfirmSummary(args);
+    // 桥梁模式：摘要必须说清内层真实目标，否则用户无法判断批的是什么。
+    case kMcpBridgeToolName:
+      return _bridgeConfirmSummary(args);
     default:
       return '执行操作: $toolName';
   }
+}
+
+/// Bridge 审批摘要：内层为内置工具时复用其摘要，外层只作前缀。
+String _bridgeConfirmSummary(Map<String, Object?> args) {
+  final target = parseMcpBridgeArgs(args);
+  if (target == null) return '通过 MCP 桥接执行操作';
+  if (target.isReadOnly) return '通过 MCP 桥接查看服务器与工具';
+  final inner = builtinToolRouteOf(target.serverName, target.toolName ?? '');
+  if (inner != null) {
+    return '通过 MCP 桥接调用「${target.serverName}」：'
+        '${toolConfirmSummary(inner.toolName, target.arguments)}';
+  }
+  return '通过 MCP 桥接调用外部服务器「${target.serverName ?? '未知'}」'
+      '的工具「${target.toolName ?? '未知'}」';
 }
 
 /// Confirmation summary for a `kb_manage` call, keyed by its `action`.

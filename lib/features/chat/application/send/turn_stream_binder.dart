@@ -34,6 +34,7 @@ import 'package:aetherlink_flutter/shared/domain/api_key_manager.dart';
 import 'package:aetherlink_flutter/shared/domain/mcp_tool.dart';
 import 'package:aetherlink_flutter/shared/domain/model.dart';
 import 'package:aetherlink_flutter/shared/domain/model_provider.dart';
+import 'package:aetherlink_flutter/shared/mcp_client/mcp_redaction.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/mcp_prompt.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/running_commands_service.dart';
 import 'package:aetherlink_flutter/shared/mcp_tools/settings/tool_auth_policy.dart'
@@ -832,6 +833,9 @@ class TurnStreamBinder {
             if (cancelToken.isCancelled) throw const GenerationCancelled();
             final route = mcp.routes[call.name]!;
             final args = decodeToolArguments(call.arguments);
+            // 执行用原始参数；落库、审批卡与回填给模型的上下文用安全视图，
+            // 避免凭据在历史记录与重放里以明文出现（管理工具重构方案 §6.2）。
+            final safeArgs = redactMcpArguments(args);
             final blockId = generateId('block');
             final toolId = call.id.isEmpty ? call.name : call.id;
 
@@ -869,7 +873,7 @@ class TurnStreamBinder {
             // terminal error block can name the tool and its arguments.
             Future<McpToolResult> runRoute() async {
               activeToolName = call.name;
-              activeToolArgs = args;
+              activeToolArgs = safeArgs;
               _registry.reportPhase(
                 turnTopicId,
                 BackgroundTaskPhase.tool,
@@ -921,7 +925,7 @@ class TurnStreamBinder {
                 createdAt: assistantTime,
                 toolId: toolId,
                 toolName: call.name,
-                arguments: args,
+                arguments: safeArgs,
                 metadata: {
                   kToolModeMetadataKey: mcp.mode.storageValue,
                   kToolRoundMetadataKey: roundBlockId,
@@ -960,8 +964,8 @@ class TurnStreamBinder {
                         id: blockId,
                         conversationId: turnTopicId,
                         toolName: call.name,
-                        summary: toolConfirmSummary(call.name, args),
-                        args: args,
+                        summary: toolConfirmSummary(call.name, safeArgs),
+                        args: safeArgs,
                       ),
                     ),
                   );
@@ -995,7 +999,7 @@ class TurnStreamBinder {
                 updatedAt: DateTime.now(),
                 toolId: toolId,
                 toolName: call.name,
-                arguments: args,
+                arguments: safeArgs,
                 content: result.text,
                 metadata: {
                   kToolModeMetadataKey: mcp.mode.storageValue,
@@ -1075,7 +1079,14 @@ class TurnStreamBinder {
               LlmMessage(
                 role: MessageRole.assistant,
                 content: roundText,
-                toolCalls: runnable,
+                toolCalls: [
+                  for (final call in runnable)
+                    LlmToolCall(
+                      id: call.id,
+                      name: call.name,
+                      arguments: redactMcpArgumentsJson(call.arguments),
+                    ),
+                ],
               ),
               for (final entry in results)
                 LlmMessage(

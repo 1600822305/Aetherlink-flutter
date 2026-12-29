@@ -8,29 +8,32 @@ const Skill kMcpManageSkill = Skill(
   name: 'MCP 服务器管理',
   description:
       'manage_mcp 工具的完整用法：添加 stdio/HTTP/SSE MCP 服务器的 '
-      'config 格式、终端安装依赖流程、启停与排错',
+      'config 格式、终端安装依赖流程、局部更新、启停与排错',
   emoji: '🧩',
   tags: ['MCP', '工具', '配置'],
   source: SkillSource.builtin,
-  version: '1.4.0',
+  version: '1.5.0',
   author: 'AetherLink',
   enabled: true,
   content: '''
 ## 能力概览
 
 `manage_mcp` 管理全局 MCP 服务器配置（与设置页同一份，所有对话/任务共用，
-持久保存）。五个 action：
+持久保存）。七个 action：
 
-- `list`：列出已配置的**外部**服务器（id、名称、类型、启用状态）；
+- `list`：列出已配置的**外部**服务器（id、名称、类型、启用状态、运行快照）；
   内置工具（@aether/…）不在本工具管辖范围，不会出现在列表里，
   也无法 remove/toggle。
-- `add`：添加服务器（name + config），默认添加后立即启用。
-- `remove`：删除服务器（按 name 或 id）。
-- `toggle`：启用/停用（name/id + enabled）。
 - `workspaces`：列出 stdio 可用的运行环境（有终端的工作区：
   proot / Termux / SSH），并标出缺省自动选中的那个（default: true）。
+- `validate`：只校验配置与运行环境选择，不保存、不联网、不启动进程。
+- `add`：添加服务器（name + config），默认添加后立即启用。
+- `update`：局部更新（保留服务器 ID、档案引用、禁用工具与未指定字段）。
+- `toggle`：启用/停用（id 或 name + enabled）。
+- `remove`：删除服务器（按 id 或 name）。
 
-list / workspaces 免审批；add/remove/toggle 会弹审批卡请用户确认。
+list / workspaces / validate 免审批；add / update / toggle / remove 会弹审批卡
+请用户确认，审批卡展示运行环境、启动程序、参数摘要、环境变量键名与影响范围。
 
 ## stdio 运行环境（自动选择，无需手动配）
 
@@ -38,6 +41,7 @@ stdio 进程跑在某个工作区的终端里。add 时不传 `workspace` 参数
 自动选：优先默认主终端同后端的工作区，其次最近打开的可执行
 工作区；返回里会告知选了哪个（runEnvironment）。需要指定时先用
 `workspaces` 查可用列表，再用 `workspace`（id 或名称）指定。
+显式指定的环境失效时会直接报错，不会静默换到其他主机。
 没有可执行工作区时 add 会报错，请用户先到工作区页打开一个。
 
 桌面端（Windows / macOS / Linux）例外：不传 `workspace` 时直接在本机
@@ -73,8 +77,27 @@ Streamable HTTP / SSE（远程服务）：
 }
 ```
 
-type 可省略：有 `command` 推断为 stdio，有 `url` 推断为 sse。
-显式可填：`stdio` / `sse` / `streamableHttp`。
+type 可省略：有 `command` 推断为 stdio，有 `url` 推断为 sse（两者同时出现
+视为冲突，会被拒绝）。显式可填：`stdio` / `sse` / `streamableHttp`。
+`inMemory` 只用于内置工具服务器，不能通过配置写入。
+
+## 局部更新（update）
+
+`update` 传 `id`（优先）或唯一 `name`，`config` 只需给出要改的字段：
+
+```json
+{
+  "action": "update",
+  "id": "mcp_123",
+  "config": {"timeout": 120}
+}
+```
+
+- 未出现的字段保持原值；显式 `null` 清除该字段。
+- `headers` / `env` 按键合并，键值为 `null` 时删除该键；数组整体替换。
+- 更换远程目标（url）或执行环境（command / args / workspace）时，旧凭据
+  **不会**自动带到新目标，返回里会标记 `credentialsDropped: true`，
+  需要用 `update` 重新提供 headers / env。
 
 ## 标准安装流程（stdio）
 
@@ -84,17 +107,39 @@ type 可省略：有 `command` 推断为 stdio，有 `url` 推断为 sse。
    （如 `apk add nodejs npm` / `pkg install nodejs`，视容器发行版而定）。
 2. 能直接 `npx -y <包名>` 拉起的服务器不必预装；网络差或反复用的
    建议先 `npm install -g <包名>` 再把 command 写成安装后的命令。
-3. `manage_mcp add` 写入配置（默认立即启用并拉起进程）。
-4. 验证：启用后该服务器的工具会在下一轮任务/对话装配时并入工具列表；
+3. `manage_mcp validate` 先校验配置与运行环境（不保存、不联网）。
+4. `manage_mcp add` 一次提交完整配置（连接参数 + 运行环境 + 启用状态）。
+5. 验证：启用后该服务器的工具会在下一轮任务/对话装配时并入工具列表；
    本轮内不会立即出现，提醒用户重新发起任务即可使用。
-5. 启动失败不会回滚开关：请用户到「设置 → MCP 服务器」查看日志排错，
+6. 启动失败不会回滚开关：请用户到「设置 → MCP 服务器」查看日志排错，
    或用终端手动跑一遍 command 看报错。
+
+## 返回与错误
+
+成功返回 `{"success": true, "data": {...}}`；失败返回
+`{"success": false, "error": "...", "errorInfo": {...}}`，`errorInfo` 含
+`code`、`message`、`stage`、`retryable`。常见错误码：
+
+- `INVALID_CONFIG`：参数类型或组合非法 → 修正后先跑 `validate`。
+- `SERVER_NOT_FOUND` / `AMBIGUOUS_TARGET`：目标不存在或名称不唯一 → 先
+  `list`，再用精确 ID 定位。
+- `NAME_CONFLICT` / `CONFIG_CONFLICT`：重名或审批后配置已变 → 重新读取
+  目标、比较差异后再次审批。
+- `PROFILE_REQUIRED`：当前没有任务档案上下文，不支持 attach。
+- `PERSISTENCE_FAILED` / `RECONCILE_FAILED`：写入失败或连接生命周期操作
+  失败 → 先 `list` 核对已提交状态，不要重复添加。
+- `WORKSPACE_UNAVAILABLE` / `COMMAND_NOT_FOUND`：运行环境不可执行或缺少
+  程序 → 用 `workspaces` 核对环境、补依赖后再验证。
+
+`retryable` 只表示条件满足后可再次尝试该步骤；写入、执行命令与审批都不会
+自动重放。超时或取消后若不确定是否已提交，先 `list` 核对。
 
 ## 注意
 
-- 添加前先 `list` 查重；同名会被拒绝（想改配置：先 remove 再 add）。
+- 添加前先 `list` 查重；同名会被拒绝（想改配置用 `update`，保留 ID）。
 - 密钥类配置（headers/env 里的 token）来自用户提供，不要臆造；
-  需要时先向用户询问。
+  需要时先向用户询问。结果、审批卡与历史记录只显示键名或脱敏值，
+  不要指望从返回里读回凭据原文。
 - stdio 的 command 是任意命令，添加即意味着未来会执行它——
   只添加用户明确要求或明确同意的服务器。''',
 );
